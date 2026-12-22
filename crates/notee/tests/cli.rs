@@ -12,8 +12,8 @@ fn write(path: &Path, content: &str) {
     fs::write(path, content).unwrap();
 }
 
-fn run_atnote(root: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_atnote"))
+fn run_notee(root: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_notee"))
         .arg("--root")
         .arg(root)
         .args(args)
@@ -31,14 +31,14 @@ fn cli_run_json_and_input_flags() {
         "@input who=\"world\"\n@property collection=\"测试\" tag=\"t\"\n@py\nprint(f\"hello {who}\")\n@end\n",
     );
 
-    let output = run_atnote(
+    let output = run_notee(
         root,
         &[
             "--json",
             "run",
             note.to_str().unwrap(),
             "--input",
-            "who=atnote",
+            "who=notee",
         ],
     );
     assert_eq!(
@@ -50,16 +50,16 @@ fn cli_run_json_and_input_flags() {
     let json: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(json["ok"], true);
     assert_eq!(json["command"], "run");
-    assert_eq!(json["stdout"], "hello atnote\n");
+    assert_eq!(json["stdout"], "hello notee\n");
     assert_eq!(json["exit_code"], 0);
     assert_eq!(json["blocks"], 1);
-    assert_eq!(json["inputs"]["who"], "atnote");
+    assert_eq!(json["inputs"]["who"], "notee");
     assert!(json["state_path"]
         .as_str()
         .unwrap()
         .ends_with(".state/note.md.json"));
 
-    let output = run_atnote(root, &["check", note.to_str().unwrap()]);
+    let output = run_notee(root, &["check", note.to_str().unwrap()]);
     assert_eq!(output.status.code(), Some(0));
     assert!(output.stdout.is_empty());
     assert!(output.stderr.is_empty());
@@ -72,13 +72,13 @@ fn cli_check_syntax_error_reports_and_exits_nonzero() {
     let note = root.join("bad.md");
     write(&note, "@py\nprint(\n@end\n");
 
-    let output = run_atnote(root, &["check", note.to_str().unwrap()]);
+    let output = run_notee(root, &["check", note.to_str().unwrap()]);
     assert_eq!(output.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("SyntaxError"), "stderr: {stderr}");
-    assert!(stderr.contains("atnote: python compile check failed"));
+    assert!(stderr.contains("notee: python compile check failed"));
 
-    let output = run_atnote(root, &["--json", "check", note.to_str().unwrap()]);
+    let output = run_notee(root, &["--json", "check", note.to_str().unwrap()]);
     assert_eq!(output.status.code(), Some(1));
     let json: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(json["ok"], false);
@@ -97,14 +97,14 @@ fn cli_run_forwards_stdout_and_returns_one_on_runtime_error() {
         "@py\nprint(\"out\")\nraise RuntimeError(\"nope\")\n@end\n",
     );
 
-    let output = run_atnote(root, &["run", note.to_str().unwrap()]);
+    let output = run_notee(root, &["run", note.to_str().unwrap()]);
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(String::from_utf8_lossy(&output.stdout), "out\n");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("RuntimeError: nope"));
-    assert!(stderr.contains("atnote: python exited with status 1"));
+    assert!(stderr.contains("notee: python exited with status 1"));
 
-    let output = run_atnote(root, &["--json", "run", note.to_str().unwrap()]);
+    let output = run_notee(root, &["--json", "run", note.to_str().unwrap()]);
     assert_eq!(output.status.code(), Some(1));
     let json: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(json["ok"], false);
@@ -119,7 +119,7 @@ fn cli_missing_input_is_a_structured_error() {
     let note = root.join("input.md");
     write(&note, "@input who\n@py\nprint(who)\n@end\n");
 
-    let output = run_atnote(root, &["--json", "run", note.to_str().unwrap()]);
+    let output = run_notee(root, &["--json", "run", note.to_str().unwrap()]);
     assert_eq!(output.status.code(), Some(1));
     let json: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(json["ok"], false);

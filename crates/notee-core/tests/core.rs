@@ -3,8 +3,8 @@ use std::fs;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use atnote_core::{
-    check_note, parse_note, resolve_root, run_note, AtnoteError, CheckOptions, RunOptions,
+use notee_core::{
+    check_note, parse_note, resolve_root, run_note, CheckOptions, NoteeError, RunOptions,
     RunStatus, SortOrder, Trigger,
 };
 use tempfile::tempdir;
@@ -214,7 +214,7 @@ fn inputs_use_defaults_overrides_and_error_on_missing_or_unknown() {
 
     let err = run_note(&note, &run_opts(root, 10.0, &[])).unwrap_err();
     match err {
-        AtnoteError::Input(message) => {
+        NoteeError::Input(message) => {
             assert!(message.contains("missing required input(s): who"));
         }
         other => panic!("unexpected error: {other:#?}"),
@@ -226,7 +226,7 @@ fn inputs_use_defaults_overrides_and_error_on_missing_or_unknown() {
     )
     .unwrap_err();
     match err {
-        AtnoteError::Input(message) => assert!(message.contains("unknown input(s): nope")),
+        NoteeError::Input(message) => assert!(message.contains("unknown input(s): nope")),
         other => panic!("unexpected error: {other:#?}"),
     }
 }
@@ -235,7 +235,7 @@ fn inputs_use_defaults_overrides_and_error_on_missing_or_unknown() {
 fn query_filters_notes_and_injects_expected_fields() {
     let dir = tempdir().unwrap();
     let root = dir.path();
-    write(&root.join(".atnote"), "");
+    write(&root.join(".notee"), "");
     write(
         &root.join("current.md"),
         r#"# Current
@@ -376,7 +376,7 @@ fn timeout_kills_the_process_and_records_state() {
 fn resolve_root_uses_marker_or_explicit_root() {
     let dir = tempdir().unwrap();
     let vault = dir.path().join("vault");
-    write(&vault.join(".atnote"), "");
+    write(&vault.join(".notee"), "");
     let note = vault.join("sub/note.md");
     write(&note, "hello\n");
     let (root, note_abs) = resolve_root(&note, None).unwrap();
@@ -387,7 +387,7 @@ fn resolve_root_uses_marker_or_explicit_root() {
     fs::create_dir_all(&other).unwrap();
     let err = resolve_root(&note, Some(&other)).unwrap_err();
     match err {
-        AtnoteError::Note { message, .. } => assert!(message.contains("outside vault root")),
+        NoteeError::Note { message, .. } => assert!(message.contains("outside vault root")),
         other => panic!("unexpected error: {other:#?}"),
     }
     let (root, _) = resolve_root(&note, Some(&vault)).unwrap();

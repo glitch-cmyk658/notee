@@ -1,5 +1,5 @@
 #[derive(Debug, thiserror::Error)]
-pub enum AtnoteError {
+pub enum NoteeError {
     #[error("{path}:{line}: {message}")]
     Parse {
         path: String,
@@ -26,16 +26,16 @@ pub enum AtnoteError {
     },
 }
 
-impl AtnoteError {
+impl NoteeError {
     /// Stable machine-readable error kind for `--json` output.
     pub fn kind(&self) -> &'static str {
         match self {
-            AtnoteError::Parse { .. } => "parse",
-            AtnoteError::Input(_) => "input",
-            AtnoteError::Invalid(_) => "invalid",
-            AtnoteError::Note { .. } => "note",
-            AtnoteError::Io { .. } => "io",
-            AtnoteError::PythonNotFound { .. } => "python_not_found",
+            NoteeError::Parse { .. } => "parse",
+            NoteeError::Input(_) => "input",
+            NoteeError::Invalid(_) => "invalid",
+            NoteeError::Note { .. } => "note",
+            NoteeError::Io { .. } => "io",
+            NoteeError::PythonNotFound { .. } => "python_not_found",
         }
     }
 }

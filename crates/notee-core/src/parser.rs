@@ -30,7 +30,7 @@ struct BlockBuilder {
     lines: Vec<String>,
 }
 
-/// Parse an atnote Markdown note.
+/// Parse an notee Markdown note.
 ///
 /// Directives must start at column 0. Lines inside Markdown fenced code blocks
 /// (``` or ~~~) are ignored by the directive parser. A line starting with `\@`

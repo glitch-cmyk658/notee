@@ -4,18 +4,18 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use atnote_core::{check_note, resolve_root, run_note, AtnoteError, CheckOptions, RunOptions};
 use clap::{Parser, Subcommand};
+use notee_core::{check_note, resolve_root, run_note, CheckOptions, NoteeError, RunOptions};
 use serde_json::json;
 
 #[derive(Parser, Debug)]
 #[command(
-    name = "atnote",
+    name = "notee",
     version,
     about = "Executable Markdown notes: plain text by default, @py blocks compiled and run explicitly"
 )]
 struct Cli {
-    /// Vault root (default: nearest ancestor with a .atnote marker, else the note's directory)
+    /// Vault root (default: nearest ancestor with a .notee marker, else the note's directory)
     #[arg(long, global = true, value_name = "DIR")]
     root: Option<PathBuf>,
 
@@ -105,16 +105,16 @@ fn main() -> ExitCode {
                         .unwrap_or_else(|_| "{\"ok\":false}".to_string())
                 );
             } else {
-                eprintln!("atnote: {error}");
+                eprintln!("notee: {error}");
             }
             ExitCode::from(1)
         }
     }
 }
 
-fn execute(cli: &Cli) -> Result<Outcome, AtnoteError> {
+fn execute(cli: &Cli) -> Result<Outcome, NoteeError> {
     if !cli.timeout.is_finite() || cli.timeout <= 0.0 {
-        return Err(AtnoteError::Invalid(
+        return Err(NoteeError::Invalid(
             "--timeout must be a positive number of seconds".to_string(),
         ));
     }
@@ -177,19 +177,19 @@ fn execute(cli: &Cli) -> Result<Outcome, AtnoteError> {
     }
 }
 
-fn parse_inputs(raw: &[String]) -> Result<BTreeMap<String, String>, AtnoteError> {
+fn parse_inputs(raw: &[String]) -> Result<BTreeMap<String, String>, NoteeError> {
     let mut inputs = BTreeMap::new();
     for item in raw {
-        let (key, value) = item.split_once('=').ok_or_else(|| {
-            AtnoteError::Input(format!("--input expects KEY=VALUE, got `{item}`"))
-        })?;
+        let (key, value) = item
+            .split_once('=')
+            .ok_or_else(|| NoteeError::Input(format!("--input expects KEY=VALUE, got `{item}`")))?;
         if key.is_empty() {
-            return Err(AtnoteError::Input(format!(
+            return Err(NoteeError::Input(format!(
                 "--input has an empty key: `{item}`"
             )));
         }
         if inputs.insert(key.to_string(), value.to_string()).is_some() {
-            return Err(AtnoteError::Input(format!("duplicate --input key `{key}`")));
+            return Err(NoteeError::Input(format!("duplicate --input key `{key}`")));
         }
     }
     Ok(inputs)
@@ -208,7 +208,7 @@ fn print_human(outcome: &Outcome) {
     }
     if !outcome.ok {
         if let Some(error) = &outcome.error {
-            eprintln!("atnote: {error}");
+            eprintln!("notee: {error}");
         }
     }
 }

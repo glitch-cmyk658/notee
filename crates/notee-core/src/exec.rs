@@ -9,7 +9,7 @@ use serde_json::json;
 use tempfile::NamedTempFile;
 
 use crate::ast::Document;
-use crate::error::AtnoteError;
+use crate::error::NoteeError;
 use crate::parser::parse_note;
 use crate::vault::Vault;
 
@@ -100,36 +100,36 @@ pub struct RunReport {
 /// Resolve a note path and its vault root.
 ///
 /// If `explicit_root` is given, it wins and the note must live under it.
-/// Otherwise the nearest ancestor containing a `.atnote` marker is used; if
+/// Otherwise the nearest ancestor containing a `.notee` marker is used; if
 /// there is no marker, the note's own directory is the vault root.
 pub fn resolve_root(
     note: &Path,
     explicit_root: Option<&Path>,
-) -> Result<(PathBuf, PathBuf), AtnoteError> {
-    let note_abs = fs::canonicalize(note).map_err(|source| AtnoteError::Note {
+) -> Result<(PathBuf, PathBuf), NoteeError> {
+    let note_abs = fs::canonicalize(note).map_err(|source| NoteeError::Note {
         path: note.display().to_string(),
         message: format!("cannot open note: {source}"),
     })?;
     if !note_abs.is_file() {
-        return Err(AtnoteError::Note {
+        return Err(NoteeError::Note {
             path: note_abs.display().to_string(),
             message: "not a regular file".to_string(),
         });
     }
 
     let root = if let Some(root) = explicit_root {
-        let root_abs = fs::canonicalize(root).map_err(|source| AtnoteError::Note {
+        let root_abs = fs::canonicalize(root).map_err(|source| NoteeError::Note {
             path: root.display().to_string(),
             message: format!("cannot open vault root: {source}"),
         })?;
         if !root_abs.is_dir() {
-            return Err(AtnoteError::Note {
+            return Err(NoteeError::Note {
                 path: root_abs.display().to_string(),
                 message: "vault root is not a directory".to_string(),
             });
         }
         if !note_abs.starts_with(&root_abs) {
-            return Err(AtnoteError::Note {
+            return Err(NoteeError::Note {
                 path: note_abs.display().to_string(),
                 message: format!("note is outside vault root `{}`", root_abs.display()),
             });
@@ -139,7 +139,7 @@ pub fn resolve_root(
         let mut found = None;
         if let Some(parent) = note_abs.parent() {
             for ancestor in parent.ancestors() {
-                if ancestor.join(".atnote").exists() {
+                if ancestor.join(".notee").exists() {
                     found = Some(ancestor.to_path_buf());
                     break;
                 }
@@ -157,22 +157,22 @@ pub fn resolve_root(
 }
 
 /// Canonicalize and parse a note.
-pub fn read_note(note: &Path) -> Result<(PathBuf, String, Document), AtnoteError> {
-    let note_abs = fs::canonicalize(note).map_err(|source| AtnoteError::Note {
+pub fn read_note(note: &Path) -> Result<(PathBuf, String, Document), NoteeError> {
+    let note_abs = fs::canonicalize(note).map_err(|source| NoteeError::Note {
         path: note.display().to_string(),
         message: format!("cannot open note: {source}"),
     })?;
     if !note_abs.is_file() {
-        return Err(AtnoteError::Note {
+        return Err(NoteeError::Note {
             path: note_abs.display().to_string(),
             message: "not a regular file".to_string(),
         });
     }
-    let source = fs::read_to_string(&note_abs).map_err(|source| AtnoteError::Io {
+    let source = fs::read_to_string(&note_abs).map_err(|source| NoteeError::Io {
         path: note_abs.display().to_string(),
         source,
     })?;
-    let document = parse_note(&source).map_err(|error| AtnoteError::Parse {
+    let document = parse_note(&source).map_err(|error| NoteeError::Parse {
         path: note_abs.display().to_string(),
         line: error.line,
         message: error.message,
@@ -181,7 +181,7 @@ pub fn read_note(note: &Path) -> Result<(PathBuf, String, Document), AtnoteError
 }
 
 /// Parse a note and syntax-check all `@py` blocks without executing code.
-pub fn check_note(note: &Path, opts: &CheckOptions) -> Result<CheckReport, AtnoteError> {
+pub fn check_note(note: &Path, opts: &CheckOptions) -> Result<CheckReport, NoteeError> {
     let (note_abs, _source, doc) = read_note(note)?;
     let note_dir = note_abs.parent().unwrap_or_else(|| Path::new("."));
     let payload = json!({
@@ -218,21 +218,21 @@ pub fn check_note(note: &Path, opts: &CheckOptions) -> Result<CheckReport, Atnot
 }
 
 /// Compile and run a note's `@py` blocks once.
-pub fn run_note(note: &Path, opts: &RunOptions) -> Result<RunReport, AtnoteError> {
+pub fn run_note(note: &Path, opts: &RunOptions) -> Result<RunReport, NoteeError> {
     let (note_abs, _source, doc) = read_note(note)?;
-    let root_abs = fs::canonicalize(&opts.root).map_err(|source| AtnoteError::Note {
+    let root_abs = fs::canonicalize(&opts.root).map_err(|source| NoteeError::Note {
         path: opts.root.display().to_string(),
         message: format!("cannot open vault root: {source}"),
     })?;
     if !root_abs.is_dir() {
-        return Err(AtnoteError::Note {
+        return Err(NoteeError::Note {
             path: root_abs.display().to_string(),
             message: "vault root is not a directory".to_string(),
         });
     }
     let rel_note = note_abs
         .strip_prefix(&root_abs)
-        .map_err(|_| AtnoteError::Note {
+        .map_err(|_| NoteeError::Note {
             path: note_abs.display().to_string(),
             message: format!("note is outside vault root `{}`", root_abs.display()),
         })?
@@ -250,7 +250,7 @@ pub fn run_note(note: &Path, opts: &RunOptions) -> Result<RunReport, AtnoteError
         }
     }
     if !missing.is_empty() {
-        return Err(AtnoteError::Input(format!(
+        return Err(NoteeError::Input(format!(
             "missing required input(s): {} (pass --input name=value)",
             missing.join(", ")
         )));
@@ -262,7 +262,7 @@ pub fn run_note(note: &Path, opts: &RunOptions) -> Result<RunReport, AtnoteError
         .cloned()
         .collect();
     if !unknown.is_empty() {
-        return Err(AtnoteError::Input(format!(
+        return Err(NoteeError::Input(format!(
             "unknown input(s): {}",
             unknown.join(", ")
         )));
@@ -274,7 +274,7 @@ pub fn run_note(note: &Path, opts: &RunOptions) -> Result<RunReport, AtnoteError
         for query in &doc.queries {
             let results = vault.query(&query.filter, Some(&note_abs));
             let value = serde_json::to_value(&results).map_err(|error| {
-                AtnoteError::Invalid(format!("failed to serialize query results: {error}"))
+                NoteeError::Invalid(format!("failed to serialize query results: {error}"))
             })?;
             queries.insert(query.var.clone(), value);
         }
@@ -285,7 +285,7 @@ pub fn run_note(note: &Path, opts: &RunOptions) -> Result<RunReport, AtnoteError
         Some(relative) => {
             let target = note_dir.join(relative);
             if target == note_abs {
-                return Err(AtnoteError::Invalid(
+                return Err(NoteeError::Invalid(
                     "`@output` path must not overwrite the note itself".to_string(),
                 ));
             }
@@ -370,10 +370,10 @@ pub fn run_note(note: &Path, opts: &RunOptions) -> Result<RunReport, AtnoteError
         "error": error,
     });
     let mut state_bytes = serde_json::to_vec_pretty(&state).map_err(|serialize_error| {
-        AtnoteError::Invalid(format!("failed to serialize state: {serialize_error}"))
+        NoteeError::Invalid(format!("failed to serialize state: {serialize_error}"))
     })?;
     state_bytes.push(b'\n');
-    atomic_write(&state_path, &state_bytes).map_err(|source| AtnoteError::Io {
+    atomic_write(&state_path, &state_bytes).map_err(|source| NoteeError::Io {
         path: state_path.display().to_string(),
         source,
     })?;
@@ -419,18 +419,18 @@ fn run_python(
     payload: &serde_json::Value,
     python: &str,
     timeout: Duration,
-) -> Result<PythonResult, AtnoteError> {
-    let mut payload_file = NamedTempFile::new().map_err(|source| AtnoteError::Io {
+) -> Result<PythonResult, NoteeError> {
+    let mut payload_file = NamedTempFile::new().map_err(|source| NoteeError::Io {
         path: "temporary payload file".to_string(),
         source,
     })?;
     let payload_bytes = serde_json::to_vec(payload).map_err(|source| {
-        AtnoteError::Invalid(format!("failed to serialize execution payload: {source}"))
+        NoteeError::Invalid(format!("failed to serialize execution payload: {source}"))
     })?;
     payload_file
         .write_all(&payload_bytes)
         .and_then(|_| payload_file.flush())
-        .map_err(|source| AtnoteError::Io {
+        .map_err(|source| NoteeError::Io {
             path: payload_file.path().display().to_string(),
             source,
         })?;
@@ -456,12 +456,12 @@ fn run_python(
     let started = Instant::now();
     let mut child = command.spawn().map_err(|source| {
         if source.kind() == std::io::ErrorKind::NotFound {
-            AtnoteError::PythonNotFound {
+            NoteeError::PythonNotFound {
                 python: python.to_string(),
                 source,
             }
         } else {
-            AtnoteError::Io {
+            NoteeError::Io {
                 path: format!("spawn `{python}`"),
                 source,
             }
@@ -486,7 +486,7 @@ fn run_python(
                     {
                         let _ = child.kill();
                     }
-                    break child.wait().map_err(|source| AtnoteError::Io {
+                    break child.wait().map_err(|source| NoteeError::Io {
                         path: format!("waiting for `{python}`"),
                         source,
                     })?;
@@ -500,7 +500,7 @@ fn run_python(
                     let _ = child.kill();
                 }
                 let _ = child.wait();
-                return Err(AtnoteError::Io {
+                return Err(NoteeError::Io {
                     path: format!("waiting for `{python}`"),
                     source,
                 });

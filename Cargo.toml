@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/atnote-core", "crates/atnote"]
+members = ["crates/notee-core", "crates/notee"]
 
 [workspace.package]
 version = "0.1.0"

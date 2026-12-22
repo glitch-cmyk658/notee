@@ -1,13 +1,13 @@
-# atnote 设计文档
+# NoteE 设计文档
 
 > 状态：v0.1 已实现（core + CLI）。nvim 插件、TUI、双链、`@trigger` 调度、模板、SQLite 放在后续版本。
-> `atnote` 是暂定名；本文件是开工前与需求方确认过的定稿。
+> 显示名 NoteE，命令与 crate 名 `notee`；本文件是开工前与需求方确认过的定稿。
 
 ## 1. 定位
 
-atnote 是一个**以 Markdown 文件为单位的可编译笔记工具**：
+NoteE 是一个**以 Markdown 文件为单位的可编译笔记工具**：
 
-> 笔记默认是普通正文，只有显式标出的片段才是程序；通过 `:ce`（或 CLI `atnote run`）把整篇笔记编译成一个执行单元并运行一次，执行结果进入独立输出区/状态文件，不污染正文。
+> 笔记默认是普通正文，只有显式标出的片段才是程序；通过 `:ce`（或 CLI `notee run`）把整篇笔记编译成一个执行单元并运行一次，执行结果进入独立输出区/状态文件，不污染正文。
 
 核心模型：
 
@@ -79,7 +79,7 @@ print("hello")
 - 无条件查询返回库内除当前笔记外的所有可解析 `.md` 笔记（按默认排序）。
 - 结果注入为 `list[dict]`，每项字段：`title`、`text`（完整原始 Markdown）、`collection`（无则 `None`）、`tags`、`path`（绝对路径）。
 - 始终排除当前笔记。
-- 扫描范围：库根递归；跳过隐藏文件/目录（`.` 开头，含 `.state/`、`.atnote`）、`node_modules/`、`target/`；只读 `.md`；无法读取或解析失败的文件在索引时跳过。
+- 扫描范围：库根递归；跳过隐藏文件/目录（`.` 开头，含 `.state/`、`.notee`）、`node_modules/`、`target/`；只读 `.md`；无法读取或解析失败的文件在索引时跳过。
 - v0.1 不支持函数式查询（如 `backlinks()`）；这些留给双链索引版本。
 
 示例：
@@ -106,7 +106,7 @@ for todo in todos:
 ## 3. 编译与执行链路
 
 ```text
-atnote run note.md
+notee run note.md
   → 解析整篇笔记（指令 + @py 块）
   → 校验并合并 @input（CLI --input / 默认值）
   → 执行 @query（如有），生成变量
@@ -126,7 +126,7 @@ atnote run note.md
 - 失败语义：
   - 解析错误、输入错误、`@output` 路径非法等发生在执行前，直接返回错误，不写状态。
   - 语法错误/运行时错误/超时/写输出失败发生在执行阶段，返回 `ok=false` 并写状态文件（`status`: `error` 或 `timeout`）。
-- `atnote check`：解析 + 用同一 bootstrap 的 `compile` 检查所有块，不执行、不查询、不写状态；语法错误时 `ok=false`，退出码 1。
+- `notee check`：解析 + 用同一 bootstrap 的 `compile` 检查所有块，不执行、不查询、不写状态；语法错误时 `ok=false`，退出码 1。
 
 ## 4. 状态与存储
 
@@ -157,13 +157,13 @@ atnote run note.md
 - `status`：`ok` / `error` / `timeout`；`exit_code` 在超时或信号终止时为 `null`。
 - 最新输出保存在状态文件的 `stdout` / `stderr` 中；v0.1 不保留历史执行记录。
 - `.state/` 不参与笔记扫描和 `@query`。
-- 库根解析优先级：`--root DIR`（必须存在且包含笔记）→ 笔记祖先中含 `.atnote` 标记的最近目录 → 笔记所在目录。
+- 库根解析优先级：`--root DIR`（必须存在且包含笔记）→ 笔记祖先中含 `.notee` 标记的最近目录 → 笔记所在目录。
 - v0.1 不使用 SQLite。之后若引入，SQLite 只能是可随时删除并重建的索引/缓存，不能成为事实来源。
 
 ## 5. CLI（v0.1）
 
 ```text
-atnote [--root DIR] [--python CMD] [--timeout SECS] [--json] <command>
+notee [--root DIR] [--python CMD] [--timeout SECS] [--json] <command>
 
   check <note.md>
   run <note.md> [--input KEY=VALUE ...]
@@ -171,8 +171,8 @@ atnote [--root DIR] [--python CMD] [--timeout SECS] [--json] <command>
 
 - 退出码：`0` 成功；`1` 解析/输入/编译/运行失败；`2` clap 的参数用法错误。
 - 普通模式：
-  - `run` 把程序 stdout 原样写到标准输出、stderr 写到标准错误；失败时追加一行 `atnote: <error>` 到标准错误。
-  - `check` 成功时静默；失败时转发 Python 的 stderr 并追加 `atnote: <error>`。
+  - `run` 把程序 stdout 原样写到标准输出、stderr 写到标准错误；失败时追加一行 `notee: <error>` 到标准错误。
+  - `check` 成功时静默；失败时转发 Python 的 stderr 并追加 `notee: <error>`。
 - JSON 模式（`--json`）：stdout 只输出一行 JSON。
   - 执行阶段结果字段：`ok`、`command`、`note`、`blocks`、`stdout`、`stderr`、`exit_code`、`duration_ms`、`state_path`、`output_path`、`output_written`、`inputs`、`error`。
   - 执行前错误字段：`ok=false`、`command`、`error: {kind, message}`；`kind` 为 `parse` / `input` / `invalid` / `note` / `io` / `python_not_found`。
@@ -195,7 +195,7 @@ atnote [--root DIR] [--python CMD] [--timeout SECS] [--json] <command>
 - **TUI（v0.3，ratatui + crossterm）**：合集总览（顶部横排合集 tab，当前合集粗下划线、其他细下划线；下方笔记卡片显示标题和预览；进入编辑后返回保持滚动位置）；随手记浮窗（kitty 浮窗 + 极简 nvim，`Mod+Q` 关闭后由 wrapper 检测退出并弹合集选择；可新建合集；`Esc` 可跳过，草稿不丢）；外部 `$EDITOR` 挂起编辑；支持搜索和“未收纳/Inbox”。
 - **索引（v0.2/v0.3）**：先做内存索引（启动全量扫描、变更时更新）；足够快。SQLite 是可丢弃缓存，后置。
 - **双链规则（v0.2 定稿）**：`[[笔记名]]`、`[[笔记名|显示文本]]`、`[[笔记名#标题]]`；解析目标以文件名还是标题为准、重名冲突处理，在实现 v0.2 前给出明确规则并写进文档；不静默坏链。
-- **触发器（v0.4）**：`atnote daemon` 常驻调度，Linux 上挂 systemd user service；不生成 systemd timer；解析 `@trigger` 的既有三种形式；调度运行与手动运行共用执行链路与状态文件。
+- **触发器（v0.4）**：`notee daemon` 常驻调度，Linux 上挂 systemd user service；不生成 systemd timer；解析 `@trigger` 的既有三种形式；调度运行与手动运行共用执行链路与状态文件。
 - **模板系统**：留在后续版本，设计草稿见早先讨论（槽位/行范围抽取/向导/AI 分步会话）；不进入 v0.1 解析器，避免把核心语法撑大。
 - **AI 接口**：v0.1 已有 `--json` 与退出码；模板会话 JSON 协议等模板落地时再做。AI 只生成/修改文件，执行权留给用户。
 
@@ -217,7 +217,7 @@ atnote [--root DIR] [--python CMD] [--timeout SECS] [--json] <command>
 
 - 解析器：块/元数据/标题/查询/输入/触发器/输出的解析，引号与空格值，围栏代码块和 `\@` 转义，未知指令/未闭合块/非法 cron/非法输出路径等的行号报错。
 - 执行：简单运行、多块共享上下文、traceback 行号映射、`@input` 默认值/覆盖/缺失/未知、`@query` 过滤排序与注入字段（含隐藏目录/`.state`/`node_modules` 排除）、语法错误阻止所有块执行（`check` 不执行）、`@output` 仅成功时原子写入、超时杀进程并记录状态。
-- 库根解析：`--root` 与 `.atnote` 标记、越界拒绝。
+- 库根解析：`--root` 与 `.notee` 标记、越界拒绝。
 - CLI：`run --json --input`、`check` 静默成功/语法错误退出码与 stderr、运行失败转发 stdout/stderr、缺失输入的结构化错误。
 
 提交前检查：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`。

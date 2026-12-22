@@ -6,7 +6,7 @@ use std::time::UNIX_EPOCH;
 use serde::Serialize;
 
 use crate::ast::{QueryFilter, SortOrder};
-use crate::error::AtnoteError;
+use crate::error::NoteeError;
 use crate::parser::parse_note;
 
 /// The value injected into Python for each note matched by `@query`.
@@ -40,10 +40,10 @@ impl Vault {
     /// Load every Markdown note under `root`.
     ///
     /// Hidden directories/files (those starting with `.`, including `.state/`
-    /// and `.atnote`), `node_modules/` and `target/` are skipped. Files that
+    /// and `.notee`), `node_modules/` and `target/` are skipped. Files that
     /// are not valid UTF-8 or fail to parse are skipped during indexing.
-    pub fn load(root: &Path) -> Result<Self, AtnoteError> {
-        let root_abs = fs::canonicalize(root).map_err(|source| AtnoteError::Io {
+    pub fn load(root: &Path) -> Result<Self, NoteeError> {
+        let root_abs = fs::canonicalize(root).map_err(|source| NoteeError::Io {
             path: root.display().to_string(),
             source,
         })?;
@@ -126,18 +126,18 @@ fn compare_notes(a: &NoteRecord, b: &NoteRecord, sort: SortOrder) -> Ordering {
     primary.then_with(|| a.rel_path.cmp(&b.rel_path))
 }
 
-fn walk(root: &Path, dir: &Path, out: &mut Vec<NoteRecord>) -> Result<(), AtnoteError> {
-    let entries = fs::read_dir(dir).map_err(|source| AtnoteError::Io {
+fn walk(root: &Path, dir: &Path, out: &mut Vec<NoteRecord>) -> Result<(), NoteeError> {
+    let entries = fs::read_dir(dir).map_err(|source| NoteeError::Io {
         path: dir.display().to_string(),
         source,
     })?;
     for entry in entries {
-        let entry = entry.map_err(|source| AtnoteError::Io {
+        let entry = entry.map_err(|source| NoteeError::Io {
             path: dir.display().to_string(),
             source,
         })?;
         let path = entry.path();
-        let file_type = entry.file_type().map_err(|source| AtnoteError::Io {
+        let file_type = entry.file_type().map_err(|source| NoteeError::Io {
             path: path.display().to_string(),
             source,
         })?;

@@ -1,15 +1,17 @@
 [package]
-name = "atnote-core"
+name = "notee"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[[bin]]
+name = "notee"
+path = "src/main.rs"
+
 [dependencies]
-libc.workspace = true
-serde.workspace = true
+notee-core = { path = "../notee-core" }
+clap.workspace = true
 serde_json.workspace = true
-tempfile.workspace = true
-thiserror.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
