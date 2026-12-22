@@ -1,5 +1,5 @@
 use std::env;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -160,15 +160,21 @@ fn spawn_kitty(
     app_id: &str,
     title: &str,
     args: &[OsString],
+    envs: &[(&str, &OsStr)],
 ) -> io::Result<std::process::ExitStatus> {
     let kitty = env::var_os("NOTEE_KITTY").unwrap_or_else(|| OsString::from("kitty"));
-    Command::new(kitty)
+    let mut command = Command::new(kitty);
+    command
         .arg("--class")
         .arg(app_id)
         .arg("--title")
         .arg(title)
         .arg("-e")
-        .args(args)
+        .args(args);
+    for (key, value) in envs {
+        command.env(key, value);
+    }
+    command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -197,12 +203,12 @@ pub fn run_quick(root: Option<&Path>) -> Result<(), NoteeError> {
     let nvim = env::var_os("NOTEE_NVIM").unwrap_or_else(|| OsString::from("nvim"));
     let editor_args = vec![
         nvim,
-        OsString::from("--clean"),
-        OsString::from("-u"),
-        init.clone().into_os_string(),
+        OsString::from("-c"),
+        OsString::from("lua vim.cmd('luafile ' .. vim.fn.fnameescape(vim.env.NOTEE_QUICK_INIT))"),
         draft.clone().into_os_string(),
     ];
-    spawn_kitty("notee-quick", "NoteE · 随手记", &editor_args).map_err(|source| {
+    let editor_envs = [("NOTEE_QUICK_INIT", init.as_os_str())];
+    spawn_kitty("notee-quick", "NoteE · 随手记", &editor_args, &editor_envs).map_err(|source| {
         NoteeError::Invalid(format!(
             "cannot launch kitty for quick note: {source} (set NOTEE_KITTY to override)"
         ))
@@ -223,7 +229,7 @@ pub fn run_quick(root: Option<&Path>) -> Result<(), NoteeError> {
         OsString::from("--root"),
         root.clone().into_os_string(),
     ];
-    spawn_kitty("notee-quick-pick", "NoteE · 收纳随手记", &picker_args).map_err(|source| {
+    spawn_kitty("notee-quick-pick", "NoteE · 收纳随手记", &picker_args, &[]).map_err(|source| {
         NoteeError::Invalid(format!(
             "cannot launch kitty for collection picker: {source}"
         ))

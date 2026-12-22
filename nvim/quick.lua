@@ -1,40 +1,47 @@
--- Minimal nvim config for NoteE quick notes (used by `notee quick`).
--- Keeps the floating window clean and autosaves so closing the kitty window
--- with the compositor's Mod+Q never loses the draft.
-vim.o.number = false
-vim.o.relativenumber = false
-vim.o.wrap = true
-vim.o.linebreak = true
-vim.o.laststatus = 0
-vim.o.showtabline = 0
-vim.o.showmode = false
-vim.o.ruler = false
-vim.o.cmdheight = 1
-vim.o.signcolumn = "no"
-vim.o.conceallevel = 0
-vim.o.shiftwidth = 2
-vim.o.expandtab = true
-vim.o.cursorline = true
-vim.o.autowriteall = true
-vim.o.updatetime = 150
-vim.o.shortmess = vim.o.shortmess .. "I"
+-- Extra config loaded on top of the user's normal nvim configuration when
+-- editing a NoteE quick-note draft (`notee quick`). It deliberately leaves
+-- appearance, plugins, keymaps and colorscheme to the user's config; it only
+-- adds autosave so closing the floating kitty window (e.g. Mod+Q) never loses
+-- the draft.
+local draft_buf = vim.api.nvim_get_current_buf()
 
 local function save_draft()
-  if vim.api.nvim_buf_get_name(0) == "" then
+  if not vim.api.nvim_buf_is_valid(draft_buf) then
     return
   end
-  if vim.bo.modified then
-    vim.cmd("silent! write")
+  if not vim.bo[draft_buf].modified then
+    return
   end
+  vim.api.nvim_buf_call(draft_buf, function()
+    vim.cmd("silent! noautocmd write")
+  end)
 end
+
+-- A draft file should never produce swap-file recovery prompts if the window
+-- is killed abruptly.
+vim.bo[draft_buf].swapfile = false
 
 vim.api.nvim_create_autocmd(
   { "TextChanged", "TextChangedI", "TextChangedP", "InsertLeave", "FocusLost", "BufLeave", "VimLeavePre" },
-  { callback = save_draft }
+  { buffer = draft_buf, callback = save_draft }
 )
+vim.api.nvim_create_autocmd("VimLeavePre", { callback = save_draft })
 
-vim.api.nvim_echo(
-  { { "随手记：写完按 Mod+Q 关闭窗口，然后选合集（Esc 跳过，草稿保留）", "Comment" } },
-  false,
-  {}
+-- Belt and suspenders: some events (especially TextChangedI) can be deferred,
+-- so also flush periodically while the buffer is dirty.
+local timer = vim.uv.new_timer()
+timer:start(
+  250,
+  250,
+  vim.schedule_wrap(function()
+    save_draft()
+  end)
 )
+vim.api.nvim_create_autocmd("VimLeavePre", {
+  callback = function()
+    timer:stop()
+    timer:close()
+  end,
+})
+
+vim.notify("NoteE 随手记：写完按 Mod+Q 关窗，随后选合集（Esc 跳过保留草稿）", vim.log.levels.INFO)

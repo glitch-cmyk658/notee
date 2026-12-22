@@ -46,12 +46,106 @@ struct ReaderSnapshot {
     selected_link: Option<usize>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum StyleKind {
+    #[default]
+    Normal,
+    HeadingMarker,
+    Heading(u8),
+    Fence,
+    Code,
+    InlineCode,
+    QuoteMarker,
+    Quote,
+    ListMarker,
+    TaskTodo,
+    TaskDone,
+    Directive,
+    Keyword,
+    StringLit,
+    Comment,
+    Number,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct RowStyle {
+    kind: StyleKind,
+    bold: bool,
+    italic: bool,
+    strike: bool,
+}
+
+impl RowStyle {
+    fn kind(kind: StyleKind) -> Self {
+        Self {
+            kind,
+            ..Self::default()
+        }
+    }
+
+    fn with_bold(mut self) -> Self {
+        self.bold = true;
+        self
+    }
+
+    fn with_italic(mut self) -> Self {
+        self.italic = true;
+        self
+    }
+
+    fn with_strike(mut self) -> Self {
+        self.strike = true;
+        self
+    }
+
+    fn to_ratatui(self) -> Style {
+        let mut style = match self.kind {
+            StyleKind::Normal => Style::default(),
+            StyleKind::HeadingMarker => Style::default().fg(Color::DarkGray),
+            StyleKind::Heading(1) => Style::default().fg(Color::Cyan),
+            StyleKind::Heading(2) => Style::default().fg(Color::Yellow),
+            StyleKind::Heading(3) => Style::default().fg(Color::Green),
+            StyleKind::Heading(4) => Style::default().fg(Color::Blue),
+            StyleKind::Heading(5) => Style::default().fg(Color::Magenta),
+            StyleKind::Heading(_) => Style::default().fg(Color::DarkGray),
+            StyleKind::Fence => Style::default().fg(Color::DarkGray),
+            StyleKind::Code => Style::default().fg(Color::Gray),
+            StyleKind::InlineCode => Style::default().fg(Color::Green),
+            StyleKind::QuoteMarker => Style::default().fg(Color::Cyan),
+            StyleKind::Quote => Style::default()
+                .fg(Color::Gray)
+                .add_modifier(Modifier::ITALIC),
+            StyleKind::ListMarker => Style::default().fg(Color::Yellow),
+            StyleKind::TaskTodo => Style::default().fg(Color::Yellow),
+            StyleKind::TaskDone => Style::default().fg(Color::Green),
+            StyleKind::Directive => Style::default().fg(Color::DarkGray),
+            StyleKind::Keyword => Style::default()
+                .fg(Color::Magenta)
+                .add_modifier(Modifier::BOLD),
+            StyleKind::StringLit => Style::default().fg(Color::Green),
+            StyleKind::Comment => Style::default()
+                .fg(Color::DarkGray)
+                .add_modifier(Modifier::ITALIC),
+            StyleKind::Number => Style::default().fg(Color::Yellow),
+        };
+        if self.bold {
+            style = style.add_modifier(Modifier::BOLD);
+        }
+        if self.italic {
+            style = style.add_modifier(Modifier::ITALIC);
+        }
+        if self.strike {
+            style = style.add_modifier(Modifier::CROSSED_OUT);
+        }
+        style
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 struct RowPiece {
     text: String,
     link: Option<usize>,
-    heading: bool,
-    directive: bool,
+    style: RowStyle,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -932,24 +1026,7 @@ impl App {
             for row in layout.rows.iter().skip(reader.scroll).take(height) {
                 let mut spans: Vec<Span> = Vec::new();
                 for piece in &row.pieces {
-                    let style = if let Some(link_index) = piece.link {
-                        if selected == Some(link_index) {
-                            Style::default()
-                                .bg(Color::Yellow)
-                                .fg(Color::Black)
-                                .add_modifier(Modifier::BOLD)
-                        } else {
-                            Style::default()
-                                .fg(Color::Cyan)
-                                .add_modifier(Modifier::UNDERLINED)
-                        }
-                    } else if piece.heading {
-                        Style::default().add_modifier(Modifier::BOLD)
-                    } else if piece.directive {
-                        Style::default().fg(Color::DarkGray)
-                    } else {
-                        Style::default()
-                    };
+                    let style = piece_style(piece, selected);
                     spans.push(Span::styled(piece.text.clone(), style));
                 }
                 lines.push(Line::from(spans));
@@ -1197,9 +1274,703 @@ fn relative_to(root: &Path, path: &Path) -> String {
         .unwrap_or_else(|_| shorten_home(path))
 }
 
+fn selected_link_style() -> Style {
+    Style::default()
+        .bg(Color::Yellow)
+        .fg(Color::Black)
+        .add_modifier(Modifier::BOLD)
+}
+
+fn link_style() -> Style {
+    Style::default()
+        .fg(Color::Cyan)
+        .add_modifier(Modifier::UNDERLINED)
+}
+
+fn piece_style(piece: &RowPiece, selected_link: Option<usize>) -> Style {
+    if let Some(link_index) = piece.link {
+        if selected_link == Some(link_index) {
+            selected_link_style()
+        } else {
+            link_style()
+        }
+    } else {
+        piece.style.to_ratatui()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Fence {
+    marker: char,
+    len: usize,
+    python: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TripleQuote {
+    Double,
+    Single,
+}
+
+impl TripleQuote {
+    fn delimiter(self) -> &'static str {
+        match self {
+            TripleQuote::Double => "\"\"\"",
+            TripleQuote::Single => "'''",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct HighlightState {
+    fence: Option<Fence>,
+    py_block: bool,
+    triple: Option<TripleQuote>,
+}
+
+struct ListPrefix {
+    marker_start: usize,
+    marker_end: usize,
+    task: Option<(usize, usize, StyleKind)>,
+    content_start: usize,
+}
+
+fn starts_with_list_space(text: &str) -> bool {
+    matches!(text.chars().next(), Some(' ' | '\t'))
+}
+
+fn is_python_info(info: &str) -> bool {
+    let token = info
+        .split(|c: char| c.is_whitespace() || c == ',' || c == '{')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    token == "py" || token.starts_with("python") || token == "py3" || token == "pycon"
+}
+
+fn parse_fence_open(line: &str) -> Option<Fence> {
+    let trimmed = line.trim_start();
+    let marker = trimmed.chars().next()?;
+    if marker != '`' && marker != '~' {
+        return None;
+    }
+    let len = trimmed.chars().take_while(|&c| c == marker).count();
+    if len < 3 {
+        return None;
+    }
+    let info = trimmed[len..].trim();
+    if marker == '`' && info.contains('`') {
+        return None;
+    }
+    Some(Fence {
+        marker,
+        len,
+        python: is_python_info(info),
+    })
+}
+
+fn is_fence_close(line: &str, fence: Fence) -> bool {
+    let trimmed = line.trim_start();
+    let len = trimmed.chars().take_while(|&c| c == fence.marker).count();
+    len >= fence.len && trimmed[len..].trim().is_empty()
+}
+
+fn parse_heading_prefix(trimmed: &str) -> Option<(u8, usize)> {
+    let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
+    if hashes == 0 || hashes > 6 {
+        return None;
+    }
+    let rest = &trimmed[hashes..];
+    if rest.chars().next().map(char::is_whitespace).unwrap_or(true) {
+        Some((hashes as u8, hashes))
+    } else {
+        None
+    }
+}
+
+fn parse_list_prefix(line: &str, indent: usize) -> Option<ListPrefix> {
+    let trimmed = &line[indent..];
+    let first = trimmed.chars().next()?;
+    let unordered = matches!(first, '-' | '*' | '+');
+    let marker_len = if unordered {
+        let after = &trimmed[1..];
+        if !(after.is_empty() || starts_with_list_space(after)) {
+            return None;
+        }
+        1
+    } else if first.is_ascii_digit() {
+        let digits = trimmed.chars().take_while(|c| c.is_ascii_digit()).count();
+        if digits == 0 || digits > 9 {
+            return None;
+        }
+        let rest = &trimmed[digits..];
+        let delimiter = rest.chars().next()?;
+        if delimiter != '.' && delimiter != ')' {
+            return None;
+        }
+        let after = &rest[1..];
+        if !(after.is_empty() || starts_with_list_space(after)) {
+            return None;
+        }
+        digits + 1
+    } else {
+        return None;
+    };
+    let marker_start = indent;
+    let marker_end = indent + marker_len;
+    let bytes = line.as_bytes();
+    let mut content_start = marker_end;
+    while content_start < line.len() && matches!(bytes[content_start], b' ' | b'\t') {
+        content_start += 1;
+    }
+    let mut task = None;
+    if unordered && content_start < line.len() {
+        let rest = &line[content_start..];
+        if rest.starts_with("[ ]") || rest.starts_with("[x]") || rest.starts_with("[X]") {
+            let token_end = content_start + 3;
+            let after = &line[token_end..];
+            if after.is_empty() || starts_with_list_space(after) {
+                let kind = if rest.starts_with("[ ]") {
+                    StyleKind::TaskTodo
+                } else {
+                    StyleKind::TaskDone
+                };
+                task = Some((content_start, token_end, kind));
+                let mut next = token_end;
+                while next < line.len() && matches!(bytes[next], b' ' | b'\t') {
+                    next += 1;
+                }
+                content_start = next;
+            }
+        }
+    }
+    Some(ListPrefix {
+        marker_start,
+        marker_end,
+        task,
+        content_start,
+    })
+}
+
+fn paint_range(
+    chars: &[(usize, char)],
+    styles: &mut [RowStyle],
+    start: usize,
+    end: usize,
+    style: RowStyle,
+) {
+    if start >= end {
+        return;
+    }
+    for ((byte, ch), slot) in chars.iter().zip(styles.iter_mut()) {
+        let char_end = byte + ch.len_utf8();
+        if char_end <= start {
+            continue;
+        }
+        if *byte >= end {
+            break;
+        }
+        *slot = style;
+    }
+}
+
+fn highlight_line(line: &str, state: &mut HighlightState) -> Vec<RowStyle> {
+    let chars: Vec<(usize, char)> = line.char_indices().collect();
+    let mut styles = vec![RowStyle::default(); chars.len()];
+    if chars.is_empty() {
+        return styles;
+    }
+    let total = line.len();
+
+    if let Some(fence) = state.fence {
+        if is_fence_close(line, fence) {
+            paint_range(
+                &chars,
+                &mut styles,
+                0,
+                total,
+                RowStyle::kind(StyleKind::Fence),
+            );
+            state.fence = None;
+            state.triple = None;
+            return styles;
+        }
+        if fence.python {
+            highlight_python_line(line, &chars, &mut styles, &mut state.triple);
+        } else {
+            paint_range(
+                &chars,
+                &mut styles,
+                0,
+                total,
+                RowStyle::kind(StyleKind::Code),
+            );
+        }
+        return styles;
+    }
+
+    if state.py_block {
+        if line.trim() == "@end" {
+            paint_range(
+                &chars,
+                &mut styles,
+                0,
+                total,
+                RowStyle::kind(StyleKind::Directive),
+            );
+            state.py_block = false;
+            state.triple = None;
+            return styles;
+        }
+        highlight_python_line(line, &chars, &mut styles, &mut state.triple);
+        return styles;
+    }
+
+    let trimmed = line.trim();
+    if let Some(fence) = parse_fence_open(line) {
+        paint_range(
+            &chars,
+            &mut styles,
+            0,
+            total,
+            RowStyle::kind(StyleKind::Fence),
+        );
+        state.fence = Some(fence);
+        state.triple = None;
+        return styles;
+    }
+    if trimmed == "@py" {
+        paint_range(
+            &chars,
+            &mut styles,
+            0,
+            total,
+            RowStyle::kind(StyleKind::Directive),
+        );
+        state.py_block = true;
+        state.triple = None;
+        return styles;
+    }
+    if trimmed == "@end" || line.starts_with('@') {
+        paint_range(
+            &chars,
+            &mut styles,
+            0,
+            total,
+            RowStyle::kind(StyleKind::Directive),
+        );
+        return styles;
+    }
+
+    highlight_markdown_line(line, &chars, &mut styles);
+    styles
+}
+
+fn highlight_markdown_line(line: &str, chars: &[(usize, char)], styles: &mut [RowStyle]) {
+    let total = line.len();
+    let indent = total - line.trim_start().len();
+    let trimmed = &line[indent..];
+
+    if let Some((level, hashes)) = parse_heading_prefix(trimmed) {
+        let marker_end = indent + hashes;
+        paint_range(
+            chars,
+            styles,
+            indent,
+            marker_end,
+            RowStyle::kind(StyleKind::HeadingMarker),
+        );
+        let base = RowStyle::kind(StyleKind::Heading(level)).with_bold();
+        paint_range(chars, styles, marker_end, total, base);
+        parse_inline(line, marker_end, total, base, chars, styles);
+        return;
+    }
+
+    if trimmed.starts_with('>') {
+        let mut marker_end = indent;
+        loop {
+            if !line[marker_end..].starts_with('>') {
+                break;
+            }
+            marker_end += 1;
+            if starts_with_list_space(&line[marker_end..]) {
+                marker_end += 1;
+            }
+        }
+        paint_range(
+            chars,
+            styles,
+            indent,
+            marker_end,
+            RowStyle::kind(StyleKind::QuoteMarker),
+        );
+        let base = RowStyle::kind(StyleKind::Quote);
+        paint_range(chars, styles, marker_end, total, base);
+        parse_inline(line, marker_end, total, base, chars, styles);
+        return;
+    }
+
+    if let Some(prefix) = parse_list_prefix(line, indent) {
+        paint_range(
+            chars,
+            styles,
+            prefix.marker_start,
+            prefix.marker_end,
+            RowStyle::kind(StyleKind::ListMarker),
+        );
+        if let Some((start, end, kind)) = prefix.task {
+            paint_range(chars, styles, start, end, RowStyle::kind(kind));
+        }
+        let base = RowStyle::default();
+        paint_range(chars, styles, prefix.content_start, total, base);
+        parse_inline(line, prefix.content_start, total, base, chars, styles);
+        return;
+    }
+
+    parse_inline(line, 0, total, RowStyle::default(), chars, styles);
+}
+
+fn parse_inline(
+    line: &str,
+    start: usize,
+    end: usize,
+    base: RowStyle,
+    chars: &[(usize, char)],
+    styles: &mut [RowStyle],
+) {
+    let mut pos = start;
+    while pos < end {
+        let rest = &line[pos..end];
+        let Some(ch) = rest.chars().next() else {
+            break;
+        };
+        if ch == '\\' && pos + 1 < end {
+            let next = line[pos + 1..end].chars().next();
+            pos += 1 + next.map(char::len_utf8).unwrap_or(0);
+            continue;
+        }
+        if ch == '`' {
+            let tick_len = rest.chars().take_while(|&c| c == '`').count();
+            let open_end = pos + tick_len;
+            let ticks = "`".repeat(tick_len);
+            if let Some(rel) = line[open_end..end].find(&ticks) {
+                let close_start = open_end + rel;
+                let span_end = close_start + tick_len;
+                if close_start > open_end {
+                    paint_range(
+                        chars,
+                        styles,
+                        pos,
+                        span_end,
+                        RowStyle::kind(StyleKind::InlineCode),
+                    );
+                    pos = span_end;
+                    continue;
+                }
+            }
+            pos = open_end;
+            continue;
+        }
+        let (delim, style) = if rest.starts_with("***") {
+            ("***", base.with_bold().with_italic())
+        } else if rest.starts_with("___") {
+            ("___", base.with_bold().with_italic())
+        } else if rest.starts_with("**") {
+            ("**", base.with_bold())
+        } else if rest.starts_with("__") {
+            ("__", base.with_bold())
+        } else if rest.starts_with("~~") {
+            ("~~", base.with_strike())
+        } else if ch == '*' {
+            ("*", base.with_italic())
+        } else if ch == '_' {
+            ("_", base.with_italic())
+        } else {
+            ("", base)
+        };
+        if delim.is_empty() {
+            pos += ch.len_utf8();
+            continue;
+        }
+        if let Some(span_end) = match_emphasis(line, pos, end, delim) {
+            paint_range(chars, styles, pos, span_end, style);
+            pos = span_end;
+        } else {
+            pos += ch.len_utf8();
+        }
+    }
+}
+
+fn match_emphasis(line: &str, pos: usize, end: usize, delim: &str) -> Option<usize> {
+    let delim_len = delim.len();
+    let content_start = pos + delim_len;
+    if content_start >= end || !line[pos..end].starts_with(delim) {
+        return None;
+    }
+    let first = line[content_start..end].chars().next()?;
+    if first.is_whitespace() {
+        return None;
+    }
+    let underscore = delim.starts_with('_');
+    if underscore {
+        if let Some(prev) = line[..pos].chars().next_back() {
+            if prev.is_alphanumeric() {
+                return None;
+            }
+        }
+    }
+    let mut search = content_start;
+    while let Some(rel) = line[search..end].find(delim) {
+        let close_start = search + rel;
+        if close_start == content_start {
+            search = close_start + delim_len;
+            continue;
+        }
+        let before_close = line[content_start..close_start].chars().next_back();
+        if before_close.map(char::is_whitespace).unwrap_or(true) {
+            search = close_start + delim_len;
+            continue;
+        }
+        let after_close = close_start + delim_len;
+        if underscore {
+            if let Some(next) = line[after_close..end].chars().next() {
+                if next.is_alphanumeric() {
+                    search = close_start + delim_len;
+                    continue;
+                }
+            }
+        }
+        return Some(after_close);
+    }
+    None
+}
+
+fn find_unescaped(haystack: &str, needle: &str) -> Option<usize> {
+    let mut from = 0;
+    while let Some(rel) = haystack[from..].find(needle) {
+        let idx = from + rel;
+        let backslashes = haystack[..idx]
+            .chars()
+            .rev()
+            .take_while(|&c| c == '\\')
+            .count();
+        if backslashes % 2 == 0 {
+            return Some(idx);
+        }
+        from = idx + needle.len();
+    }
+    None
+}
+
+fn is_python_keyword(word: &str) -> bool {
+    matches!(
+        word,
+        "False"
+            | "None"
+            | "True"
+            | "and"
+            | "as"
+            | "assert"
+            | "async"
+            | "await"
+            | "break"
+            | "class"
+            | "continue"
+            | "def"
+            | "del"
+            | "elif"
+            | "else"
+            | "except"
+            | "finally"
+            | "for"
+            | "from"
+            | "global"
+            | "if"
+            | "import"
+            | "in"
+            | "is"
+            | "lambda"
+            | "nonlocal"
+            | "not"
+            | "or"
+            | "pass"
+            | "raise"
+            | "return"
+            | "try"
+            | "while"
+            | "with"
+            | "yield"
+    )
+}
+
+fn is_python_ident_start(ch: char) -> bool {
+    ch == '_' || ch.is_alphabetic()
+}
+
+fn is_python_ident_continue(ch: char) -> bool {
+    ch == '_' || ch.is_alphanumeric()
+}
+
+fn highlight_python_line(
+    line: &str,
+    chars: &[(usize, char)],
+    styles: &mut [RowStyle],
+    triple: &mut Option<TripleQuote>,
+) {
+    let len = line.len();
+    paint_range(chars, styles, 0, len, RowStyle::kind(StyleKind::Code));
+    let mut pos = 0usize;
+    while pos < len {
+        if let Some(active) = *triple {
+            let delim = active.delimiter();
+            if let Some(rel) = find_unescaped(&line[pos..], delim) {
+                let end = pos + rel + delim.len();
+                paint_range(
+                    chars,
+                    styles,
+                    pos,
+                    end,
+                    RowStyle::kind(StyleKind::StringLit),
+                );
+                pos = end;
+                *triple = None;
+                continue;
+            }
+            paint_range(
+                chars,
+                styles,
+                pos,
+                len,
+                RowStyle::kind(StyleKind::StringLit),
+            );
+            return;
+        }
+
+        let Some(ch) = line[pos..].chars().next() else {
+            break;
+        };
+        if ch.is_whitespace() {
+            pos += ch.len_utf8();
+            continue;
+        }
+        if ch == '#' {
+            paint_range(
+                chars,
+                styles,
+                pos,
+                len,
+                RowStyle::kind(StyleKind::Comment).with_italic(),
+            );
+            break;
+        }
+        if line[pos..].starts_with("\"\"\"") || line[pos..].starts_with("'''") {
+            let active = if line[pos..].starts_with("\"\"\"") {
+                TripleQuote::Double
+            } else {
+                TripleQuote::Single
+            };
+            let delim = active.delimiter();
+            let after_open = pos + delim.len();
+            if let Some(rel) = find_unescaped(&line[after_open..], delim) {
+                let end = after_open + rel + delim.len();
+                paint_range(
+                    chars,
+                    styles,
+                    pos,
+                    end,
+                    RowStyle::kind(StyleKind::StringLit),
+                );
+                pos = end;
+            } else {
+                paint_range(
+                    chars,
+                    styles,
+                    pos,
+                    len,
+                    RowStyle::kind(StyleKind::StringLit),
+                );
+                *triple = Some(active);
+                return;
+            }
+            continue;
+        }
+        if ch == '"' || ch == '\'' {
+            let quote = ch;
+            let mut i = pos + 1;
+            let mut escaped = false;
+            while i < len {
+                let Some(c) = line[i..].chars().next() else {
+                    break;
+                };
+                if escaped {
+                    escaped = false;
+                    i += c.len_utf8();
+                    continue;
+                }
+                if c == '\\' {
+                    escaped = true;
+                    i += c.len_utf8();
+                    continue;
+                }
+                i += c.len_utf8();
+                if c == quote {
+                    break;
+                }
+            }
+            paint_range(chars, styles, pos, i, RowStyle::kind(StyleKind::StringLit));
+            pos = i;
+            continue;
+        }
+        if ch.is_ascii_digit() {
+            let mut i = pos;
+            while i < len {
+                let Some(c) = line[i..].chars().next() else {
+                    break;
+                };
+                let is_exponent_sign = matches!(c, '+' | '-')
+                    && matches!(line[..i].chars().next_back(), Some('e' | 'E'));
+                if c.is_ascii_alphanumeric() || c == '_' || c == '.' || is_exponent_sign {
+                    i += c.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            paint_range(chars, styles, pos, i, RowStyle::kind(StyleKind::Number));
+            pos = i;
+            continue;
+        }
+        if is_python_ident_start(ch) {
+            let start = pos;
+            let mut i = pos + ch.len_utf8();
+            while i < len {
+                let Some(c) = line[i..].chars().next() else {
+                    break;
+                };
+                if is_python_ident_continue(c) {
+                    i += c.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            if is_python_keyword(&line[start..i]) {
+                paint_range(
+                    chars,
+                    styles,
+                    start,
+                    i,
+                    RowStyle::kind(StyleKind::Keyword).with_bold(),
+                );
+            }
+            pos = i;
+            continue;
+        }
+        pos += ch.len_utf8();
+    }
+}
+
 fn push_styled_char(
     ch: char,
-    attrs: (Option<usize>, bool, bool),
+    attrs: (Option<usize>, RowStyle),
     width: usize,
     current: &mut Vec<RowPiece>,
     row_width: &mut usize,
@@ -1233,9 +2004,7 @@ fn push_styled_char(
         }
         let same_attrs = current
             .last()
-            .map(|piece| {
-                piece.link == attrs.0 && piece.heading == attrs.1 && piece.directive == attrs.2
-            })
+            .map(|piece| piece.link == attrs.0 && piece.style == attrs.1)
             .unwrap_or(false);
         if same_attrs {
             if let Some(piece) = current.last_mut() {
@@ -1245,8 +2014,7 @@ fn push_styled_char(
             current.push(RowPiece {
                 text: c.to_string(),
                 link: attrs.0,
-                heading: attrs.1,
-                directive: attrs.2,
+                style: attrs.1,
             });
         }
         *row_width += char_width;
@@ -1265,15 +2033,14 @@ fn build_reader_layout(text: &str, width: usize, occurrences: &[LinkOccurrence])
     let mut rows: Vec<VisualRow> = Vec::new();
     let mut line_rows = vec![0usize; lines.len()];
     let mut link_rows = vec![usize::MAX; occurrences.len()];
+    let mut highlight = HighlightState::default();
     for (line_index, line) in lines.iter().enumerate() {
         line_rows[line_index] = rows.len();
-        let trimmed = line.trim_start();
-        let heading = trimmed.starts_with('#');
-        let directive = line.starts_with('@');
+        let styles = highlight_line(line, &mut highlight);
         let mut current: Vec<RowPiece> = Vec::new();
         let mut row_width = 0usize;
         let line_occurrences = &by_line[line_index];
-        for (byte_index, ch) in line.char_indices() {
+        for ((byte_index, ch), style) in line.char_indices().zip(styles) {
             let link_index = line_occurrences
                 .iter()
                 .find(|(_, occurrence)| {
@@ -1282,7 +2049,7 @@ fn build_reader_layout(text: &str, width: usize, occurrences: &[LinkOccurrence])
                 .map(|(index, _)| *index);
             push_styled_char(
                 ch,
-                (link_index, heading, directive),
+                (link_index, style),
                 width,
                 &mut current,
                 &mut row_width,
@@ -1508,5 +2275,329 @@ mod tests {
         reader.ensure_layout(80);
         let layout = reader.layout.as_ref().unwrap();
         assert_eq!(reader.scroll, layout.line_rows[7].saturating_sub(2));
+    }
+
+    fn assert_style_all(line: &str, styles: &[RowStyle], needle: &str, expected: RowStyle) {
+        let byte_start = line
+            .find(needle)
+            .unwrap_or_else(|| panic!("missing {needle:?} in {line:?}"));
+        let char_start = line[..byte_start].chars().count();
+        let char_len = needle.chars().count();
+        let slice = styles
+            .get(char_start..char_start + char_len)
+            .unwrap_or_else(|| panic!("style range out of bounds for {needle:?}"));
+        for style in slice {
+            assert_eq!(*style, expected, "needle {needle:?} in {line:?}");
+        }
+    }
+
+    #[test]
+    fn heading_markers_and_levels_are_styled() {
+        let mut state = HighlightState::default();
+        let line = "## 标题 text";
+        let styles = highlight_line(line, &mut state);
+        assert_eq!(styles.len(), line.chars().count());
+        assert_eq!(styles[0].kind, StyleKind::HeadingMarker);
+        assert_eq!(styles[1].kind, StyleKind::HeadingMarker);
+        assert_eq!(styles[2].kind, StyleKind::Heading(2));
+        assert!(styles[2].bold);
+        assert_style_all(
+            line,
+            &styles,
+            "标题 text",
+            RowStyle::kind(StyleKind::Heading(2)).with_bold(),
+        );
+
+        let mut state = HighlightState::default();
+        let styles = highlight_line("#tag", &mut state);
+        assert!(styles.iter().all(|style| style.kind == StyleKind::Normal));
+
+        let mut state = HighlightState::default();
+        let h1 = highlight_line("   # One", &mut state)
+            .last()
+            .copied()
+            .unwrap();
+        let h3 = highlight_line("### Three", &mut state)
+            .last()
+            .copied()
+            .unwrap();
+        let h6 = highlight_line("###### Six", &mut state)
+            .last()
+            .copied()
+            .unwrap();
+        assert_eq!(h1.kind, StyleKind::Heading(1));
+        assert_eq!(h3.kind, StyleKind::Heading(3));
+        assert_eq!(h6.kind, StyleKind::Heading(6));
+        assert_ne!(h1.to_ratatui(), h3.to_ratatui());
+        assert_ne!(h3.to_ratatui(), h6.to_ratatui());
+    }
+
+    #[test]
+    fn fenced_code_blocks_highlight_python_and_preserve_state() {
+        let mut state = HighlightState::default();
+        let fence_line = "```python";
+        let styles = highlight_line(fence_line, &mut state);
+        assert!(styles.iter().all(|style| style.kind == StyleKind::Fence));
+        let fence = state.fence.unwrap();
+        assert!(fence.python);
+        assert_eq!(fence.marker, '`');
+
+        let code_line = "def greet(name): return \"hi\"  # note";
+        let styles = highlight_line(code_line, &mut state);
+        assert_style_all(
+            code_line,
+            &styles,
+            "def",
+            RowStyle::kind(StyleKind::Keyword).with_bold(),
+        );
+        assert_style_all(code_line, &styles, "greet", RowStyle::kind(StyleKind::Code));
+        assert_style_all(
+            code_line,
+            &styles,
+            "\"hi\"",
+            RowStyle::kind(StyleKind::StringLit),
+        );
+        assert_style_all(
+            code_line,
+            &styles,
+            "# note",
+            RowStyle::kind(StyleKind::Comment).with_italic(),
+        );
+
+        let number_line = "x = 42 + 1.5";
+        let styles = highlight_line(number_line, &mut state);
+        assert_style_all(
+            number_line,
+            &styles,
+            "42",
+            RowStyle::kind(StyleKind::Number),
+        );
+        assert_style_all(
+            number_line,
+            &styles,
+            "1.5",
+            RowStyle::kind(StyleKind::Number),
+        );
+
+        let closing = "```";
+        let styles = highlight_line(closing, &mut state);
+        assert!(styles.iter().all(|style| style.kind == StyleKind::Fence));
+        assert!(state.fence.is_none());
+
+        let mut state = HighlightState::default();
+        let styles = highlight_line("```rust", &mut state);
+        assert!(styles.iter().all(|style| style.kind == StyleKind::Fence));
+        assert!(!state.fence.unwrap().python);
+        let rust_line = "fn main() {}";
+        let styles = highlight_line(rust_line, &mut state);
+        assert!(styles.iter().all(|style| style.kind == StyleKind::Code));
+        highlight_line("```", &mut state);
+        assert!(state.fence.is_none());
+    }
+
+    #[test]
+    fn python_multiline_triple_quoted_strings_span_lines() {
+        let mut state = HighlightState::default();
+        highlight_line("```python", &mut state);
+
+        let line = "text = \"\"\"hello";
+        let styles = highlight_line(line, &mut state);
+        assert_style_all(
+            line,
+            &styles,
+            "\"\"\"hello",
+            RowStyle::kind(StyleKind::StringLit),
+        );
+        assert_eq!(state.triple, Some(TripleQuote::Double));
+
+        let line = "world\"\"\" + 1";
+        let styles = highlight_line(line, &mut state);
+        assert_style_all(
+            line,
+            &styles,
+            "world\"\"\"",
+            RowStyle::kind(StyleKind::StringLit),
+        );
+        assert_style_all(line, &styles, "1", RowStyle::kind(StyleKind::Number));
+        assert_eq!(state.triple, None);
+
+        let styles = highlight_line("```", &mut state);
+        assert!(styles.iter().all(|style| style.kind == StyleKind::Fence));
+        assert!(state.fence.is_none());
+    }
+
+    #[test]
+    fn at_py_blocks_highlight_python_directives() {
+        let mut state = HighlightState::default();
+        let styles = highlight_line("@py", &mut state);
+        assert!(styles
+            .iter()
+            .all(|style| style.kind == StyleKind::Directive));
+        assert!(state.py_block);
+
+        let line = "if x == 1:  # comment";
+        let styles = highlight_line(line, &mut state);
+        assert_style_all(
+            line,
+            &styles,
+            "if",
+            RowStyle::kind(StyleKind::Keyword).with_bold(),
+        );
+        assert_style_all(line, &styles, "1", RowStyle::kind(StyleKind::Number));
+        assert_style_all(
+            line,
+            &styles,
+            "# comment",
+            RowStyle::kind(StyleKind::Comment).with_italic(),
+        );
+
+        let line = "    print(\"ok\")";
+        let styles = highlight_line(line, &mut state);
+        assert_style_all(
+            line,
+            &styles,
+            "\"ok\"",
+            RowStyle::kind(StyleKind::StringLit),
+        );
+
+        let styles = highlight_line("@end", &mut state);
+        assert!(styles
+            .iter()
+            .all(|style| style.kind == StyleKind::Directive));
+        assert!(!state.py_block);
+
+        let line = "@property collection=\"学习\"";
+        let styles = highlight_line(line, &mut state);
+        assert!(styles
+            .iter()
+            .all(|style| style.kind == StyleKind::Directive));
+    }
+
+    #[test]
+    fn inline_markdown_styles_code_emphasis_and_strike() {
+        let mut state = HighlightState::default();
+        let line = "a `code` **bold** *ital* _em_ ~~del~~ ***both*** snake_case_name";
+        let styles = highlight_line(line, &mut state);
+        assert_style_all(
+            line,
+            &styles,
+            "`code`",
+            RowStyle::kind(StyleKind::InlineCode),
+        );
+        assert_style_all(line, &styles, "**bold**", RowStyle::default().with_bold());
+        assert_style_all(line, &styles, "*ital*", RowStyle::default().with_italic());
+        assert_style_all(line, &styles, "_em_", RowStyle::default().with_italic());
+        assert_style_all(line, &styles, "~~del~~", RowStyle::default().with_strike());
+        assert_style_all(
+            line,
+            &styles,
+            "***both***",
+            RowStyle::default().with_bold().with_italic(),
+        );
+        assert_style_all(line, &styles, "snake_case_name", RowStyle::default());
+    }
+
+    #[test]
+    fn blockquotes_lists_and_tasks_are_styled() {
+        let mut state = HighlightState::default();
+        let quote = "> quote *em*";
+        let styles = highlight_line(quote, &mut state);
+        assert_style_all(quote, &styles, "> ", RowStyle::kind(StyleKind::QuoteMarker));
+        assert_style_all(quote, &styles, "quote", RowStyle::kind(StyleKind::Quote));
+        assert_style_all(
+            quote,
+            &styles,
+            "*em*",
+            RowStyle::kind(StyleKind::Quote).with_italic(),
+        );
+
+        let bullet = "- item";
+        let styles = highlight_line(bullet, &mut state);
+        assert_style_all(bullet, &styles, "-", RowStyle::kind(StyleKind::ListMarker));
+        assert_style_all(bullet, &styles, "item", RowStyle::default());
+
+        let ordered = "12. done";
+        let styles = highlight_line(ordered, &mut state);
+        assert_style_all(
+            ordered,
+            &styles,
+            "12.",
+            RowStyle::kind(StyleKind::ListMarker),
+        );
+        assert_style_all(ordered, &styles, "done", RowStyle::default());
+
+        let todo = "  - [ ] task";
+        let styles = highlight_line(todo, &mut state);
+        assert_style_all(todo, &styles, "-", RowStyle::kind(StyleKind::ListMarker));
+        assert_style_all(todo, &styles, "[ ]", RowStyle::kind(StyleKind::TaskTodo));
+        assert_style_all(todo, &styles, "task", RowStyle::default());
+
+        let done = "- [x] finished";
+        let styles = highlight_line(done, &mut state);
+        assert_style_all(done, &styles, "[x]", RowStyle::kind(StyleKind::TaskDone));
+        assert_style_all(done, &styles, "finished", RowStyle::default());
+    }
+
+    #[test]
+    fn reader_layout_keeps_wrapping_and_link_rows_with_highlighting() {
+        let text = concat!(
+            "# 标题 [[目标]]\n",
+            "> 引用 **粗体** 与 `代码`\n",
+            "```python\n",
+            "def 函数(名字):\n",
+            "    return \"你好\"  # 注释\n",
+            "```\n",
+            "- [x] [[链接|显示]]\n",
+        );
+        let occurrences = parse_links(text);
+        assert_eq!(occurrences.len(), 2);
+        let layout = build_reader_layout(text, 7, &occurrences);
+        for row in &layout.rows {
+            let width: usize = row
+                .pieces
+                .iter()
+                .map(|piece| display_width(&piece.text))
+                .sum();
+            assert!(width <= 7, "row too wide: {width}");
+        }
+        assert!(layout.line_rows.windows(2).all(|pair| pair[0] <= pair[1]));
+        for (index, expected) in ["[[目标]]", "[[链接|显示]]"].iter().enumerate() {
+            let link_row = layout.link_rows[index];
+            assert!(link_row != usize::MAX);
+            assert!(layout.rows[link_row]
+                .pieces
+                .iter()
+                .any(|piece| piece.link == Some(index)));
+            let joined: String = layout
+                .rows
+                .iter()
+                .flat_map(|row| row.pieces.iter())
+                .filter(|piece| piece.link == Some(index))
+                .map(|piece| piece.text.as_str())
+                .collect();
+            assert_eq!(&joined, expected);
+        }
+        let heading_piece = layout.rows[0].pieces.first().unwrap();
+        assert_eq!(heading_piece.text, "#");
+        assert_eq!(heading_piece.style.kind, StyleKind::HeadingMarker);
+        assert!(layout
+            .rows
+            .iter()
+            .flat_map(|row| row.pieces.iter())
+            .any(|piece| piece.style.kind == StyleKind::Keyword && piece.text == "def"));
+
+        let linked = RowPiece {
+            text: "[[目标]]".to_string(),
+            link: Some(0),
+            style: RowStyle::kind(StyleKind::Keyword).with_bold(),
+        };
+        assert_eq!(piece_style(&linked, Some(0)), selected_link_style());
+        assert_eq!(piece_style(&linked, None), link_style());
+        let plain = RowPiece {
+            text: "def".to_string(),
+            link: None,
+            style: RowStyle::kind(StyleKind::Keyword).with_bold(),
+        };
+        assert_eq!(piece_style(&plain, Some(0)), plain.style.to_ratatui());
     }
 }

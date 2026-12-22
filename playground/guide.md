@@ -25,5 +25,5 @@
 
 ## TUI 与随手记
 
-在终端里运行 `notee tui --root ~/notee-playground`：顶部合集 tab、卡片列表、`/` 搜索、`Enter` 进入只读阅读器（`Tab` 选链接、`Enter` 跳转、`b` 返回）、`e` 用外部编辑器修改、`q` 退出。
+在终端里运行 `notee tui --root ~/notee-playground`：顶部合集 tab、卡片列表、`/` 搜索、`Enter` 进入只读阅读器（Markdown/Python 语法高亮、`Tab` 选链接、`Enter` 跳转、`b` 返回）、`e` 用外部编辑器修改、`q` 退出。
 `notee quick --root ~/notee-playground` 会打开随手记浮窗，写完关窗后选合集收纳。

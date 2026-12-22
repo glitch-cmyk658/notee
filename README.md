@@ -90,8 +90,8 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [--json] <check|run|tui|quick
 
 - **合集总览**：顶部横排合集 tab（当前合集粗体+下划线，其他细下划线），最后是 `未收纳`（没有 `@property collection` 的笔记）；下方笔记卡片显示标题、标签、相对时间和正文预览。
 - 键位：`←/→` 或 `h/l`（`Tab`/`Shift+Tab`）切换合集；`j/k`（或方向键）选择；`g/G` 首尾；`Enter` 打开只读阅读器；`e` 用 `$VISUAL`/`$EDITOR` 挂起编辑，退出后回到原位置并重新加载；`/` 搜索（在当前合集内按标题/路径/正文过滤，`Enter` 确认，`Esc` 清除）；`q` 退出。
-- **只读链接浏览**：阅读器里 `j/k` 滚动、`PgUp/PgDn` 翻页、`g/G` 首尾；`[[...]]` 高亮，`Tab`/`Shift+Tab` 在各链接间切换并自动滚动到它，状态行显示解析结果（目标/多义/坏链/缺标题），`Enter` 跟随链接，`b` 返回上一页，`q`/`Esc` 回列表；从链接跳到另一个合集的笔记后，回列表会自动切到那个合集并选中它。
-- **随手记浮窗**：`notee quick` 在独立 kitty 浮窗里打开极简 nvim 写草稿（`.state/quick-draft.md`，每次改动自动保存）；用窗口管理器的关闭键（本机 niri 是 `Mod+Q`）关窗后，wrapper 检测到窗口退出，再弹合集选择器（可新建合集，也可放未收纳）；`Esc` 跳过时草稿保留，下次 `quick` 继续编辑；选完合集后草稿变成库根下的新笔记（`@property collection="..."`），草稿清空。
+- **只读链接浏览与语法高亮**：阅读器里 `j/k` 滚动、`PgUp/PgDn` 翻页、`g/G` 首尾；Markdown 语法高亮（标题分级配色、粗体/斜体/删除线、行内代码、引用、列表/任务、围栏代码块）和 `@py`/Python 代码块轻量高亮（关键字/字符串/注释/数字）；`[[...]]` 高亮优先，`Tab`/`Shift+Tab` 在各链接间切换并自动滚动到它，状态行显示解析结果（目标/多义/坏链/缺标题），`Enter` 跟随链接，`b` 返回上一页，`q`/`Esc` 回列表；从链接跳到另一个合集的笔记后，回列表会自动切到那个合集并选中它。
+- **随手记浮窗**：`notee quick` 在独立 kitty 浮窗里用**你自己的 nvim 配置**写草稿（`nvim/quick.lua` 只是通过 `-c` 叠加上去的自动保存与提示，不改配色/键位/插件；草稿 `.state/quick-draft.md` 每 250ms 及离开/失焦时自动保存）；用窗口管理器的关闭键（本机 niri 是 `Mod+Q`）关窗后，wrapper 检测到窗口退出，再弹合集选择器（可新建合集，也可放未收纳）；`Esc` 跳过时草稿保留，下次 `quick` 继续编辑；选完合集后草稿变成库根下的新笔记（`@property collection="..."`），草稿清空。
 - niri 集成示例（本机配置在 `~/.config/niri/__custom__.kdl`，`Mod+Alt+N` 随手记、`Mod+Alt+T` TUI）：
 
   ```kdl
@@ -135,7 +135,7 @@ cp -r playground ~/notee-playground
 cd ~/notee-playground && nvim welcome.md
 ```
 
-里面的 `welcome.md` 有双链/标题跳转/预览/未解析链接示例；`code-demo.md` 可以 `:ce` 运行，`prompt-demo.md` 演示 `@input` 输入提示。
+里面的 `welcome.md` 是按「操作 / 预期」整理的功能用例手册（双链、补全、反链、`:links`、代码笔记、TUI、随手记）；`code-demo.md` 可以 `:ce` 运行，`prompt-demo.md` 演示 `@input` 输入提示。
 
 **命令**（库内 markdown buffer 里可用；也可用完整命令）：
 
@@ -214,7 +214,7 @@ cd ~/notee-playground && nvim welcome.md
 
 - **v0.1（已完成）**：core + CLI：解析、查询、Python 执行、状态、`--json`。
 - **v0.2（已完成）**：nvim 插件：`:ce`/`:ck`/`:co`、输出分屏 + quickfix + 输入提示；双链高亮、状态栏悬停预览、`K` 浮窗、跳转、`n` 新建（按合集归类）、`<C-b>` 反向链接浮窗；`:links` 链接统计。
-- **v0.3（已完成）**：ratatui TUI：合集总览、搜索/未收纳、只读链接浏览、外部编辑器；`notee quick` 随手记浮窗 + 合集收纳；Rust 核心链接解析模块。
+- **v0.3（已完成）**：ratatui TUI：合集总览、搜索/未收纳、只读链接浏览 + Markdown/Python 语法高亮、外部编辑器；`notee quick` 随手记浮窗 + 合集收纳；Rust 核心链接解析模块。
 - **v0.4**：`@trigger` 调度 daemon、执行历史。
 - 更后面：模板、AI CLI 会话协议、SQLite 缓存、全文搜索等。
 
