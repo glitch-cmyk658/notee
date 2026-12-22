@@ -1,0 +1,128 @@
+-- Headless tests for Notee run/check/clear commands.
+-- Run from the repo root (needs `notee` in PATH):
+--   nvim --headless -u NONE --cmd 'set rtp+=./nvim' -l nvim/tests/run_headless.lua
+
+local failures = {}
+local function check(cond, msg)
+  if not cond then
+    table.insert(failures, msg)
+    io.stderr:write("FAIL: " .. msg .. "\n")
+  end
+end
+
+local function wait_for(predicate, timeout)
+  return vim.wait(timeout or 5000, predicate, 20)
+end
+
+local function find_output()
+  for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+    if vim.api.nvim_buf_is_valid(buf) and vim.bo[buf].filetype == "notee-output" then
+      return buf, vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+    end
+  end
+  return nil, nil
+end
+
+local function output_text()
+  local _, lines = find_output()
+  return table.concat(lines or {}, "\n")
+end
+
+local root = vim.fn.tempname()
+vim.fn.mkdir(root, "p")
+vim.fn.writefile({}, root .. "/.notee")
+vim.cmd("filetype plugin indent on")
+
+local note = root .. "/hello.md"
+vim.fn.writefile({
+  "# Hello",
+  '@input who="world"',
+  '@property collection="test" tag="x"',
+  "@py",
+  'print(f"hello {who}")',
+  "@end",
+  "",
+}, note)
+
+require("notee").setup()
+vim.cmd("edit " .. vim.fn.fnameescape(note))
+local note_buf = vim.api.nvim_get_current_buf()
+local note_win = vim.api.nvim_get_current_win()
+check(vim.b[note_buf].notee_attached == true, "note attached")
+check(vim.fn.exists(":NoteeRun") == 2, ":NoteeRun command exists")
+check(vim.fn.exists(":NoteeCheck") == 2, ":NoteeCheck command exists")
+check(vim.fn.exists(":NoteeClear") == 2, ":NoteeClear command exists")
+
+local abbrevs = vim.api.nvim_buf_call(note_buf, function()
+  return vim.fn.execute("abbrev <buffer>")
+end)
+check(
+  abbrevs:find("NoteeRun", 1, true) ~= nil
+    and abbrevs:find("NoteeCheck", 1, true) ~= nil
+    and abbrevs:find("NoteeClear", 1, true) ~= nil,
+  "buffer-local command abbreviations ce/ck/co are registered"
+)
+
+-- Headless feedkeys is flaky for cmdline abbreviations; tmux/interactive
+-- checks cover `:ce`/`:ck`/`:co`, and here we exercise the underlying commands.
+vim.cmd("NoteeRun")
+local ok = wait_for(function()
+  return output_text():find("hello world", 1, true) ~= nil
+end)
+check(ok, "NoteeRun printed hello world; output: " .. output_text())
+check(output_text():find("NoteE run · ok", 1, true) ~= nil, "run header present: " .. output_text())
+local outbuf = find_output()
+check(outbuf ~= nil and #vim.fn.win_findbuf(outbuf) > 0, "output window opened")
+check(vim.api.nvim_get_current_buf() == note_buf, "focus returned to the note buffer")
+
+vim.cmd("NoteeCheck")
+ok = wait_for(function()
+  return output_text():find("NoteE check · ok", 1, true) ~= nil
+end)
+check(ok, "NoteeCheck ran; output: " .. output_text())
+
+vim.cmd("NoteeClear")
+ok = wait_for(function()
+  return find_output() == nil
+end)
+check(ok, "NoteeClear cleared the output buffer")
+
+local bad = root .. "/bad.md"
+vim.fn.writefile({
+  "# Bad",
+  "@py",
+  'print("x")',
+  "if True",
+  'print("y")',
+  "@end",
+  "",
+}, bad)
+vim.cmd("edit " .. vim.fn.fnameescape(bad))
+ok = wait_for(function()
+  return vim.api.nvim_buf_get_name(0) == bad
+end)
+check(ok, "opened bad.md")
+check(vim.b[vim.api.nvim_get_current_buf()].notee_attached == true, "bad.md attached")
+
+vim.cmd("NoteeRun")
+ok = wait_for(function()
+  return output_text():find("SyntaxError", 1, true) ~= nil and #vim.fn.getqflist() > 0
+end)
+check(ok, "syntax error shown in output and quickfix; output: " .. output_text())
+local qf = vim.fn.getqflist({ title = 1, items = 1 })
+check(qf.title and qf.title:find("NoteE", 1, true) ~= nil, "quickfix title is NoteE")
+check(#qf.items >= 1 and qf.items[1].lnum == 4, "quickfix points at line 4")
+check(
+  qf.items[1].bufnr and vim.api.nvim_buf_get_name(qf.items[1].bufnr) == bad,
+  "quickfix entry points at bad.md"
+)
+check(output_text():find("NoteE run · FAILED", 1, true) ~= nil, "failure header present")
+check(vim.api.nvim_get_current_win() == note_win, "focus still on original note window")
+
+vim.fn.delete(root, "rf")
+
+if #failures > 0 then
+  io.stderr:write(("%d failure(s)\n"):format(#failures))
+  os.exit(1)
+end
+print("Notee nvim run/check/clear headless tests passed")

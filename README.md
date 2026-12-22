@@ -2,7 +2,7 @@
 
 > 可编译 Markdown 笔记工具：正文就是正文，只有显式标出的 `@py ... @end` 块会被编译执行。
 >
-> 当前状态：**v0.1（core + CLI）**。nvim 插件、TUI、双链、定时触发等尚未实现。显示名 **NoteE**，命令与包名 `notee`。
+> 当前状态：**v0.1（core + CLI）+ v0.2 基础 nvim 插件**。TUI、定时触发等尚未实现。显示名 **NoteE**，命令与包名 `notee`。
 
 ## 它是什么
 
@@ -82,10 +82,69 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [--json] <check|run> <note.md
 - 退出码：0 成功；1 解析/输入/编译/运行失败；2 命令行用法错误。
 - `--json` 输出单行 JSON，包含 `ok`、`command`、`note`、`blocks`、`stdout`、`stderr`、`exit_code`、`duration_ms`、`state_path`、`output_path`、`output_written`、`inputs`、`error`。
 
+## nvim 插件（v0.2 基础版）
+
+插件源码在 [`nvim/`](nvim/)，本机配置见 `~/.config/nvim/lua/plugins/notee.lua`。
+
+**安装**（lazy.nvim）：
+
+```lua
+{
+  dir = vim.fn.expand("~/Projects/notee/nvim"),
+  name = "notee",
+  lazy = false,
+  config = function()
+    require("notee").setup()
+  end,
+}
+```
+
+把笔记目录标记为库：在目录里放一个空文件 `.notee`（例如 `~/notes/.notee`）。
+
+**命令**（库内 markdown buffer 里可用；也可用完整命令）：
+
+| 命令 | 作用 |
+|---|---|
+| `:ce` | 编译并运行当前笔记（缺必填 `@input` 时会弹输入） |
+| `:ck` | 只做语法检查，不执行 |
+| `:co` | 关闭输出分屏并清理本插件写入的 quickfix |
+| `:NoteeRun` / `:NoteeCheck` / `:NoteeClear` | 上面三个命令的完整名 |
+| `:NoteeBacklinks` | 切换反向链接浮窗 |
+| `:NoteePreview` | 预览光标下的链接 |
+
+运行结果显示在底部可滚动 scratch 分屏；失败时 Python traceback 里的笔记行号会进 quickfix（`:copen`）；输出区按 `q` / `<Esc>` 关闭。
+
+**双链**（`[[笔记名]]`、`[[笔记名|显示文本]]`、`[[笔记名#标题]]`、`[[#当前笔记标题]]`）：
+
+- 解析规则：文件名（去 `.md`）优先，找不到再按标题（第一条正文行）匹配；大小写不敏感；多个候选会标歧义警告。
+- 光标移到链接上：状态栏（lualine 组件）显示 `目标标题 · 前两行预览`；未解析链接显示警告色与提示。
+- `K`：浮窗预览目标笔记（`q` / `<Esc>` 关闭）。
+- `<CR>` / `gd`：跳转；`<C-o>` 返回跳转前位置。
+- `n`（未解析链接上）：新建目标笔记并打开。
+- `<C-b>`：反向链接浮窗；`<CR>` 跳到来源行。
+- 若使用 lualine，可在配置里加：
+
+  ```lua
+  {
+    "nvim-lualine/lualine.nvim",
+    opts = function(_, opts)
+      opts.sections = opts.sections or {}
+      local x = opts.sections.lualine_x or {}
+      table.insert(x, 1, function()
+        return require("notee").status()
+      end)
+      opts.sections.lualine_x = x
+      return opts
+    end,
+  }
+  ```
+
+  `setup({ echo_hover = true })`（默认）也可不用 lualine，用消息行显示悬停预览；本机配置传了 `echo_hover = false`。
+
 ## 计划
 
-- **v0.1（当前）**：core + CLI：解析、查询、Python 执行、状态、`--json`。
-- **v0.2**：nvim 插件：`:ce` 编译并运行、输出视图、双链高亮/跳转/预览/反向链接。
+- **v0.1（已完成）**：core + CLI：解析、查询、Python 执行、状态、`--json`。
+- **v0.2（基础已完成）**：nvim 插件：`:ce`/`:ck`/`:co`、输出分屏 + quickfix + 输入提示；双链高亮、状态栏悬停预览、`K` 浮窗、跳转、`n` 新建、`<C-b>` 反向链接浮窗。
 - **v0.3**：ratatui TUI：合集总览、随手记浮窗 + 收纳、只读链接浏览。
 - **v0.4**：`@trigger` 调度 daemon、执行历史。
 - 更后面：模板、AI CLI 会话协议、SQLite 缓存、全文搜索等。
@@ -96,6 +155,10 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [--json] <check|run> <note.md
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+
+# nvim 插件 headless 测试（第二个需要 `notee` 在 PATH 中）
+nvim --headless -u NONE --cmd 'set rtp+=./nvim' -l nvim/tests/headless.lua
+nvim --headless -u NONE --cmd 'set rtp+=./nvim' -l nvim/tests/run_headless.lua
 ```
 
 ## License
