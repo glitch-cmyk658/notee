@@ -143,6 +143,10 @@ local function get_index(root)
   return entry
 end
 
+function M.index_for(root)
+  return get_index(root)
+end
+
 function M.invalidate()
   cache = {}
 end
@@ -170,6 +174,25 @@ local function lines_for(path)
     return lines
   end
   return {}
+end
+
+function M.lines_for(path)
+  return lines_for(path)
+end
+
+function M.headings_from_lines(lines)
+  local out, seen = {}, {}
+  for _, line in ipairs(lines) do
+    local h = line:match("^%s*#+%s+(.-)%s*#*%s*$")
+    if h then
+      h = trim(h)
+      if h ~= "" and not seen[h] then
+        seen[h] = true
+        table.insert(out, h)
+      end
+    end
+  end
+  return out
 end
 
 local function parse_link(inner)

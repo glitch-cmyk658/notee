@@ -46,6 +46,7 @@ function M.setup(opts)
   end
   set_highlights()
   define_commands()
+  require("notee.complete").setup()
   vim.g.loaded_notee = 1
 
   local group = vim.api.nvim_create_augroup("Notee", { clear = true })
@@ -186,6 +187,9 @@ function M.attach(buf)
 
   links.attach(buf)
   links.refresh(buf)
+  if M.config.keymaps then
+    require("notee.complete").apply_keymaps(buf)
+  end
 end
 
 function M.apply_keymaps(buf)

@@ -122,6 +122,36 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [--json] <check|run> <note.md
 - `<CR>` / `gd`：跳转；`<C-o>` 返回跳转前位置。
 - `n`（未解析链接上）：新建目标笔记并打开。
 - `<C-b>`：反向链接浮窗；`<CR>` 跳到来源行。
+- 输入链接时的智能补全（配合 [blink.cmp](https://github.com/saghen/blink.cmp)）：
+  - 在未闭合的 `[[` 后弹出文件名补全（只列 `.md` 文件名，不含当前笔记；重名时右侧标出所在目录），`Tab` 接受；若行尾还没有 `]]`，补全会自动补上并把光标留在 `]]` 前面，方便继续写 `#标题`。
+  - 文件名后输入 `#` 弹出该笔记的 Markdown 标题（`#`/`##`... 的文本）补全，输入 `[[#` 则补全当前笔记的标题。
+  - 补全打开时：`Tab` / `<C-y>` 接受，`<S-Tab>` / `<C-n>` / `<C-p>` 切换，`<CR>` 在已选中时接受，`<C-e>` 关闭；菜单未打开时这些键退回默认行为。`<C-space>` 可手动打开。插入模式键位由插件在 note buffer 内挂载，所以即使 blink 在 markdown 里默认关着也能用（需安装 blink.cmp；没有它插件不接管 Tab）。
+  - 需要在自己的 blink 配置里把 `notee` 加成 source 并放行 markdown 里的链接上下文：
+
+    ```lua
+    -- blink.cmp opts
+    enabled = function()
+      if vim.bo.filetype:match("^markdown") then
+        local ok, notee = pcall(require, "notee.complete")
+        return ok and notee.active()
+      end
+      -- ...原有判断
+    end,
+    sources = {
+      default = function()
+        local ok, notee = pcall(require, "notee.complete")
+        if ok and notee.active() then
+          return { "notee" }
+        end
+        -- ...原有来源
+      end,
+      providers = {
+        notee = { name = "NoteE", module = "notee.complete.blink" },
+      },
+    },
+    ```
+
+    另外本机 `lua/config/autocmds.lua` 里 250ms 延迟弹出补全的定时器，在 `require("notee.complete").active()` 为真时需要提前 `return`，否则刚接受完补全 250ms 后菜单会重新弹回来（`notee.complete` 自己会在链接内触发补全）。
 - 若使用 lualine，可在配置里加：
 
   ```lua
@@ -159,6 +189,7 @@ cargo test --workspace
 # nvim 插件 headless 测试（第二个需要 `notee` 在 PATH 中）
 nvim --headless -u NONE --cmd 'set rtp+=./nvim' -l nvim/tests/headless.lua
 nvim --headless -u NONE --cmd 'set rtp+=./nvim' -l nvim/tests/run_headless.lua
+nvim --headless -u NONE --cmd 'set rtp+=./nvim' -l nvim/tests/complete_headless.lua
 ```
 
 ## License

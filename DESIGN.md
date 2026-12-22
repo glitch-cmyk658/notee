@@ -200,7 +200,7 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [--json] <command>
 
 ### 7.1 nvim 插件（v0.2 基础版，2026-12-22 已实现）
 
-- 源码：`nvim/lua/notee/{init,run,links}.lua`；测试：`nvim/tests/{headless,run_headless}.lua`。
+- 源码：`nvim/lua/notee/{init,run,links}.lua`、`nvim/lua/notee/complete/{init,blink}.lua`；测试：`nvim/tests/{headless,run_headless,complete_headless}.lua`。
 - 库根：最近的含 `.notee` 标记的祖先目录；主库 `~/notes` 已创建 `.notee`。
 - 命令：全局 `NoteeRun` / `NoteeCheck` / `NoteeClear`（另有 `NoteeBacklinks` / `NoteePreview`）；在 note buffer 内用 buffer-local `cnoreabbrev <buffer> <expr>` 把 `ce` / `ck` / `co` 精确映射到前三个命令（不会影响非 note buffer 或 `:ce[nter]` 全名）。底层调用 `notee --json`。
 - 输入：`:ce` 前会先 `:silent update`；缺必填 `@input` 时用 `vim.fn.input` 逐个询问；有默认值的输入不询问（由 CLI 补默认值）。
@@ -213,6 +213,12 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [--json] <command>
 - 键位（normal，note buffer 内）：`K` 浮窗预览（只读 markdown；`q`/`<Esc>` 关；非链接时退回 LSP hover 或默认 K）；`<CR>` / `gd` 跳转（非链接时退回默认/LSP）；跳转前 `m'`，`<C-o>` 用原生 jumplist 返回；`n` 在未解析链接上新建 `<库根>/<链接名>.md`（内容 `# <链接名>`）并打开，否则退回默认 `n`；`<C-b>` 反向链接浮窗（来源 + 行号 + 上下文，`<CR>` 跳到来源行；侧栏/统计视图后续）。
 - LazyVim 兼容：LazyVim 用 Snacks keymap 在 `LspAttach` 后约 100ms 以 buffer-local 映射覆盖 `K`/`gd`；插件在 `LspAttach` 延迟重挂，并在 `CursorMoved` 检查 `K` 描述被换掉时补回。
 - 反向链接：扫描库内所有笔记解析 `[[...]]`，显示指向当前笔记的来源（排除自链接；`ambiguous` 不参与）；按来源路径和行号排序。
+- 双链补全（已实现，2026-12-22）：`complete/init.lua` 解析光标所在的未闭合 `[[...`：
+  - 默认只补文件名（库内 `.md` 的 stem，排除当前笔记；重名时 `labelDetails.description` 标出所在目录）；接受时若行里还没有 `]]` 则自动补上并把光标留在 `]]` 前；已有 `#锚点` 时保留锚点。
+  - 输入 `[[文件名#` 后只补该笔记的 Markdown 标题（`^#+` 标题文本去重），`[[#` 补当前笔记标题；替换整个旧锚点区间。
+  - 依赖 blink.cmp 显示菜单：`sources.providers.notee` 指向 `notee.complete.blink`；宿主配置在 markdown 中仅当 `notee.complete.active()` 时放行 blink，并把来源限制为 `{ "notee" }`。因 `nvim-autopairs` 自动补 `]` 会干扰 blink 的字符触发，`notee.complete` 自己在 `TextChangedI`/`CursorMovedI` 里拉菜单，并带“接受后直到下一个字符前不再弹回”的抑制标记。宿主 `autocmds.lua` 的 250ms 延迟弹出定时器在链接上下文里跳过。
+  - 由于 blink 只在 `InsertEnter` 且启用时挂键位，markdown 默认不挂；`notee.complete.apply_keymaps` 在 note buffer 里挂插入模式 `Tab`/`S-Tab`/`C-n`/`C-p`/`C-y`/`CR`/`C-e`/`C-space`，菜单不在时退回默认键。
+  - 索引仍复用 `links` 的内存索引（5 秒缓存、写盘失效），无落盘索引文件；换一个库只需在根目录放 `.notee`，首次使用自动扫描，无需手动“重建索引”。
 - 当前限制：反向链接是浮窗而非侧栏；索引在 Lua 侧、非共享 Rust 索引；标题锚点预览定位到标题行已做，侧栏滚动联动未做；`n` 新建文件平铺在库根；链接目标仅支持文件名/标题与标题锚点。
 
 ## 8. 路线图
@@ -235,11 +241,12 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [--json] <command>
 - 执行：简单运行、多块共享上下文、traceback 行号映射、`@input` 默认值/覆盖/缺失/未知、`@query` 过滤排序与注入字段（含隐藏目录/`.state`/`node_modules` 排除）、语法错误阻止所有块执行（`check` 不执行）、`@output` 仅成功时原子写入、超时杀进程并记录状态。
 - 库根解析：`--root` 与 `.notee` 标记、越界拒绝。
 - CLI：`run --json --input`、`check` 静默成功/语法错误退出码与 stderr、运行失败转发 stdout/stderr、缺失输入的结构化错误。
-- nvim 插件（`nvim/tests/headless.lua`、`nvim/tests/run_headless.lua`）：链接解析（文件名优先/标题兜底/歧义/缺失/本地标题）、extmark 高亮、悬停文本、`K` 预览浮窗、跳转与标题锚点、`n` 新建、反向链接浮窗与 `<CR>` 跳转；命令 `NoteeRun`/`NoteeCheck`/`NoteeClear`、输出分屏、语法错误 quickfix、`ce`/`ck`/`co` 缩写注册。真实终端里的 `:ce`/`:ck`/`:co`、输入提示、LazyVim 键位和 tmux 交互另做手动验证。
+- nvim 插件（`nvim/tests/headless.lua`、`nvim/tests/run_headless.lua`、`nvim/tests/complete_headless.lua`）：链接解析（文件名优先/标题兜底/歧义/缺失/本地标题）、extmark 高亮、悬停文本、`K` 预览浮窗、跳转与标题锚点、`n` 新建、反向链接浮窗与 `<CR>` 跳转；命令 `NoteeRun`/`NoteeCheck`/`NoteeClear`、输出分屏、语法错误 quickfix、`ce`/`ck`/`co` 缩写注册；补全上下文解析、文件名候选与重名目录提示、已有 `]]`/锚点保留、标题候选与当前笔记标题、自动补 `]]` 标记、blink adapter 返回值。真实终端里的 `:ce`/`:ck`/`:co`、输入提示、补全菜单与 Tab 接受、LazyVim 键位和 tmux 交互另做手动验证。
 
 提交前检查：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`，以及：
 
 ```bash
 nvim --headless -u NONE --cmd 'set rtp+=./nvim' -l nvim/tests/headless.lua
 nvim --headless -u NONE --cmd 'set rtp+=./nvim' -l nvim/tests/run_headless.lua
+nvim --headless -u NONE --cmd 'set rtp+=./nvim' -l nvim/tests/complete_headless.lua
 ```
