@@ -31,6 +31,9 @@ local function define_commands()
   vim.api.nvim_create_user_command("NoteeBacklinks", function()
     require("notee.links").toggle_backlinks(vim.api.nvim_get_current_buf())
   end, { desc = "NoteE: toggle backlinks for current note" })
+  vim.api.nvim_create_user_command("NoteeLinks", function()
+    require("notee.links").open_stats(vim.api.nvim_get_current_buf())
+  end, { desc = "NoteE: show vault wikilink statistics" })
   vim.api.nvim_create_user_command("NoteePreview", function()
     require("notee.links").preview_at_cursor(vim.api.nvim_get_current_buf())
   end, { desc = "NoteE: preview link under cursor" })
@@ -198,7 +201,12 @@ function M.attach(buf)
   vim.b[buf].notee_root = root
 
   if M.config.keymaps then
-    local abbrevs = { ce = "NoteeRun", ck = "NoteeCheck", co = "NoteeClear" }
+    local abbrevs = {
+      ce = "NoteeRun",
+      ck = "NoteeCheck",
+      co = "NoteeClear",
+      links = "NoteeLinks",
+    }
     vim.api.nvim_buf_call(buf, function()
       for lhs, rhs in pairs(abbrevs) do
         vim.cmd(

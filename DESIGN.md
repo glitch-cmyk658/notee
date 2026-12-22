@@ -1,6 +1,6 @@
 # NoteE 设计文档
 
-> 状态：v0.1 已实现（core + CLI）；v0.2 基础 nvim 插件已实现（见 §7.1）。TUI、双链索引增强、`@trigger` 调度、模板、SQLite 放在后续版本。
+> 状态：v0.1（core + CLI）、v0.2 nvim 插件、v0.3 ratatui TUI / 随手记浮窗已实现（见 §7.1、§7.2）。`@trigger` 调度、模板、SQLite 放在后续版本。
 > 显示名 NoteE，命令与 crate 名 `notee`；本文件是开工前与需求方确认过的定稿。
 
 ## 1. 定位
@@ -193,6 +193,7 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [--json] <command>
 - **编辑和双链交互放在 nvim 插件里（v0.2）**；TUI 不自研编辑器，只负责浏览与随手记。
 - nvim 插件负责：`:ce` 编译并运行、检查、查看/清除输出；双链 `[[...]]` 高亮、光标所在链接状态栏预览、`K` 浮窗预览、`Enter`/`gd` 跳转、`Ctrl+O` 返回、反向链接与未解析链接新建。具体实现见 §7.1。
 - **TUI（v0.3，ratatui + crossterm）**：合集总览（顶部横排合集 tab，当前合集粗下划线、其他细下划线；下方笔记卡片显示标题和预览；进入编辑后返回保持滚动位置）；随手记浮窗（kitty 浮窗 + 极简 nvim，`Mod+Q` 关闭后由 wrapper 检测退出并弹合集选择；可新建合集；`Esc` 可跳过，草稿不丢）；外部 `$EDITOR` 挂起编辑；支持搜索和“未收纳/Inbox”。
+- **TUI 实现（v0.3，2026-12-23 已实现）**：见 §7.2。
 - **索引（v0.2/v0.3）**：nvim 插件先用 Lua 内存索引（扫描库根、5 秒缓存、写盘失效）；足够快。后续 TUI/Rust 核心可共用索引层；SQLite 是可丢弃缓存，后置。
 - **触发器（v0.4）**：`notee daemon` 常驻调度，Linux 上挂 systemd user service；不生成 systemd timer；解析 `@trigger` 的既有三种形式；调度运行与手动运行共用执行链路与状态文件。
 - **模板系统**：留在后续版本，设计草稿见早先讨论（槽位/行范围抽取/向导/AI 分步会话）；不进入 v0.1 解析器，避免把核心语法撑大。
@@ -222,15 +223,28 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [--json] <command>
   - 索引仍复用 `links` 的内存索引（5 秒缓存、写盘失效），无落盘索引文件；换一个库只需在根目录放 `.notee`，首次使用自动扫描，无需手动“重建索引”。
   - marksman 误报过滤：`links.filter_marksman_diagnostics` 在 marksman 的 `textDocument/publishDiagnostics` handler 里过滤 `Link to non-existent ...`，仅当同一行有对应 NoteE 链接且解析成功（标题锚点也命中）时丢弃；真正坏链仍保留。`links.line_links` 提供按行解析结果。
   - 体验库：仓库自带 `playground/`（含 `.notee`、`welcome.md`、`guide.md`、`reference.md`、`code-demo.md`、`prompt-demo.md`、`随手记.md`），可作为安装包的一部分复制成独立库使用。
-- 当前限制：反向链接是浮窗而非侧栏；索引在 Lua 侧、非共享 Rust 索引；标题锚点预览定位到标题行已做，侧栏滚动联动未做；`n` 新建文件平铺在库根；链接目标仅支持文件名/标题与标题锚点。
+- `:links` / `:NoteeLinks` 链接统计浮窗：`links.link_stats(root)` 统计笔记/链接/已解析/坏链/多义/缺标题/孤儿，并按 `@property collection` 分组；坏链条目按 `<CR>` 跳到来源行。
+- 新建链接笔记：`n` 先弹 `vim.ui.select` 选合集（已有合集、新建合集、不归类）；选了合集时写 `@property collection="..."` 再写标题；文件仍平铺在库根。
+- 反向链接：保持浮窗（不做侧栏）；浮窗内 `j/k` 选择引用、`<CR>` 跳到来源行，底部带提示行。
+- 当前限制：反向链接是浮窗而非侧栏；索引在 Lua 侧、非共享 Rust 索引；标题锚点预览定位到标题行已做，侧栏滚动联动未做；`n` 新建文件平铺在库根；链接目标仅支持文件名/标题与标题锚点；TUI 暂用 Rust 侧索引（与 Lua 各自实现同一套方案 A）。
+
+### 7.2 TUI 与随手记（v0.3，2026-12-23 已实现）
+
+- 入口：`notee tui [--root DIR]`；库根取 `--root` → `NOTEE_ROOT` → cwd 祖先含 `.notee`，找不到报错。`--json` 错误格式与其他命令一致。
+- 布局：顶部合集 tab（按 `@property collection` 分组，末尾 `未收纳`）；卡片列表（标题、标签、相对 mtime、正文预览）；底部状态行 + 帮助行。列表按 mtime 倒序，处理同名以路径排序。
+- 列表键位：`←/→/h/l`（`Tab`/`Shift+Tab`）切换合集；`j/k` 或方向键选择；`g/G` 首尾；`Enter` 只读阅读器；`e` 挂起 TUI，调用 `$VISUAL`/`$EDITOR`（默认 nvim）编辑当前笔记，退出后重新加载库并保持选中；`/` 在当前合集内搜索（标题/路径/正文，实时过滤；`Enter` 确认，`Esc` 清除）；`q` 退出。
+- 阅读器（只读链接浏览）：`j/k`、`PgUp/PgDn`、`g/G` 滚动；按显示宽度自动换行（中文宽度用 unicode-width）；`[[...]]` 高亮，`Tab`/`Shift+Tab` 在链接间循环并滚动到它，状态行显示解析结果（目标标题 / 多义 / 坏链 / 缺标题）；`Enter` 跟随链接（本地 `[[#标题]]` 滚动到标题，跨笔记跳转并定位标题行），`b` 返回历史，`q`/`Esc` 回列表；从跨合集链接返回列表时自动切到目标笔记所在合集并选中它。
+- Rust 核心链接模块：`notee_core::links` 提供 `parse_wikilink` / `parse_line_links` / `parse_links` / `headings` / `find_heading`，以及 `Vault::resolve_link`（与 Lua 相同的方案 A）、`Vault::backlinks`；带解析、多义、本地标题等单元测试。
+- 随手记：`notee quick` 在库根 `.state/quick-draft.md` 保存草稿，写入编译内嵌的 `nvim/quick.lua` 极简配置（无行号/状态栏，`TextChanged` 等自动保存），用 `kitty --class notee-quick` 打开；`nvim/kitty` 退出（如 niri `Mod+Q` 关闭窗口）后 wrapper 检测到并再开 `kitty --class notee-quick-pick -e notee pick-draft`。选择器 TUI 列出已有合集 + 新建合集（内联输入）+ 不归类；选择后草稿成为库根新笔记（文件名取首行标题清洗后唯一化，自动写 `@property collection="..."`，清空草稿）；`Esc` 跳过则草稿保留。环境变量 `NOTEE_KITTY` / `NOTEE_NVIM` 可覆盖可执行文件（测试用）。
+- niri/kitty 集成：`~/.config/niri/__custom__.kdl` 的 `Mod+Alt+N` 调 `notee quick --root ~/notes`，`Mod+Alt+T` 用 kitty `--class notee-tui` 调 `notee tui`；三条窗口规则分别处理 `notee-quick` / `notee-quick-pick` 浮窗和 `notee-tui` 最大化。配置同步到 `~/Projects/glitch/configs/niri/__custom__.kdl`。
 
 ## 8. 路线图
 
 | 版本 | 内容 |
 |---|---|
 | v0.1（已完成） | Rust workspace；解析器；`@property` / `@input` / `@query` / `@trigger`（解析校验）/ `@output`；Python 整篇编译执行、共享上下文、行号映射、超时杀进程组；状态文件；`check` / `run` / `--json` / `--input`；测试与文档 |
-| v0.2（基础已完成） | nvim 插件：run/check/clear、输出分屏 + quickfix + 输入提示；双链高亮、状态栏悬停预览、`K` 浮窗、`<CR>`/`gd` 跳转、`<C-o>` 返回、`n` 新建、`<C-b>` 反向链接浮窗；链接解析方案 A；Lua 内存索引。后续打磨：反向链接侧栏、`:links` 统计等 |
-| v0.3 | ratatui TUI：合集总览、随手记浮窗 + 收纳、只读链接浏览；外部 nvim 编辑；kitty/niri 键位集成 |
+| v0.2（已完成） | nvim 插件：run/check/clear、输出分屏 + quickfix + 输入提示；双链高亮、状态栏悬停预览、`K` 浮窗、`<CR>`/`gd` 跳转、`<C-o>` 返回、`n` 新建（按合集归类）、`<C-b>` 反向链接浮窗；链接解析方案 A；Lua 内存索引；`<C-b>` 选引用跳转、`:links` 统计 |
+| v0.3（已完成） | ratatui TUI：合集总览、搜索/未收纳、只读链接浏览、外部 nvim 编辑；`notee quick` 随手记浮窗 + 合集收纳；kitty/niri 键位集成；Rust 核心链接解析模块 |
 | v0.4 | `@trigger` daemon + systemd user service；执行历史；按需引入 SQLite 缓存 |
 | 以后 | 模板系统、AI 会话协议、全文搜索、`@query` 函数式查询、Web/移动端、同步适配、插件安全元数据 |
 
@@ -244,7 +258,8 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [--json] <command>
 - 执行：简单运行、多块共享上下文、traceback 行号映射、`@input` 默认值/覆盖/缺失/未知、`@query` 过滤排序与注入字段（含隐藏目录/`.state`/`node_modules` 排除）、语法错误阻止所有块执行（`check` 不执行）、`@output` 仅成功时原子写入、超时杀进程并记录状态。
 - 库根解析：`--root` 与 `.notee` 标记、越界拒绝。
 - CLI：`run --json --input`、`check` 静默成功/语法错误退出码与 stderr、运行失败转发 stdout/stderr、缺失输入的结构化错误。
-- nvim 插件（`nvim/tests/headless.lua`、`nvim/tests/run_headless.lua`、`nvim/tests/complete_headless.lua`）：链接解析（文件名优先/标题兜底/歧义/缺失/本地标题）、extmark 高亮、悬停文本、`K` 预览浮窗、跳转与标题锚点、`n` 新建、反向链接浮窗与 `<CR>` 跳转；命令 `NoteeRun`/`NoteeCheck`/`NoteeClear`、输出分屏、语法错误 quickfix、`ce`/`ck`/`co` 缩写注册；补全上下文解析、文件名候选与重名目录提示、已有 `]]`/锚点保留、标题候选与当前笔记标题、空格归一化、自动补 `]]` 标记、blink adapter 返回值；`line_links` 与 marksman 诊断过滤（只过滤已解析链接的误报，坏链保留）。真实终端里的 `:ce`/`:ck`/`:co`、输入提示、补全菜单与 Tab 接受、↑/↓ 只选不写、marksman 误报消失、LazyVim 键位和 tmux 交互另做手动验证。
+- nvim 插件（`nvim/tests/headless.lua`、`nvim/tests/run_headless.lua`、`nvim/tests/complete_headless.lua`）：链接解析（文件名优先/标题兜底/歧义/缺失/本地标题）、extmark 高亮、悬停文本、`K` 预览浮窗、跳转与标题锚点、`n` 新建（不归类/已有合集/新建合集、`@property` 写入与跳转行号）、反向链接浮窗与 `<CR>` 跳转；`link_stats` 统计与 `open_stats` 浮窗；命令 `NoteeRun`/`NoteeCheck`/`NoteeClear`、输出分屏、语法错误 quickfix、`ce`/`ck`/`co`/`links` 缩写注册；补全上下文解析、文件名候选与重名目录提示、已有 `]]`/锚点保留、标题候选与当前笔记标题、空格归一化、自动补 `]]` 标记、blink adapter 返回值；`line_links` 与 marksman 诊断过滤（只过滤已解析链接的误报，坏链保留）。真实终端里的 `:ce`/`:ck`/`:co`、输入提示、补全菜单与 Tab 接受、↑/↓ 只选不写、marksman 误报消失、LazyVim 键位和 tmux 交互另做手动验证。
+- Rust TUI / quick（`cargo test --workspace`）：TUI 纯函数（宽度截断、预览提取、阅读器换行/链接行号/标题滚动）；quick 草稿标题与文件名清洗、`@property` 写入、同名唯一化、空草稿拒绝；tmux 手动验证合集切换、搜索、阅读器链接跟随/返回/坏链提示/跨合集回列表、外部编辑器挂起恢复、`pick-draft` 选合集/新建合集/Esc 留草稿、`quick` wrapper 与假 kitty 的流程。
 
 提交前检查：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`，以及：
 

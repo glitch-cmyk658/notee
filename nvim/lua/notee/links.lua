@@ -89,6 +89,98 @@ local function title_from_lines(lines)
   return nil
 end
 
+local function unescape_value(value)
+  return (value:gsub("\\(.)", function(ch)
+    if ch == "n" then
+      return "\n"
+    elseif ch == "t" then
+      return "\t"
+    end
+    return ch
+  end))
+end
+
+-- Extract `collection=...` from the last `@property` directive outside code
+-- fences and @py blocks. Mirrors the NoteE parser's quoting rules enough for
+-- stats/tabs; the Rust core remains the source of truth for queries.
+local function property_collection(lines)
+  local in_code = false
+  local in_fence = false
+  local fence_char = nil
+  local collection = nil
+  for _, line in ipairs(lines) do
+    if in_code then
+      if line:match("^@end%s*$") then
+        in_code = false
+      end
+    elseif in_fence then
+      local t = trim(line)
+      if (fence_char == "`" and t:match("^```")) or (fence_char == "~" and t:match("^~~~")) then
+        in_fence = false
+      end
+    else
+      local t = trim(line)
+      if t:match("^```") or t:match("^~~~") then
+        in_fence = true
+        fence_char = t:sub(1, 1)
+      elseif t == "@py" then
+        in_code = true
+      else
+        local rest = t:match("^@property%s+(.+)$")
+        if rest then
+          local i = 1
+          while i <= #rest do
+            while i <= #rest and (rest:sub(i, i):match("%s") or rest:sub(i, i) == ",") do
+              i = i + 1
+            end
+            local key_start = i
+            while i <= #rest and not rest:sub(i, i):match("[=%s,]") do
+              i = i + 1
+            end
+            local key = rest:sub(key_start, i - 1)
+            if rest:sub(i, i) == "=" then
+              i = i + 1
+              local value = ""
+              if rest:sub(i, i) == '"' then
+                i = i + 1
+                local buf = {}
+                while i <= #rest do
+                  local ch = rest:sub(i, i)
+                  if ch == "\\" and i < #rest then
+                    table.insert(buf, rest:sub(i, i + 1))
+                    i = i + 2
+                  elseif ch == '"' then
+                    break
+                  else
+                    table.insert(buf, ch)
+                    i = i + 1
+                  end
+                end
+                if rest:sub(i, i) == '"' then
+                  i = i + 1
+                end
+                value = unescape_value(table.concat(buf))
+              else
+                local value_start = i
+                while i <= #rest and not rest:sub(i, i):match("[%s,]") do
+                  i = i + 1
+                end
+                value = rest:sub(value_start, i - 1)
+              end
+              if key == "collection" then
+                collection = value
+              end
+            elseif key ~= "" then
+              -- bare token without '=': parser would reject it; ignore for index.
+            end
+          end
+        end
+      end
+    end
+  end
+  return collection
+end
+
 local function scan_dir(dir, out)
   for name, kind in vim.fs.dir(dir) do
     if name:sub(1, 1) ~= "." and name ~= "node_modules" and name ~= "target" then
@@ -113,7 +205,12 @@ local function build_index(root)
     if ok then
       local stem = vim.fn.fnamemodify(path, ":t:r")
       local title = title_from_lines(lines) or stem
-      local entry = { path = path, stem = stem, title = title }
+      local entry = {
+        path = path,
+        stem = stem,
+        title = title,
+        collection = property_collection(lines),
+      }
       table.insert(notes, entry)
       local stem_key = stem:lower()
       local title_key = title:lower()
@@ -687,6 +784,230 @@ local function collect_backlinks(note_path, root)
   return entries
 end
 
+-- Vault-wide wikilink statistics, grouped by collection.
+function M.link_stats(root)
+  local index = get_index(root)
+  local stats = {
+    root = normalize(root),
+    notes = #index.notes,
+    links = 0,
+    resolved = 0,
+    broken = 0,
+    ambiguous = 0,
+    missing_heading = 0,
+    orphans = 0,
+    collections = {},
+    broken_links = {},
+  }
+  local by_collection = {}
+  local function collection_stats(name)
+    local key = name or ""
+    local entry = by_collection[key]
+    if not entry then
+      entry = {
+        name = key,
+        notes = 0,
+        links = 0,
+        broken = 0,
+        ambiguous = 0,
+        missing_heading = 0,
+      }
+      by_collection[key] = entry
+    end
+    return entry
+  end
+  local inbound = {}
+  for _, note in ipairs(index.notes) do
+    local cstats = collection_stats(note.collection)
+    cstats.notes = cstats.notes + 1
+    for lnum, line in ipairs(lines_for(note.path)) do
+      local init = 1
+      while true do
+        local s, e = line:find("%[%[.-%]%]", init)
+        if not s then
+          break
+        end
+        local link = parse_link(line:sub(s + 2, e - 2))
+        stats.links = stats.links + 1
+        cstats.links = cstats.links + 1
+        local res = resolve(root, note.path, link)
+        if res.status == "ok" then
+          stats.resolved = stats.resolved + 1
+          if res.heading_missing then
+            stats.missing_heading = stats.missing_heading + 1
+            cstats.missing_heading = cstats.missing_heading + 1
+          end
+          local dest = res.local_path or (res.entry and res.entry.path)
+          if dest then
+            local key = normalize(dest)
+            if key ~= normalize(note.path) then
+              inbound[key] = (inbound[key] or 0) + 1
+            end
+          end
+        elseif res.status == "ambiguous" then
+          stats.ambiguous = stats.ambiguous + 1
+          cstats.ambiguous = cstats.ambiguous + 1
+        else
+          stats.broken = stats.broken + 1
+          cstats.broken = cstats.broken + 1
+          if res.reason == "heading" then
+            stats.missing_heading = stats.missing_heading + 1
+            cstats.missing_heading = cstats.missing_heading + 1
+          end
+          table.insert(stats.broken_links, {
+            source = note.path,
+            lnum = lnum,
+            label = link_label(link),
+            target = link.target,
+            anchor = link.anchor,
+          })
+        end
+        init = e + 1
+      end
+    end
+  end
+  for _, note in ipairs(index.notes) do
+    if (inbound[normalize(note.path)] or 0) == 0 then
+      stats.orphans = stats.orphans + 1
+    end
+  end
+  for _, cstats in pairs(by_collection) do
+    table.insert(stats.collections, cstats)
+  end
+  table.sort(stats.collections, function(a, b)
+    if (a.name == "") ~= (b.name == "") then
+      return a.name ~= ""
+    end
+    return a.name < b.name
+  end)
+  table.sort(stats.broken_links, function(a, b)
+    if a.source == b.source then
+      return a.lnum < b.lnum
+    end
+    return a.source < b.source
+  end)
+  return stats
+end
+
+local function display_pad(s, width)
+  local w = vim.fn.strdisplaywidth(s)
+  if w >= width then
+    return s
+  end
+  return s .. string.rep(" ", width - w)
+end
+
+local function relative_to_root(root, path)
+  local nr = normalize(root):gsub("/$", "")
+  local np = normalize(path)
+  if np:sub(1, #nr + 1) == nr .. "/" then
+    return np:sub(#nr + 2)
+  end
+  return np
+end
+
+function M.open_stats(buf)
+  buf = buf or vim.api.nvim_get_current_buf()
+  local note_path = vim.api.nvim_buf_get_name(buf)
+  local root = vim.b[buf].notee_root or M.find_vault(note_path)
+  if not root then
+    vim.api.nvim_echo({ { "NoteE: 当前 buffer 不在 NoteE 笔记库内", "WarningMsg" } }, true, {})
+    return false
+  end
+  local stats = M.link_stats(root)
+  local lines = {
+    ("笔记 %d · 链接 %d · 已解析 %d · 坏链 %d · 多义 %d · 缺标题 %d · 孤儿 %d"):format(
+      stats.notes,
+      stats.links,
+      stats.resolved,
+      stats.broken,
+      stats.ambiguous,
+      stats.missing_heading,
+      stats.orphans
+    ),
+    "",
+    "按合集",
+  }
+  local name_width = 8
+  for _, cstats in ipairs(stats.collections) do
+    local name = cstats.name == "" and "（未收纳）" or cstats.name
+    name_width = math.max(name_width, vim.fn.strdisplaywidth(name) + 2)
+  end
+  for _, cstats in ipairs(stats.collections) do
+    local name = cstats.name == "" and "（未收纳）" or cstats.name
+    table.insert(
+      lines,
+      ("  %s%d 篇   %d 链接   坏链 %d   多义 %d   缺标题 %d"):format(
+        display_pad(name, name_width),
+        cstats.notes,
+        cstats.links,
+        cstats.broken,
+        cstats.ambiguous,
+        cstats.missing_heading
+      )
+    )
+  end
+  if #stats.collections == 0 then
+    table.insert(lines, "  （空库）")
+  end
+  table.insert(lines, "")
+  table.insert(lines, "坏链（Enter 跳到来源行）")
+  local broken_rows = {}
+  if #stats.broken_links == 0 then
+    table.insert(lines, "  （没有坏链）")
+  else
+    for _, entry in ipairs(stats.broken_links) do
+      table.insert(
+        lines,
+        ("  %s:%d  [[%s]]"):format(relative_to_root(root, entry.source), entry.lnum, entry.label)
+      )
+      broken_rows[#lines] = entry
+    end
+  end
+  table.insert(lines, "")
+  table.insert(lines, "q / Esc 关闭")
+
+  close_preview()
+  close_backlinks()
+  local sbuf = vim.api.nvim_create_buf(false, true)
+  vim.bo[sbuf].buftype = "nofile"
+  vim.bo[sbuf].bufhidden = "wipe"
+  vim.bo[sbuf].swapfile = false
+  vim.bo[sbuf].modifiable = false
+  local win = open_float(
+    sbuf,
+    (" NoteE 链接统计 · %s "):format(vim.fn.fnamemodify(root, ":~:.")),
+    lines,
+    nil,
+    0.8,
+    0.75,
+    110
+  )
+  vim.wo[win].wrap = false
+  vim.wo[win].number = false
+  vim.wo[win].relativenumber = false
+  vim.wo[win].signcolumn = "no"
+  local function close()
+    if vim.api.nvim_win_is_valid(win) then
+      pcall(vim.api.nvim_win_close, win, true)
+    end
+  end
+  vim.keymap.set("n", "q", close, { buffer = sbuf, nowait = true, desc = "NoteE: 关闭链接统计" })
+  vim.keymap.set("n", "<Esc>", close, { buffer = sbuf, nowait = true, desc = "NoteE: 关闭链接统计" })
+  vim.keymap.set("n", "<CR>", function()
+    local lnum = vim.api.nvim_win_get_cursor(0)[1]
+    local entry = broken_rows[lnum]
+    if not entry then
+      return
+    end
+    vim.schedule(function()
+      close()
+      jump_to(entry.source, entry.lnum)
+    end)
+  end, { buffer = sbuf, nowait = true, desc = "NoteE: 跳到坏链来源" })
+  return true
+end
+
 local function open_backlinks(buf)
   buf = buf or vim.api.nvim_get_current_buf()
   local note_path = vim.api.nvim_buf_get_name(buf)
@@ -708,6 +1029,8 @@ local function open_backlinks(buf)
   if #lines == 0 then
     lines = { "(没有反向链接)" }
   end
+  table.insert(lines, "")
+  table.insert(lines, "j/k 选择 · Enter 跳转 · q 关闭")
   local note_title = title_from_lines(lines_for(note_path)) or vim.fn.fnamemodify(note_path, ":t:r")
   close_backlinks()
   local bbuf = vim.api.nvim_create_buf(false, true)
@@ -800,22 +1123,80 @@ function M.create_from_cursor(buf)
     )
     return true
   end
-  local ok, err = pcall(vim.fn.writefile, { "# " .. target, "" }, path)
-  if not ok then
+  local index = get_index(root)
+  local collections, seen_collections = {}, {}
+  for _, entry in ipairs(index.notes) do
+    if entry.collection and entry.collection ~= "" and not seen_collections[entry.collection] then
+      seen_collections[entry.collection] = true
+      table.insert(collections, entry.collection)
+    end
+  end
+  table.sort(collections)
+  local options = { "（不归类，放未收纳）" }
+  for _, name in ipairs(collections) do
+    table.insert(options, name)
+  end
+  table.insert(options, "＋ 新建合集…")
+
+  local function finish(collection)
+    if collection == nil then
+      return
+    end
+    local lines
+    local title_line
+    if collection ~= "" then
+      local escaped = collection:gsub("\\", "\\\\"):gsub('"', '\\"')
+      lines = { ('@property collection="%s"'):format(escaped), "", "# " .. target, "" }
+      title_line = 3
+    else
+      lines = { "# " .. target, "" }
+      title_line = 1
+    end
+    local ok, err = pcall(vim.fn.writefile, lines, path)
+    if not ok then
+      vim.api.nvim_echo(
+        { { ("NoteE: 创建笔记失败：%s"):format(tostring(err)), "ErrorMsg" } },
+        true,
+        {}
+      )
+      return
+    end
+    M.invalidate()
+    jump_to(path, title_line)
     vim.api.nvim_echo(
-      { { ("NoteE: 创建笔记失败：%s"):format(tostring(err)), "ErrorMsg" } },
-      true,
+      { { ("NoteE: 已创建 %s"):format(vim.fn.fnamemodify(path, ":~:.")), "Comment" } },
+      false,
       {}
     )
-    return true
   end
-  M.invalidate()
-  jump_to(path, 2)
-  vim.api.nvim_echo(
-    { { ("NoteE: 已创建 %s"):format(vim.fn.fnamemodify(path, ":~:.")), "Comment" } },
-    false,
-    {}
-  )
+
+  local function ask_new_collection()
+    vim.ui.input({ prompt = "新合集名：" }, function(input)
+      if input == nil then
+        return
+      end
+      local name = trim(input)
+      if name == "" then
+        return
+      end
+      finish(name)
+    end)
+  end
+
+  vim.ui.select(options, {
+    prompt = ("为 `[[%s]]` 选择合集："):format(target),
+  }, function(choice, idx)
+    if choice == nil then
+      return
+    end
+    if idx == #options then
+      ask_new_collection()
+    elseif idx == 1 then
+      finish("")
+    else
+      finish(choice)
+    end
+  end)
   return true
 end
 

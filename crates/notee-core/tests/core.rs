@@ -4,8 +4,8 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use notee_core::{
-    check_note, parse_note, resolve_root, run_note, CheckOptions, NoteeError, RunOptions,
-    RunStatus, SortOrder, Trigger,
+    check_note, parse_note, parse_wikilink, resolve_root, run_note, CheckOptions, NoteeError,
+    ResolutionStatus, RunOptions, RunStatus, SortOrder, Trigger, Vault,
 };
 use tempfile::tempdir;
 
@@ -392,4 +392,60 @@ fn resolve_root_uses_marker_or_explicit_root() {
     }
     let (root, _) = resolve_root(&note, Some(&vault)).unwrap();
     assert_eq!(root, fs::canonicalize(&vault).unwrap());
+}
+
+#[test]
+fn links_resolve_scheme_a_and_collect_backlinks() {
+    let dir = tempdir().unwrap();
+    let root = dir.path().join("vault");
+    write(&root.join(".notee"), "");
+    write(
+        &root.join("a.md"),
+        "# A\n[[b]] [[B#Missing]] [[Same Title]] [[#Local]]\n## Local\n",
+    );
+    write(&root.join("b.md"), "# B\n## Real\n[[A]]\n");
+    write(&root.join("sub/dup1.md"), "# Same Title\n");
+    write(&root.join("dup2.md"), "# Same Title\n");
+
+    let vault = Vault::load(&root).unwrap();
+    let a = vault
+        .notes()
+        .iter()
+        .find(|n| n.rel_path.ends_with("a.md"))
+        .unwrap();
+    let b = vault
+        .notes()
+        .iter()
+        .find(|n| n.rel_path.ends_with("b.md"))
+        .unwrap();
+
+    let by_stem = vault.resolve_link(&a.abs_path, &parse_wikilink("b"));
+    assert_eq!(by_stem.status, ResolutionStatus::Ok);
+    assert_eq!(by_stem.target.as_deref(), Some(b.abs_path.as_path()));
+    assert!(!by_stem.heading_missing);
+
+    let missing_heading = vault.resolve_link(&a.abs_path, &parse_wikilink("B#Missing"));
+    assert_eq!(missing_heading.status, ResolutionStatus::Ok);
+    assert!(missing_heading.heading_missing);
+    assert_eq!(missing_heading.heading_line, None);
+
+    let local_heading = vault.resolve_link(&a.abs_path, &parse_wikilink("#Local"));
+    assert_eq!(local_heading.status, ResolutionStatus::Ok);
+    assert_eq!(local_heading.target.as_deref(), Some(a.abs_path.as_path()));
+    assert_eq!(local_heading.heading_line, Some(3));
+
+    let ambiguous = vault.resolve_link(&a.abs_path, &parse_wikilink("Same Title"));
+    assert_eq!(ambiguous.status, ResolutionStatus::Ambiguous);
+    assert_eq!(ambiguous.matches.len(), 2);
+
+    let broken = vault.resolve_link(&a.abs_path, &parse_wikilink("no-such-note"));
+    assert_eq!(broken.status, ResolutionStatus::Broken);
+
+    let backlinks = vault.backlinks(&b.abs_path);
+    assert_eq!(backlinks.len(), 2);
+    assert_eq!(backlinks[0].source, a.abs_path);
+    assert_eq!(backlinks[0].line, 2);
+    assert_eq!(backlinks[1].source, a.abs_path);
+    assert_eq!(backlinks[1].line, 2);
+    assert!(backlinks[0].text.contains("[[b]]"));
 }

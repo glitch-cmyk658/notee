@@ -139,11 +139,62 @@ check(
 vim.cmd("edit " .. vim.fn.fnameescape(alpha))
 buf = current_buf()
 set_cursor_on("[[missing]]", 4)
+local select_calls = {}
+vim.ui.select = function(items, opts, on_choice)
+    table.insert(select_calls, { items = items, prompt = opts and opts.prompt })
+    -- 1 = （不归类，放未收纳）
+    on_choice(items[1], 1)
+end
 check(links.create_from_cursor(buf) == true, "create_from_cursor returns true")
 check(vim.uv.fs_stat(root .. "/missing.md") ~= nil, "new note file missing.md created")
 check(
+    vim.fn.readfile(root .. "/missing.md")[1] == "# missing",
+    "unfiled note starts with title"
+)
+check(
     vim.api.nvim_buf_get_name(0):match("missing%.md$") ~= nil,
     "jumped to the newly created note"
+)
+check(#select_calls == 1, "collection picker was shown")
+
+-- Creating a note with a collection writes @property before the title.
+vim.cmd("edit " .. vim.fn.fnameescape(alpha))
+buf = current_buf()
+vim.fn.writefile({ "# Alpha2", "[[grouped]]", "" }, root .. "/alpha2.md")
+links.invalidate()
+vim.cmd("edit " .. vim.fn.fnameescape(root .. "/alpha2.md"))
+buf = current_buf()
+set_cursor_on("[[grouped]]", 2)
+vim.ui.select = function(items, opts, on_choice)
+    on_choice("学习", 2) -- items[1] 不归类, items[2] 已有合集 "学习"
+end
+check(links.create_from_cursor(buf) == true, "create_with_collection returns true")
+local grouped_lines = vim.fn.readfile(root .. "/grouped.md")
+check(
+    grouped_lines[1] == '@property collection="学习"',
+    "collection property written: " .. tostring(grouped_lines[1])
+)
+check(grouped_lines[3] == "# grouped", "title line follows property")
+check(vim.api.nvim_win_get_cursor(0)[1] == 3, "jumped to the title line after property")
+
+-- A brand-new collection can be typed in.
+vim.cmd("edit " .. vim.fn.fnameescape(alpha))
+buf = current_buf()
+vim.fn.writefile({ "# Alpha3", "[[fresh]]", "" }, root .. "/alpha3.md")
+links.invalidate()
+vim.cmd("edit " .. vim.fn.fnameescape(root .. "/alpha3.md"))
+buf = current_buf()
+set_cursor_on("[[fresh]]", 2)
+vim.ui.select = function(items, opts, on_choice)
+    on_choice(items[#items], #items)
+end
+vim.ui.input = function(opts, on_confirm)
+    on_confirm("新合集")
+end
+check(links.create_from_cursor(buf) == true, "create_with_new_collection returns true")
+check(
+    vim.fn.readfile(root .. "/fresh.md")[1] == '@property collection="新合集"',
+    "new collection property written"
 )
 
 vim.cmd("edit " .. vim.fn.fnameescape(dup))
@@ -191,6 +242,55 @@ if bl_win then
         "backlink jump lands on alpha.md line 4"
     )
 end
+
+-- Vault-wide link stats, grouped by collection.
+local root2 = vim.fn.tempname()
+vim.fn.mkdir(root2, "p")
+vim.fn.writefile({}, root2 .. "/.notee")
+vim.fn.writefile({
+    '@property collection="学习"',
+    "# A",
+    "## A Heading",
+    "[[b]] [[nope]] [[#A Heading]]",
+    "",
+}, root2 .. "/a.md")
+vim.fn.writefile({
+    "# B",
+    "## B Heading",
+    "[[a#Nope]] and [[a]]",
+    "",
+}, root2 .. "/b.md")
+vim.fn.writefile({ "# C", "orphan", "" }, root2 .. "/c.md")
+links.invalidate()
+local stats = links.link_stats(root2)
+check(stats.notes == 3, "stats notes: " .. tostring(stats.notes))
+check(stats.links == 5, "stats links: " .. tostring(stats.links))
+check(stats.resolved == 3, "stats resolved: " .. tostring(stats.resolved))
+check(stats.broken == 2, "stats broken: " .. tostring(stats.broken))
+check(stats.missing_heading == 1, "stats missing heading: " .. tostring(stats.missing_heading))
+check(stats.ambiguous == 0, "stats ambiguous: " .. tostring(stats.ambiguous))
+check(stats.orphans == 1, "stats orphans: " .. tostring(stats.orphans))
+check(#stats.collections == 2, "stats collections count: " .. tostring(#stats.collections))
+check(stats.collections[1].name == "学习", "named collection sorts first")
+check(stats.collections[1].notes == 1 and stats.collections[1].links == 3, "学习 stats")
+check(stats.collections[2].name == "", "unfiled collection sorts last")
+check(stats.collections[2].notes == 2 and stats.collections[2].links == 2, "未收纳 stats")
+check(#stats.broken_links == 2, "broken link entries")
+
+vim.cmd("edit " .. vim.fn.fnameescape(root2 .. "/a.md"))
+buf = current_buf()
+check(links.open_stats(buf) == true, "open_stats returns true")
+local stats_lines = nil
+for _, win in ipairs(vim.api.nvim_list_wins()) do
+    if vim.api.nvim_win_get_config(win).relative ~= "" then
+        stats_lines = vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(win), 0, -1, false)
+    end
+end
+local stats_text = table.concat(stats_lines or {}, "\n")
+check(stats_text:find("笔记 3", 1, true) ~= nil, "stats float shows totals: " .. stats_text)
+check(stats_text:find("学习", 1, true) ~= nil, "stats float shows collection")
+check(stats_text:find("a.md:4", 1, true) ~= nil, "stats float lists broken link source")
+vim.fn.delete(root2, "rf")
 
 -- delta.md link by filename and to a heading
 links.invalidate()

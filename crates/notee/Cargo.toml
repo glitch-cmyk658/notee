@@ -12,6 +12,9 @@ path = "src/main.rs"
 notee-core = { path = "../notee-core" }
 clap.workspace = true
 serde_json.workspace = true
+ratatui = "0.30.2"
+crossterm = "0.29.0"
+unicode-width = "0.2"
 
 [dev-dependencies]
 tempfile.workspace = true

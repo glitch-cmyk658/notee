@@ -9,3 +9,10 @@ nvim welcome.md
 
 想恢复初始内容：如果这个目录是 git 仓库，用 `git reset --hard HEAD && git clean -fd`；
 否则从 NoteE 仓库的 `playground/` 重新复制一份。
+
+## TUI / 随手记
+
+```bash
+notee tui --root ~/notee-playground
+notee quick --root ~/notee-playground
+```

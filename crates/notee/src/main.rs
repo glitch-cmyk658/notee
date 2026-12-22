@@ -8,6 +8,9 @@ use clap::{Parser, Subcommand};
 use notee_core::{check_note, resolve_root, run_note, CheckOptions, NoteeError, RunOptions};
 use serde_json::json;
 
+mod quick;
+mod tui;
+
 #[derive(Parser, Debug)]
 #[command(
     name = "notee",
@@ -50,6 +53,12 @@ enum Command {
         #[arg(long = "input", value_name = "KEY=VALUE")]
         inputs: Vec<String>,
     },
+    /// Open the interactive terminal UI (collection overview, reader, editor)
+    Tui,
+    /// Open a floating quick-note editor, then file the draft into a collection
+    Quick,
+    /// Internal: collection picker used by `notee quick`
+    PickDraft,
 }
 
 struct Outcome {
@@ -70,10 +79,42 @@ struct Outcome {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    let interactive = match &cli.command {
+        Command::Tui => Some(("tui", tui::run(cli.root.as_deref()))),
+        Command::Quick => Some(("quick", quick::run_quick(cli.root.as_deref()))),
+        Command::PickDraft => Some(("pick-draft", quick::run_pick_draft(cli.root.as_deref()))),
+        _ => None,
+    };
+    if let Some((command_name, result)) = interactive {
+        return match result {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                if cli.json {
+                    let payload = json!({
+                        "ok": false,
+                        "command": command_name,
+                        "error": {
+                            "kind": error.kind(),
+                            "message": error.to_string(),
+                        },
+                    });
+                    println!(
+                        "{}",
+                        serde_json::to_string(&payload)
+                            .unwrap_or_else(|_| "{\"ok\":false}".to_string())
+                    );
+                } else {
+                    eprintln!("notee: {error}");
+                }
+                ExitCode::from(1)
+            }
+        };
+    }
     let json_mode = cli.json;
     let command_name = match &cli.command {
         Command::Check { .. } => "check",
         Command::Run { .. } => "run",
+        Command::Tui | Command::Quick | Command::PickDraft => unreachable!(),
     };
 
     match execute(&cli) {
@@ -173,6 +214,9 @@ fn execute(cli: &Cli) -> Result<Outcome, NoteeError> {
                 inputs: Some(report.inputs),
                 error: report.error,
             })
+        }
+        Command::Tui | Command::Quick | Command::PickDraft => {
+            unreachable!("interactive commands are handled before execute")
         }
     }
 }
