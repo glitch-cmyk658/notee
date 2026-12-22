@@ -5,7 +5,7 @@ use std::time::UNIX_EPOCH;
 
 use serde::Serialize;
 
-use crate::ast::{QueryFilter, SortOrder};
+use crate::ast::{QueryFilter, SortOrder, Trigger};
 use crate::error::NoteeError;
 use crate::parser::parse_note;
 
@@ -28,6 +28,10 @@ pub struct NoteRecord {
     pub collection: Option<String>,
     pub tags: Vec<String>,
     pub mtime_ms: u128,
+    pub triggers: Vec<Trigger>,
+    /// `@input` names that have no default and therefore cannot be filled by
+    /// the scheduler.
+    pub required_inputs: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -190,6 +194,13 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<NoteRecord>) -> Result<(), NoteeE
             .strip_prefix(root)
             .map(Path::to_path_buf)
             .unwrap_or_else(|_| path.clone());
+        let triggers = doc.triggers.clone();
+        let required_inputs = doc
+            .inputs
+            .iter()
+            .filter(|input| input.default.is_none())
+            .map(|input| input.name.clone())
+            .collect();
         out.push(NoteRecord {
             abs_path: path,
             rel_path,
@@ -198,6 +209,8 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<NoteRecord>) -> Result<(), NoteeE
             collection: doc.property.collection.clone(),
             tags: doc.property.tags.clone(),
             mtime_ms,
+            triggers,
+            required_inputs,
         });
     }
     Ok(())

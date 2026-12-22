@@ -143,9 +143,30 @@
 - 选合集收纳后：库根新增笔记，文件名取草稿首行标题（清洗非法字符，重名自动加 `-2`、`-3`），开头写 `@property collection="学习"`（所选合集；不归类则不写），草稿清空。
 - 选择器里按 `Esc` / `q` 跳过时草稿保留在 `.state/quick-draft.md`，下次 `notee quick` 继续编辑上次内容，可再次关窗重试收纳。
 
+## 定时触发与执行历史用例
+
+### 用例 9：@trigger 调度、下次运行与历史
+
+**操作**
+
+- [ ] 终端运行 `notee triggers --root ~/notee-playground`，查看 [[trigger-demo]] 的 `cron="* * * * *"` 下次运行时间和状态。
+- [ ] 运行 `notee daemon --root ~/notee-playground --once`（只检查当前这一分钟并退出），紧接着再运行一次。
+- [ ] 运行 `notee history --root ~/notee-playground --limit 5`；也可以加 `--json` 看结构化结果。
+- [ ] 用 nvim 打开 [[trigger-demo]] 按 `:ce` 手动运行一次，再执行 `notee history --root ~/notee-playground --limit 5`。
+- [ ] （可选）运行 `notee daemon --root ~/notee-playground` 常驻，等过一分钟看 `trigger-demo` 自动执行；按 `<C-c>` 停止。
+
+**预期**
+
+- `notee triggers` 列出 `trigger-demo.md` 与 `[cron="* * * * *"]`，状态 `armed`，下次运行时间是下一个整分钟。
+- 第一次 `daemon --once` 执行 `trigger-demo`，输出形如 `[时:分:秒] 定时触发：world`，退出码 0；同一分钟内第二次执行不会重复运行（显示「当前分钟没有到期的 @trigger」）。
+- `notee history` 里出现 `trigger-demo.md` 的记录：状态 `ok`、来源 `[cron="* * * * *"]`；手动 `:ce` 之后会多一条来源为 `[manual]` 的记录。
+- 常驻 `notee daemon` 每分钟检查一次到期的 `@trigger`：`at HH:MM` 是一次性（同一内容只触发一次，改笔记内容后重新武装），`every day HH:MM` 每天触发，`cron="..."` 按五字段 cron 的本地时间触发。
+- 被调度的笔记如果有 `@input`，必须带默认值（如 `@input who="world"`）；没有默认值时 `notee triggers` 会显示 `disabled` 并跳过，不会执行。
+- 历史保存在 `~/notee-playground/.state/history.jsonl`（被 git 忽略，最多保留最近 500 条）；长期常驻可交给 systemd 用户服务，模板在仓库 `packaging/notee-daemon.service`。
+
 ## 重置用例
 
-### 用例 9：恢复 playground 初始内容
+### 用例 10：恢复 playground 初始内容
 
 **操作**
 
@@ -154,4 +175,5 @@
 **预期**
 
 - 回到干净的初始体验库；未提交的本地改动（包括改过的 `welcome.md`、新建的示例/随手记笔记）会被丢弃。
+- `.state/` 下的执行历史 `history.jsonl` 和触发状态 `triggers.json` 被 git 忽略，默认仍会保留；想连它们一起清掉用 `git clean -fdx` 或手动删 `.state/`。
 - 如果本地 git 的 `HEAD` 还没包含最新版 welcome，重置后请从 NoteE 仓库的 `playground/` 重拷，拿到本手册最新版本。

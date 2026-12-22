@@ -8,6 +8,7 @@ use clap::{Parser, Subcommand};
 use notee_core::{check_note, resolve_root, run_note, CheckOptions, NoteeError, RunOptions};
 use serde_json::json;
 
+mod daemon;
 mod quick;
 mod tui;
 
@@ -59,6 +60,20 @@ enum Command {
     Quick,
     /// Internal: collection picker used by `notee quick`
     PickDraft,
+    /// Run the @trigger scheduler daemon
+    Daemon {
+        /// Evaluate triggers once for the current minute and exit
+        #[arg(long)]
+        once: bool,
+    },
+    /// Show recent execution history from .state/history.jsonl
+    History {
+        /// Show at most this many recent entries
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
+    /// List @trigger declarations in the vault with their next run time
+    Triggers,
 }
 
 struct Outcome {
@@ -79,13 +94,27 @@ struct Outcome {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    let interactive = match &cli.command {
+    let direct = match &cli.command {
         Command::Tui => Some(("tui", tui::run(cli.root.as_deref()))),
         Command::Quick => Some(("quick", quick::run_quick(cli.root.as_deref()))),
         Command::PickDraft => Some(("pick-draft", quick::run_pick_draft(cli.root.as_deref()))),
+        Command::Daemon { once } => Some((
+            "daemon",
+            timeout_duration(&cli).and_then(|timeout| {
+                daemon::run_daemon(cli.root.as_deref(), *once, cli.json, &cli.python, timeout)
+            }),
+        )),
+        Command::History { limit } => Some((
+            "history",
+            daemon::run_history(cli.root.as_deref(), *limit, cli.json),
+        )),
+        Command::Triggers => Some((
+            "triggers",
+            daemon::run_triggers(cli.root.as_deref(), cli.json),
+        )),
         _ => None,
     };
-    if let Some((command_name, result)) = interactive {
+    if let Some((command_name, result)) = direct {
         return match result {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
@@ -114,7 +143,12 @@ fn main() -> ExitCode {
     let command_name = match &cli.command {
         Command::Check { .. } => "check",
         Command::Run { .. } => "run",
-        Command::Tui | Command::Quick | Command::PickDraft => unreachable!(),
+        Command::Tui
+        | Command::Quick
+        | Command::PickDraft
+        | Command::Daemon { .. }
+        | Command::History { .. }
+        | Command::Triggers => unreachable!(),
     };
 
     match execute(&cli) {
@@ -154,12 +188,7 @@ fn main() -> ExitCode {
 }
 
 fn execute(cli: &Cli) -> Result<Outcome, NoteeError> {
-    if !cli.timeout.is_finite() || cli.timeout <= 0.0 {
-        return Err(NoteeError::Invalid(
-            "--timeout must be a positive number of seconds".to_string(),
-        ));
-    }
-    let timeout = Duration::from_secs_f64(cli.timeout);
+    let timeout = timeout_duration(cli)?;
 
     match &cli.command {
         Command::Check { note } => {
@@ -197,6 +226,7 @@ fn execute(cli: &Cli) -> Result<Outcome, NoteeError> {
                     python: cli.python.clone(),
                     timeout,
                     inputs,
+                    trigger: None,
                 },
             )?;
             Ok(Outcome {
@@ -215,10 +245,24 @@ fn execute(cli: &Cli) -> Result<Outcome, NoteeError> {
                 error: report.error,
             })
         }
-        Command::Tui | Command::Quick | Command::PickDraft => {
-            unreachable!("interactive commands are handled before execute")
+        Command::Tui
+        | Command::Quick
+        | Command::PickDraft
+        | Command::Daemon { .. }
+        | Command::History { .. }
+        | Command::Triggers => {
+            unreachable!("direct commands are handled before execute")
         }
     }
+}
+
+fn timeout_duration(cli: &Cli) -> Result<Duration, NoteeError> {
+    if !cli.timeout.is_finite() || cli.timeout <= 0.0 {
+        return Err(NoteeError::Invalid(
+            "--timeout must be a positive number of seconds".to_string(),
+        ));
+    }
+    Ok(Duration::from_secs_f64(cli.timeout))
 }
 
 fn parse_inputs(raw: &[String]) -> Result<BTreeMap<String, String>, NoteeError> {

@@ -1,19 +1,31 @@
 pub mod ast;
+pub mod daemon;
 pub mod error;
 pub mod exec;
+pub mod history;
 pub mod links;
 pub mod parser;
+pub mod schedule;
 pub mod vault;
 
 pub use ast::*;
+pub use daemon::{
+    list_triggers, run_due, ScheduleOptions, TickReport, TriggerInfo, TriggerList, TriggerRun,
+};
 pub use error::NoteeError;
 pub use exec::{
     check_note, read_note, resolve_root, run_note, CheckOptions, CheckReport, RunOptions,
     RunReport, RunStatus,
 };
+pub use history::{append_history, history_path, read_history, HistoryEntry, HISTORY_MAX_ENTRIES};
 pub use links::{
     find_heading, headings, parse_line_links, parse_links, parse_wikilink, Backlink,
     LinkOccurrence, LinkResolution, LinkSpan, ResolutionStatus, WikiLink,
 };
 pub use parser::{parse_note, ParseError};
+pub use schedule::{
+    content_fingerprint, format_local_minute, format_local_ms, local_time, minute_of_ms,
+    next_run_ms, now_ms, trigger_display, trigger_matches, Cron, FiredRecord, LocalTime,
+    TriggerState,
+};
 pub use vault::{QueryResultNote, Vault};

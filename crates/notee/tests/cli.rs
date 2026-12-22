@@ -126,3 +126,78 @@ fn cli_missing_input_is_a_structured_error() {
     assert_eq!(json["error"]["kind"], "input");
     assert!(json["error"]["message"].as_str().unwrap().contains("who"));
 }
+
+#[test]
+fn cli_daemon_once_history_and_triggers() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    write(&root.join(".notee"), "");
+    let note = root.join("minutely.md");
+    write(
+        &note,
+        "# Minutely\n@input who=\"world\"\n@trigger cron=\"* * * * *\"\n@py\nprint(f\"hi {who}\")\n@end\n",
+    );
+
+    let output = run_notee(root, &["--json", "daemon", "--once"]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["ok"], true);
+    assert_eq!(json["command"], "daemon");
+    assert_eq!(json["once"], true);
+    assert_eq!(json["fired"].as_array().unwrap().len(), 1);
+    assert_eq!(json["fired"][0]["note"], "minutely.md");
+    assert_eq!(json["fired"][0]["trigger"], "cron=\"* * * * *\"");
+    assert_eq!(json["fired"][0]["status"], "ok");
+
+    // A second run in the same minute must not re-fire the trigger.
+    let output = run_notee(root, &["--json", "daemon", "--once"]);
+    assert_eq!(output.status.code(), Some(0));
+    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["fired"].as_array().unwrap().len(), 0);
+
+    let output = run_notee(root, &["--json", "history", "--limit", "5"]);
+    assert_eq!(output.status.code(), Some(0));
+    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["ok"], true);
+    assert_eq!(json["command"], "history");
+    let entries = json["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["note"], "minutely.md");
+    assert_eq!(entries[0]["trigger"], "cron=\"* * * * *\"");
+    assert_eq!(entries[0]["stdout"], "hi world\n");
+
+    // Manual run is recorded with no trigger.
+    let output = run_notee(root, &["--json", "run", note.to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(0));
+    let output = run_notee(root, &["--json", "history", "--limit", "5"]);
+    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let entries = json["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 2);
+    assert!(entries[1]["trigger"].is_null());
+
+    let output = run_notee(root, &["--json", "triggers"]);
+    assert_eq!(output.status.code(), Some(0));
+    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["ok"], true);
+    assert_eq!(json["command"], "triggers");
+    let triggers = json["triggers"].as_array().unwrap();
+    assert_eq!(triggers.len(), 1);
+    assert_eq!(triggers[0]["note"], "minutely.md");
+    assert_eq!(triggers[0]["status"], "armed");
+    assert!(triggers[0]["next_run_ms"].is_u64());
+
+    // Human output paths are also usable.
+    let output = run_notee(root, &["history"]);
+    assert_eq!(output.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("minutely.md"), "stdout: {stdout}");
+    let output = run_notee(root, &["triggers"]);
+    assert_eq!(output.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("cron=\"* * * * *\""), "stdout: {stdout}");
+}

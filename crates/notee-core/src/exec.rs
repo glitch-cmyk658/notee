@@ -10,6 +10,7 @@ use tempfile::NamedTempFile;
 
 use crate::ast::Document;
 use crate::error::NoteeError;
+use crate::history::{append_history, truncate_history_output, HistoryEntry};
 use crate::parser::parse_note;
 use crate::vault::Vault;
 
@@ -62,6 +63,9 @@ pub struct RunOptions {
     pub python: String,
     pub timeout: Duration,
     pub inputs: BTreeMap<String, String>,
+    /// Canonical `@trigger` expression when the run came from the daemon;
+    /// `None` for manual runs.
+    pub trigger: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -367,6 +371,7 @@ pub fn run_note(note: &Path, opts: &RunOptions) -> Result<RunReport, NoteeError>
         "stderr": stderr,
         "output": doc.output,
         "output_written": output_written,
+        "trigger": opts.trigger,
         "error": error,
     });
     let mut state_bytes = serde_json::to_vec_pretty(&state).map_err(|serialize_error| {
@@ -377,6 +382,37 @@ pub fn run_note(note: &Path, opts: &RunOptions) -> Result<RunReport, NoteeError>
         path: state_path.display().to_string(),
         source,
     })?;
+
+    let title = doc
+        .title
+        .clone()
+        .filter(|title| !title.is_empty())
+        .unwrap_or_else(|| {
+            rel_note
+                .file_stem()
+                .map(|stem| stem.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        });
+    let history_entry = HistoryEntry {
+        version: 1,
+        note: rel_note.to_string_lossy().into_owned(),
+        title,
+        trigger: opts.trigger.clone(),
+        status: status.as_str().to_string(),
+        ok,
+        blocks: doc.blocks.len(),
+        exit_code,
+        timed_out,
+        started_at_ms,
+        duration_ms,
+        inputs: inputs.clone(),
+        stdout: truncate_history_output(&stdout),
+        stderr: truncate_history_output(&stderr),
+        output: doc.output.clone(),
+        output_written,
+        error: error.clone(),
+    };
+    append_history(&root_abs, &history_entry)?;
 
     Ok(RunReport {
         ok,
@@ -554,7 +590,7 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let parent = path.parent().ok_or_else(|| {
         std::io::Error::new(
             std::io::ErrorKind::InvalidInput,

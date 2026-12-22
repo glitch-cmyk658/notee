@@ -1,0 +1,271 @@
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::Path;
+use std::time::Duration;
+
+use serde::Serialize;
+
+use crate::ast::Trigger;
+use crate::error::NoteeError;
+use crate::exec::{run_note, RunOptions, RunReport};
+use crate::schedule::{
+    content_fingerprint, format_local_minute, local_time, minute_of_ms, next_run_ms,
+    trigger_display, trigger_matches, FiredRecord, TriggerState,
+};
+use crate::vault::Vault;
+
+#[derive(Debug, Clone)]
+pub struct ScheduleOptions {
+    pub python: String,
+    pub timeout: Duration,
+}
+
+#[derive(Debug, Clone)]
+pub struct TriggerRun {
+    pub note: String,
+    pub title: String,
+    pub trigger: String,
+    pub report: Option<RunReport>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct TickReport {
+    pub minute: i64,
+    pub fired: Vec<TriggerRun>,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct TriggerInfo {
+    pub note: String,
+    pub title: String,
+    pub trigger: String,
+    /// `armed` / `fired` (one-shot already consumed) / `disabled` / `never`.
+    pub status: String,
+    pub next_run_ms: Option<u64>,
+    pub next_run: Option<String>,
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct TriggerList {
+    pub triggers: Vec<TriggerInfo>,
+    pub warnings: Vec<String>,
+}
+
+fn load_state(root: &Path, warnings: &mut Vec<String>) -> TriggerState {
+    match TriggerState::load(root) {
+        Ok(state) => state,
+        Err(error) => {
+            warnings.push(format!("无法读取触发器状态，已按空状态处理（{error}）"));
+            TriggerState::default()
+        }
+    }
+}
+
+fn canonical_root(root: &Path) -> Result<std::path::PathBuf, NoteeError> {
+    fs::canonicalize(root).map_err(|source| NoteeError::Io {
+        path: root.display().to_string(),
+        source,
+    })
+}
+
+fn missing_inputs_message(note: &str, required_inputs: &[String]) -> String {
+    format!(
+        "{note}: 定时笔记缺少带默认值的 @input（{}）；已跳过该笔记的 @trigger",
+        required_inputs.join(", ")
+    )
+}
+
+/// Evaluate all `@trigger` declarations for the minute containing `now_ms`
+/// and run the notes that are due. Runs are recorded in `.state/history.jsonl`
+/// by `run_note`; trigger state lives in `.state/triggers.json`.
+pub fn run_due(root: &Path, now_ms: u64, opts: &ScheduleOptions) -> Result<TickReport, NoteeError> {
+    let root_abs = canonical_root(root)?;
+    let mut warnings = Vec::new();
+    let mut state = load_state(&root_abs, &mut warnings);
+    let state_before = state.clone();
+
+    let vault = Vault::load(&root_abs)?;
+    let local = local_time((now_ms / 1000) as i64);
+    let minute = minute_of_ms(now_ms);
+    let mut fired = Vec::new();
+
+    for note in vault.notes() {
+        if note.triggers.is_empty() {
+            continue;
+        }
+        if !note.required_inputs.is_empty() {
+            warnings.push(missing_inputs_message(
+                &note.rel_path.to_string_lossy(),
+                &note.required_inputs,
+            ));
+            continue;
+        }
+        let note_rel = note.rel_path.to_string_lossy().into_owned();
+        let fingerprint = if note
+            .triggers
+            .iter()
+            .any(|trigger| matches!(trigger, Trigger::At(_)))
+        {
+            Some(content_fingerprint(&note.text))
+        } else {
+            None
+        };
+
+        let mut due: Vec<(Trigger, String)> = Vec::new();
+        for trigger in &note.triggers {
+            let display = trigger_display(trigger);
+            if !trigger_matches(trigger, &local) {
+                continue;
+            }
+            if let Some(record) = state.get(&note_rel, &display) {
+                if record.last_fired_minute == minute {
+                    continue;
+                }
+                if matches!(trigger, Trigger::At(_))
+                    && record.fingerprint.as_deref() == fingerprint.as_deref()
+                {
+                    continue;
+                }
+            }
+            due.push((trigger.clone(), display));
+        }
+        if due.is_empty() {
+            continue;
+        }
+
+        let label = due
+            .iter()
+            .map(|(_, display)| display.clone())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let run_options = RunOptions {
+            root: root_abs.clone(),
+            python: opts.python.clone(),
+            timeout: opts.timeout,
+            inputs: BTreeMap::new(),
+            trigger: Some(label.clone()),
+        };
+        match run_note(&note.abs_path, &run_options) {
+            Ok(report) => {
+                for (trigger, display) in &due {
+                    let record = if matches!(trigger, Trigger::At(_)) {
+                        FiredRecord {
+                            last_fired_minute: minute,
+                            fingerprint: fingerprint.clone(),
+                        }
+                    } else {
+                        FiredRecord {
+                            last_fired_minute: minute,
+                            fingerprint: None,
+                        }
+                    };
+                    state.record(&note_rel, display, record);
+                }
+                fired.push(TriggerRun {
+                    note: note_rel.clone(),
+                    title: note.title.clone(),
+                    trigger: label,
+                    report: Some(report),
+                    error: None,
+                });
+            }
+            Err(error) => {
+                fired.push(TriggerRun {
+                    note: note_rel,
+                    title: note.title.clone(),
+                    trigger: label,
+                    report: None,
+                    error: Some(error.to_string()),
+                });
+            }
+        }
+    }
+
+    if state != state_before {
+        if let Err(error) = state.save(&root_abs) {
+            warnings.push(format!("保存触发器状态失败：{error}"));
+        }
+    }
+
+    Ok(TickReport {
+        minute,
+        fired,
+        warnings,
+    })
+}
+
+/// List every `@trigger` in the vault with its next run time (when armed).
+pub fn list_triggers(root: &Path, now_ms: u64) -> Result<TriggerList, NoteeError> {
+    let root_abs = canonical_root(root)?;
+    let mut warnings = Vec::new();
+    let state = load_state(&root_abs, &mut warnings);
+    let vault = Vault::load(&root_abs)?;
+    let mut triggers = Vec::new();
+
+    for note in vault.notes() {
+        if note.triggers.is_empty() {
+            continue;
+        }
+        let note_rel = note.rel_path.to_string_lossy().into_owned();
+        let fingerprint = content_fingerprint(&note.text);
+        for trigger in &note.triggers {
+            let display = trigger_display(trigger);
+            if !note.required_inputs.is_empty() {
+                triggers.push(TriggerInfo {
+                    note: note_rel.clone(),
+                    title: note.title.clone(),
+                    trigger: display,
+                    status: "disabled".to_string(),
+                    next_run_ms: None,
+                    next_run: None,
+                    message: Some(format!(
+                        "缺少带默认值的 @input: {}",
+                        note.required_inputs.join(", ")
+                    )),
+                });
+                continue;
+            }
+            if matches!(trigger, Trigger::At(_)) {
+                if let Some(record) = state.get(&note_rel, &display) {
+                    if record.fingerprint.as_deref() == Some(fingerprint.as_str()) {
+                        triggers.push(TriggerInfo {
+                            note: note_rel.clone(),
+                            title: note.title.clone(),
+                            trigger: display,
+                            status: "fired".to_string(),
+                            next_run_ms: None,
+                            next_run: None,
+                            message: Some("一次性触发已执行；修改笔记内容后会重新武装".to_string()),
+                        });
+                        continue;
+                    }
+                }
+            }
+            match next_run_ms(trigger, now_ms) {
+                Some(next_ms) => triggers.push(TriggerInfo {
+                    note: note_rel.clone(),
+                    title: note.title.clone(),
+                    trigger: display,
+                    status: "armed".to_string(),
+                    next_run_ms: Some(next_ms),
+                    next_run: Some(format_local_minute(next_ms)),
+                    message: None,
+                }),
+                None => triggers.push(TriggerInfo {
+                    note: note_rel.clone(),
+                    title: note.title.clone(),
+                    trigger: display,
+                    status: "never".to_string(),
+                    next_run_ms: None,
+                    next_run: None,
+                    message: Some("未来 9 年内没有匹配时间（检查 cron 日期）".to_string()),
+                }),
+            }
+        }
+    }
+
+    Ok(TriggerList { triggers, warnings })
+}
