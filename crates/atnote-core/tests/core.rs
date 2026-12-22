@@ -1,0 +1,395 @@
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use atnote_core::{
+    check_note, parse_note, resolve_root, run_note, AtnoteError, CheckOptions, RunOptions,
+    RunStatus, SortOrder, Trigger,
+};
+use tempfile::tempdir;
+
+fn write(path: &Path, content: &str) {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).unwrap();
+    }
+    fs::write(path, content).unwrap();
+}
+
+fn check_opts(timeout_secs: f64) -> CheckOptions {
+    CheckOptions {
+        python: "python3".to_string(),
+        timeout: Duration::from_secs_f64(timeout_secs),
+    }
+}
+
+fn run_opts(root: &Path, timeout_secs: f64, inputs: &[(&str, &str)]) -> RunOptions {
+    RunOptions {
+        root: root.to_path_buf(),
+        python: "python3".to_string(),
+        timeout: Duration::from_secs_f64(timeout_secs),
+        inputs: inputs
+            .iter()
+            .map(|(key, value)| (key.to_string(), value.to_string()))
+            .collect::<BTreeMap<_, _>>(),
+    }
+}
+
+#[test]
+fn parser_extracts_blocks_metadata_and_title() {
+    let src = r#"# 周报
+
+正文 [[链接]]。
+
+@py
+print("hi")
+@end
+
+@property collection="工作" tag="代办","其他"
+@property tag="其他","重要"
+@query todos = collection="工作" tag="代办","其他" sort=title
+@input date
+@input owner="steven"
+@trigger at 21:30
+@trigger every day 08:05
+@trigger cron="30 21 * * *"
+@output out/report.md
+"#;
+    let doc = parse_note(src).unwrap();
+    assert_eq!(doc.title.as_deref(), Some("周报"));
+    assert_eq!(doc.blocks.len(), 1);
+    assert_eq!(doc.blocks[0].start_line, 6);
+    assert_eq!(doc.blocks[0].end_line, 7);
+    assert_eq!(doc.blocks[0].code, "print(\"hi\")");
+    assert_eq!(doc.property.collection.as_deref(), Some("工作"));
+    assert_eq!(doc.property.tags, vec!["代办", "其他", "重要"]);
+    assert_eq!(doc.queries.len(), 1);
+    assert_eq!(doc.queries[0].var, "todos");
+    assert_eq!(doc.queries[0].filter.collections, vec!["工作"]);
+    assert_eq!(doc.queries[0].filter.tags, vec!["代办", "其他"]);
+    assert_eq!(doc.queries[0].filter.sort, SortOrder::TitleAsc);
+    assert_eq!(doc.inputs.len(), 2);
+    assert_eq!(doc.inputs[0].name, "date");
+    assert_eq!(doc.inputs[0].default, None);
+    assert_eq!(doc.inputs[1].name, "owner");
+    assert_eq!(doc.inputs[1].default.as_deref(), Some("steven"));
+    assert_eq!(
+        doc.triggers,
+        vec![
+            Trigger::At("21:30".to_string()),
+            Trigger::EveryDay("08:05".to_string()),
+            Trigger::Cron("30 21 * * *".to_string()),
+        ]
+    );
+    assert_eq!(doc.output.as_deref(), Some("out/report.md"));
+}
+
+#[test]
+fn parser_ignores_markdown_fences_and_escaped_at() {
+    let src = "标题\n\n```text\n@py\nprint(\"not code\")\n@end\n```\n\n~~~\n@property collection=\"不是元数据\"\n~~~\n\n\\@py\n\n@py\nprint(\"real\")\n@end\n";
+    let doc = parse_note(src).unwrap();
+    assert_eq!(doc.blocks.len(), 1);
+    assert_eq!(doc.blocks[0].code, "print(\"real\")");
+    assert_eq!(doc.property.collection, None);
+    assert_eq!(doc.title.as_deref(), Some("标题"));
+}
+
+#[test]
+fn parser_rejects_bad_directives_with_line_numbers() {
+    let err = parse_note("hello\n@unknown thing\n").unwrap_err();
+    assert_eq!(err.line, 2);
+    assert!(err.message.contains("unknown directive"));
+
+    let err = parse_note("@py\nprint(1)\n").unwrap_err();
+    assert_eq!(err.line, 1);
+    assert!(err.message.contains("unclosed"));
+
+    let err = parse_note("x\n@end\n").unwrap_err();
+    assert_eq!(err.line, 2);
+    assert!(err.message.contains("unexpected"));
+
+    let err = parse_note("@query = collection=\"工作\"\n").unwrap_err();
+    assert!(err.message.contains("invalid query variable"));
+
+    let err = parse_note("@output /tmp/result.md\n").unwrap_err();
+    assert!(err.message.contains("relative"));
+
+    let err = parse_note("@trigger cron=\"99 99 * * *\"\n").unwrap_err();
+    assert!(err.message.contains("out of bounds"));
+
+    let err = parse_note("@py id=load\nx = 1\n@end\n").unwrap_err();
+    assert!(err.message.contains("takes no arguments"));
+}
+
+#[test]
+fn parser_accepts_quoted_values_with_spaces() {
+    let doc = parse_note(
+        "@property collection=\"工作 项目\" tag=\"a,b\"\n@trigger cron \"0 8 * * 1-5\"\n@input greeting=\"hello world\"\n",
+    )
+    .unwrap();
+    assert_eq!(doc.property.collection.as_deref(), Some("工作 项目"));
+    assert_eq!(doc.property.tags, vec!["a,b"]);
+    assert_eq!(doc.triggers, vec![Trigger::Cron("0 8 * * 1-5".to_string())]);
+    assert_eq!(doc.inputs[0].default.as_deref(), Some("hello world"));
+}
+
+#[test]
+fn run_simple_note_writes_state() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let note = root.join("simple.md");
+    write(&note, "# Simple\n@py\nprint(\"hello\")\n@end\n");
+    let report = run_note(&note, &run_opts(root, 10.0, &[])).unwrap();
+    assert!(report.ok);
+    assert_eq!(report.status, RunStatus::Ok);
+    assert_eq!(report.exit_code, Some(0));
+    assert_eq!(report.stdout, "hello\n");
+    assert_eq!(report.stderr, "");
+    assert_eq!(report.blocks, 1);
+    assert_eq!(report.state_path, root.join(".state/simple.md.json"));
+    assert!(report.state_path.is_file());
+
+    let state: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&report.state_path).unwrap()).unwrap();
+    assert_eq!(state["status"], "ok");
+    assert_eq!(state["stdout"], "hello\n");
+    assert_eq!(state["blocks"], 1);
+    assert_eq!(state["exit_code"], 0);
+}
+
+#[test]
+fn multiple_blocks_share_context_and_keep_source_line_numbers() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let note = root.join("multi.md");
+    write(
+        &note,
+        "# Multi\n@py\nvalue = 40\n@end\nbetween\n@py\nprint(value + 2)\n@end\n",
+    );
+    let report = run_note(&note, &run_opts(root, 10.0, &[])).unwrap();
+    assert!(report.ok);
+    assert_eq!(report.stdout, "42\n");
+
+    let bad = root.join("boom.md");
+    write(
+        &bad,
+        "# Boom\n@py\ndef explode():\n    raise ValueError(\"boom\")\nexplode()\n@end\n",
+    );
+    let report = run_note(&bad, &run_opts(root, 10.0, &[])).unwrap();
+    assert!(!report.ok);
+    assert_eq!(report.status, RunStatus::Error);
+    assert!(report.stderr.contains("boom.md"));
+    assert!(
+        report.stderr.contains("line 4"),
+        "stderr was: {}",
+        report.stderr
+    );
+    assert!(report.stderr.contains("ValueError: boom"));
+}
+
+#[test]
+fn inputs_use_defaults_overrides_and_error_on_missing_or_unknown() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let note = root.join("inputs.md");
+    write(
+        &note,
+        "@input date=\"2026-12-23\"\n@input who\n@py\nprint(f\"{date} {who}\")\n@end\n",
+    );
+    let report = run_note(&note, &run_opts(root, 10.0, &[("who", "Sam")])).unwrap();
+    assert!(report.ok);
+    assert_eq!(report.stdout, "2026-12-23 Sam\n");
+    assert_eq!(
+        report.inputs.get("date").map(String::as_str),
+        Some("2026-12-23")
+    );
+
+    let report = run_note(
+        &note,
+        &run_opts(root, 10.0, &[("who", "Sam"), ("date", "2026-01-01")]),
+    )
+    .unwrap();
+    assert!(report.ok);
+    assert_eq!(report.stdout, "2026-01-01 Sam\n");
+
+    let err = run_note(&note, &run_opts(root, 10.0, &[])).unwrap_err();
+    match err {
+        AtnoteError::Input(message) => {
+            assert!(message.contains("missing required input(s): who"));
+        }
+        other => panic!("unexpected error: {other:#?}"),
+    }
+
+    let err = run_note(
+        &note,
+        &run_opts(root, 10.0, &[("who", "Sam"), ("nope", "x")]),
+    )
+    .unwrap_err();
+    match err {
+        AtnoteError::Input(message) => assert!(message.contains("unknown input(s): nope")),
+        other => panic!("unexpected error: {other:#?}"),
+    }
+}
+
+#[test]
+fn query_filters_notes_and_injects_expected_fields() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    write(&root.join(".atnote"), "");
+    write(
+        &root.join("current.md"),
+        r#"# Current
+@property collection="工作" tag="代办"
+@query work = collection="工作" tag="代办","其他" sort=title
+@py
+print("|".join(n["title"] for n in work))
+print(",".join(sorted(work[0].keys())))
+assert all(n["collection"] == "工作" for n in work)
+assert all(isinstance(n["tags"], list) for n in work)
+assert all(n["path"].endswith(".md") for n in work)
+@end
+"#,
+    );
+    write(
+        &root.join("a.md"),
+        "# Alpha work\n@property collection=\"工作\" tag=\"代办\"\n",
+    );
+    write(
+        &root.join("b.md"),
+        "# Beta work\n@property collection=\"工作\" tag=\"其他\"\n",
+    );
+    write(
+        &root.join("sub/e.md"),
+        "# Gamma work\n@property collection=\"工作\" tag=\"代办\",\"其他\"\n",
+    );
+    write(
+        &root.join("c.md"),
+        "# Delta study\n@property collection=\"学习\" tag=\"代办\"\n",
+    );
+    write(&root.join("d.md"), "# Epsilon bare\n");
+    write(
+        &root.join(".hidden.md"),
+        "# Hidden\n@property collection=\"工作\" tag=\"代办\"\n",
+    );
+    write(
+        &root.join(".state/old.md"),
+        "# State\n@property collection=\"工作\" tag=\"代办\"\n",
+    );
+    write(
+        &root.join("node_modules/n.md"),
+        "# Node\n@property collection=\"工作\" tag=\"代办\"\n",
+    );
+
+    let report = run_note(&root.join("current.md"), &run_opts(root, 10.0, &[])).unwrap();
+    assert!(report.ok, "stderr: {}", report.stderr);
+    let lines: Vec<&str> = report.stdout.lines().collect();
+    assert_eq!(lines[0], "Alpha work|Beta work|Gamma work");
+    assert_eq!(lines[1], "collection,path,tags,text,title");
+}
+
+#[test]
+fn check_does_not_execute_and_run_compiles_all_blocks_before_exec() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let note = root.join("bad.md");
+    write(
+        &note,
+        "@py\nfrom pathlib import Path\nPath(\"marker.txt\").write_text(\"ran\")\n@end\n@py\nprint(\n@end\n",
+    );
+    let marker = root.join("marker.txt");
+
+    let check = check_note(&note, &check_opts(10.0)).unwrap();
+    assert!(!check.ok);
+    assert_eq!(check.blocks, 2);
+    assert!(
+        check.stderr.contains("SyntaxError"),
+        "stderr: {}",
+        check.stderr
+    );
+    assert!(!marker.exists(), "check must not execute code");
+
+    let report = run_note(&note, &run_opts(root, 10.0, &[])).unwrap();
+    assert!(!report.ok);
+    assert!(report.stderr.contains("SyntaxError"));
+    assert!(
+        !marker.exists(),
+        "a syntax error in block 2 must stop block 1 from running"
+    );
+    let state: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&report.state_path).unwrap()).unwrap();
+    assert_eq!(state["status"], "error");
+}
+
+#[test]
+fn output_is_written_atomically_only_on_success() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let note = root.join("out.md");
+    write(
+        &note,
+        "# Out\n@output out/result.md\n@py\nprint(\"v1\")\n@end\n",
+    );
+    let report = run_note(&note, &run_opts(root, 10.0, &[])).unwrap();
+    assert!(report.ok);
+    assert!(report.output_written);
+    let target = root.join("out/result.md");
+    assert_eq!(report.output_path.as_deref(), Some(target.as_path()));
+    assert_eq!(fs::read_to_string(&target).unwrap(), "v1\n");
+
+    write(
+        &note,
+        "# Out\n@output out/result.md\n@py\nprint(\"v2\")\nraise RuntimeError(\"fail\")\n@end\n",
+    );
+    let report = run_note(&note, &run_opts(root, 10.0, &[])).unwrap();
+    assert!(!report.ok);
+    assert!(!report.output_written);
+    assert_eq!(fs::read_to_string(&target).unwrap(), "v1\n");
+    let state: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&report.state_path).unwrap()).unwrap();
+    assert_eq!(state["output_written"], false);
+    assert_eq!(state["status"], "error");
+}
+
+#[test]
+fn timeout_kills_the_process_and_records_state() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let note = root.join("slow.md");
+    write(
+        &note,
+        "@py\nimport time\ntime.sleep(5)\nprint(\"late\")\n@end\n",
+    );
+    let started = Instant::now();
+    let report = run_note(&note, &run_opts(root, 0.15, &[])).unwrap();
+    let elapsed = started.elapsed();
+    assert!(!report.ok);
+    assert_eq!(report.status, RunStatus::Timeout);
+    assert!(report.error.as_deref().unwrap_or("").contains("timed out"));
+    assert!(elapsed < Duration::from_secs(3), "timeout took {elapsed:?}");
+    let state: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&report.state_path).unwrap()).unwrap();
+    assert_eq!(state["status"], "timeout");
+    assert_eq!(state["timed_out"], true);
+}
+
+#[test]
+fn resolve_root_uses_marker_or_explicit_root() {
+    let dir = tempdir().unwrap();
+    let vault = dir.path().join("vault");
+    write(&vault.join(".atnote"), "");
+    let note = vault.join("sub/note.md");
+    write(&note, "hello\n");
+    let (root, note_abs) = resolve_root(&note, None).unwrap();
+    assert_eq!(root, fs::canonicalize(&vault).unwrap());
+    assert_eq!(note_abs, fs::canonicalize(&note).unwrap());
+
+    let other = dir.path().join("other");
+    fs::create_dir_all(&other).unwrap();
+    let err = resolve_root(&note, Some(&other)).unwrap_err();
+    match err {
+        AtnoteError::Note { message, .. } => assert!(message.contains("outside vault root")),
+        other => panic!("unexpected error: {other:#?}"),
+    }
+    let (root, _) = resolve_root(&note, Some(&vault)).unwrap();
+    assert_eq!(root, fs::canonicalize(&vault).unwrap());
+}

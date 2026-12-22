@@ -1,0 +1,223 @@
+# atnote 设计文档
+
+> 状态：v0.1 已实现（core + CLI）。nvim 插件、TUI、双链、`@trigger` 调度、模板、SQLite 放在后续版本。
+> `atnote` 是暂定名；本文件是开工前与需求方确认过的定稿。
+
+## 1. 定位
+
+atnote 是一个**以 Markdown 文件为单位的可编译笔记工具**：
+
+> 笔记默认是普通正文，只有显式标出的片段才是程序；通过 `:ce`（或 CLI `atnote run`）把整篇笔记编译成一个执行单元并运行一次，执行结果进入独立输出区/状态文件，不污染正文。
+
+核心模型：
+
+- **正文默认，代码显式**：只有 `@py ... @end` 块参与编译执行。
+- **整文件编译，整文件执行**：所有 `@py` 块先全部编译，再按顺序在一个共享命名空间里执行。
+- **手动触发**：v0.1 只有 CLI；v0.2 起通过 nvim `:ce`，v0.4 起支持 `@trigger`。
+- **结果与状态分离，不写回正文**：stdout/stderr 进入 `.state/<note>.json`，`@output` 可选导出到独立文件。
+- **Markdown 文件是唯一真相**：元数据、查询、代码、输出声明都在笔记里；索引和状态是派生数据，可重建。
+- **双链是隐式引用，`@query` 是显式查询**，两者将来共用索引层。
+
+不是 Jupyter，不是 REPL，不是行内计算工具。
+
+## 2. 语法（v0.1 定稿）
+
+### 2.1 一般规则
+
+- 指令必须从行首第 0 列开始，出现在 Markdown 围栏代码块（三个反引号或三个波浪线）之外。
+- 行首 `\@` 转义为普通正文。
+- 未知的 `@xxx` 指令是带行号的编译错误。
+- 参数用空白分词；值含空白时用双引号包裹（支持 `\"`、`\\`、`\n`、`\t` 转义）；多值用逗号分隔，不加空格，如 `tag="代办","其他"` 或 `tag=代办,其他`。
+- `@end` 必须独占一行（允许行尾空白），结束最近的 `@py` 块；块内其余内容原样作为代码。
+- 文件级指令可写在正文任意位置，习惯放在开头。
+- v0.1 不提供 `@filter`，统一使用 `@query`。
+
+### 2.2 代码块
+
+```text
+@py
+print("hello")
+@end
+```
+
+- 第一版只支持 `@py`；`@py` 行不接受参数（`@py id=load` 是编译错误）。
+- 一篇笔记可以有 0..N 个块；所有块在编译阶段一起编译，任意一个块有语法错误则一个都不执行；全部通过后按出现顺序执行，共享同一个全局命名空间。
+- 每个块编译时用空行补齐到原始行号（`compile(src, "<笔记绝对路径>", "exec")`），所以 traceback 显示原笔记路径和行号。
+- 命名空间包含 `__name__ == "__main__"`、`__file__ == <笔记绝对路径>`，以及 `@input` / `@query` 注入的变量。
+
+### 2.3 文件级指令
+
+```text
+@input date
+@input date="2026-12-23"
+@query todos = collection="工作" tag="代办","其他" sort=-mtime
+@property collection="学习" tag="代办","其他"
+@trigger at 21:30
+@trigger every day 21:30
+@trigger cron="30 21 * * *"
+@output result.md
+```
+
+#### `@property`
+
+- 当前笔记自身的元数据：`collection` 单个（重复出现时后者覆盖），`tag` 多个（累积去重）。
+- 只支持 `collection`、`tag` 两个键；其他键报错。留作将来扩展任意属性。
+- 笔记标题：第一条非空正文行（跳过指令、代码块、围栏代码块），去掉 Markdown 标题的 `#` 前缀；没有正文行时回退到文件名（不含扩展名）。
+
+#### `@input`
+
+- 声明运行输入，值一律是字符串。
+- `@input name` 必填；`@input name="default"` 有默认值。
+- CLI 用 `--input name=value` 提供/覆盖；缺失必填输入或出现未声明输入都报错。
+- 将来的 nvim/TUI 在缺省时弹输入框；被 `@trigger` 调度的笔记必须给出默认值（v0.4 实现）。
+
+#### `@query`
+
+- 语法：`@query <变量名> = [collection=...] [tag=...] [sort=...]`；变量名必须是 ASCII 标识符。
+- 条件按字段 AND；同一字段多个值之间 OR。
+- `sort` 取值：`-mtime`（默认，新在前）、`mtime`、`title`、`-title`、`path`、`-path`。
+- 无条件查询返回库内除当前笔记外的所有可解析 `.md` 笔记（按默认排序）。
+- 结果注入为 `list[dict]`，每项字段：`title`、`text`（完整原始 Markdown）、`collection`（无则 `None`）、`tags`、`path`（绝对路径）。
+- 始终排除当前笔记。
+- 扫描范围：库根递归；跳过隐藏文件/目录（`.` 开头，含 `.state/`、`.atnote`）、`node_modules/`、`target/`；只读 `.md`；无法读取或解析失败的文件在索引时跳过。
+- v0.1 不支持函数式查询（如 `backlinks()`）；这些留给双链索引版本。
+
+示例：
+
+```python
+for todo in todos:
+    print(todo["title"], todo["tags"])
+```
+
+#### `@trigger`
+
+- 支持三种形式：`at HH:MM`、`every day HH:MM`、`cron="..."`（也接受 `cron "..."`）。
+- cron 五字段：分、时、日、月、周，范围分别 0-59、0-23、1-31、1-12、0-7；支持 `*`、数字、`a-b` 范围、逗号列表、`/步长`。
+- v0.1 只解析并校验，不调度、不持久化；`@trigger` 的执行在 v0.4 引入 daemon 后实现。
+
+#### `@output`
+
+- 只接受一个相对路径（含空格需加引号）；不允许绝对路径和 `..`。
+- 路径相对笔记所在目录；父目录不存在会自动创建。
+- 仅当本次运行成功时，把 `@py` 的 stdout 原始字节原子写入（临时文件 + rename）；运行失败/超时保持原文件不动。
+- 不允许指向笔记自身，避免覆盖源文件。
+- 不限制该文件同时是 `.md`；它是否进入笔记索引由扫描规则决定。
+
+## 3. 编译与执行链路
+
+```text
+atnote run note.md
+  → 解析整篇笔记（指令 + @py 块）
+  → 校验并合并 @input（CLI --input / 默认值）
+  → 执行 @query（如有），生成变量
+  → Python bootstrap 内先 compile 所有块（不执行）
+  → 按顺序 exec 所有块（共享命名空间）
+  → 捕获 stdout / stderr
+  → 成功且有 @output：原子写入输出文件
+  → 写 .state/<relative-note>.json
+```
+
+- 解释器：默认 `python3`，可用 `--python CMD` 覆盖；要求系统中存在可执行的 Python 3。
+- 子进程工作目录：笔记所在目录。
+- 输入注入：参数与查询结果通过临时 JSON 文件交给 Python bootstrap（不占用 stdin）；stdin 设为 `/dev/null`。
+- 环境变量继承当前环境，额外设置 `PYTHONIOENCODING=utf-8`、`PYTHONUTF8=1`。
+- 超时：默认 30 秒（`--timeout SECS` 支持小数）。Unix 上子进程作为独立进程组启动，超时用 `SIGKILL` 杀整个进程组；其他平台退化为杀子进程。
+- 输出解码：状态与报告中按 UTF-8 有损解码（非 UTF-8 字节替换为 U+FFFD）；写 `@output` 时使用原始字节。
+- 失败语义：
+  - 解析错误、输入错误、`@output` 路径非法等发生在执行前，直接返回错误，不写状态。
+  - 语法错误/运行时错误/超时/写输出失败发生在执行阶段，返回 `ok=false` 并写状态文件（`status`: `error` 或 `timeout`）。
+- `atnote check`：解析 + 用同一 bootstrap 的 `compile` 检查所有块，不执行、不查询、不写状态；语法错误时 `ok=false`，退出码 1。
+
+## 4. 状态与存储
+
+- 每个笔记一个状态文件：`<库根>/.state/<笔记相对路径>.json`，例如 `.state/sub/water.md.json`。
+- 以原子方式写入（同目录临时文件 + rename），JSON 格式化并带尾部换行。
+- 状态文件字段：
+
+```json
+{
+  "version": 1,
+  "note": "sub/water.md",
+  "status": "ok",
+  "ok": true,
+  "blocks": 2,
+  "exit_code": 0,
+  "timed_out": false,
+  "started_at_ms": 1766412345678,
+  "duration_ms": 42,
+  "inputs": {"date": "2026-12-23"},
+  "stdout": "...",
+  "stderr": "",
+  "output": "out/result.md",
+  "output_written": true,
+  "error": null
+}
+```
+
+- `status`：`ok` / `error` / `timeout`；`exit_code` 在超时或信号终止时为 `null`。
+- 最新输出保存在状态文件的 `stdout` / `stderr` 中；v0.1 不保留历史执行记录。
+- `.state/` 不参与笔记扫描和 `@query`。
+- 库根解析优先级：`--root DIR`（必须存在且包含笔记）→ 笔记祖先中含 `.atnote` 标记的最近目录 → 笔记所在目录。
+- v0.1 不使用 SQLite。之后若引入，SQLite 只能是可随时删除并重建的索引/缓存，不能成为事实来源。
+
+## 5. CLI（v0.1）
+
+```text
+atnote [--root DIR] [--python CMD] [--timeout SECS] [--json] <command>
+
+  check <note.md>
+  run <note.md> [--input KEY=VALUE ...]
+```
+
+- 退出码：`0` 成功；`1` 解析/输入/编译/运行失败；`2` clap 的参数用法错误。
+- 普通模式：
+  - `run` 把程序 stdout 原样写到标准输出、stderr 写到标准错误；失败时追加一行 `atnote: <error>` 到标准错误。
+  - `check` 成功时静默；失败时转发 Python 的 stderr 并追加 `atnote: <error>`。
+- JSON 模式（`--json`）：stdout 只输出一行 JSON。
+  - 执行阶段结果字段：`ok`、`command`、`note`、`blocks`、`stdout`、`stderr`、`exit_code`、`duration_ms`、`state_path`、`output_path`、`output_written`、`inputs`、`error`。
+  - 执行前错误字段：`ok=false`、`command`、`error: {kind, message}`；`kind` 为 `parse` / `input` / `invalid` / `note` / `io` / `python_not_found`。
+  - 退出码不因 `--json` 改变：失败仍为 1。
+- `--input` 重复同一 key 或缺少 `=` 报错；`--timeout` 必须为正数。
+
+## 6. 安全模型
+
+- v0.1 明确采用**受信任代码**模型：笔记里的 Python 以当前用户权限运行，和 Makefile/npm scripts 同级。cwd、环境变量、`@output` 相对路径限制都只是**便利与防误操作**，不是安全隔离；不要用它运行不受信任的笔记。
+- 超时是可靠性保护，不是安全边界。
+- 不做半吊子的“写文件/联网需确认”（容易绕过、给人假安全感）。
+- 将来如果加沙箱或权限系统，会使用真实的 OS 机制（Linux 上如 bwrap/Landlock/seccomp）并单独设计声明与确认流程；执行权始终留在用户的显式触发。
+
+## 7. 编辑器与 UI 计划
+
+已确认方向：
+
+- **编辑和双链交互放在 nvim 插件里（v0.2）**；TUI 不自研编辑器，只负责浏览与随手记。
+- nvim 插件职责：`:ce` 编译并运行、检查、查看/清除输出（quickfix 或浮窗）；双链 `[[...]]` 高亮、光标所在链接状态栏预览、`K` 浮窗预览、`Enter`/`gd` 跳转、`Ctrl+O` 返回、反向链接面板；未解析链接警告并支持新建。具体键名在实现前再对一遍，避免和 LazyVim 默认键冲突；`:e` 与 nvim 自带 `:edit` 冲突，只做 note buffer 内精确匹配缩写或改用别的命令名。
+- **TUI（v0.3，ratatui + crossterm）**：合集总览（顶部横排合集 tab，当前合集粗下划线、其他细下划线；下方笔记卡片显示标题和预览；进入编辑后返回保持滚动位置）；随手记浮窗（kitty 浮窗 + 极简 nvim，`Mod+Q` 关闭后由 wrapper 检测退出并弹合集选择；可新建合集；`Esc` 可跳过，草稿不丢）；外部 `$EDITOR` 挂起编辑；支持搜索和“未收纳/Inbox”。
+- **索引（v0.2/v0.3）**：先做内存索引（启动全量扫描、变更时更新）；足够快。SQLite 是可丢弃缓存，后置。
+- **双链规则（v0.2 定稿）**：`[[笔记名]]`、`[[笔记名|显示文本]]`、`[[笔记名#标题]]`；解析目标以文件名还是标题为准、重名冲突处理，在实现 v0.2 前给出明确规则并写进文档；不静默坏链。
+- **触发器（v0.4）**：`atnote daemon` 常驻调度，Linux 上挂 systemd user service；不生成 systemd timer；解析 `@trigger` 的既有三种形式；调度运行与手动运行共用执行链路与状态文件。
+- **模板系统**：留在后续版本，设计草稿见早先讨论（槽位/行范围抽取/向导/AI 分步会话）；不进入 v0.1 解析器，避免把核心语法撑大。
+- **AI 接口**：v0.1 已有 `--json` 与退出码；模板会话 JSON 协议等模板落地时再做。AI 只生成/修改文件，执行权留给用户。
+
+## 8. 路线图
+
+| 版本 | 内容 |
+|---|---|
+| v0.1（已完成） | Rust workspace；解析器；`@property` / `@input` / `@query` / `@trigger`（解析校验）/ `@output`；Python 整篇编译执行、共享上下文、行号映射、超时杀进程组；状态文件；`check` / `run` / `--json` / `--input`；测试与文档 |
+| v0.2 | nvim 插件：`:ce`、检查、输出视图、双链高亮/预览/跳转/反向链接/未解析提示；双链内存索引；实现前确定链接解析规则 |
+| v0.3 | ratatui TUI：合集总览、随手记浮窗 + 收纳、只读链接浏览；外部 nvim 编辑；kitty/niri 键位集成 |
+| v0.4 | `@trigger` daemon + systemd user service；执行历史；按需引入 SQLite 缓存 |
+| 以后 | 模板系统、AI 会话协议、全文搜索、`@query` 函数式查询、Web/移动端、同步适配、插件安全元数据 |
+
+明确不做（至少现在）：行内计算、实时编译、单行运行、`:ce` 执行单块、内嵌 REPL、自研编辑器、云同步服务、账号体系、Notion 式块编辑器、TUI 图谱视图、一开始做插件市场。
+
+## 9. 测试
+
+当前 `cargo test --workspace` 覆盖：
+
+- 解析器：块/元数据/标题/查询/输入/触发器/输出的解析，引号与空格值，围栏代码块和 `\@` 转义，未知指令/未闭合块/非法 cron/非法输出路径等的行号报错。
+- 执行：简单运行、多块共享上下文、traceback 行号映射、`@input` 默认值/覆盖/缺失/未知、`@query` 过滤排序与注入字段（含隐藏目录/`.state`/`node_modules` 排除）、语法错误阻止所有块执行（`check` 不执行）、`@output` 仅成功时原子写入、超时杀进程并记录状态。
+- 库根解析：`--root` 与 `.atnote` 标记、越界拒绝。
+- CLI：`run --json --input`、`check` 静默成功/语法错误退出码与 stderr、运行失败转发 stdout/stderr、缺失输入的结构化错误。
+
+提交前检查：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`。
