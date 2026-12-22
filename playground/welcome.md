@@ -158,7 +158,7 @@
 **预期**
 
 - `notee triggers` 列出 `trigger-demo.md` 与 `[cron="* * * * *"]`，状态 `armed`，下次运行时间是下一个整分钟。
-- 第一次 `daemon --once` 执行 `trigger-demo`，输出形如 `[时:分:秒] 定时触发：world`，退出码 0；同一分钟内第二次执行不会重复运行（显示「当前分钟没有到期的 @trigger」）。
+- 第一次 `daemon --once` 会输出类似 `…… run trigger-demo.md [cron="* * * * *"] → ok (20ms)` 的运行结果，退出码 0；同一分钟内第二次执行不会重复运行（显示「当前分钟没有到期的 @trigger」）。笔记自身的输出 `[时:分:秒] 定时触发：world` 记录在状态/历史里（`notee history --root ~/notee-playground --json` 的 `stdout` 字段）；手动 `:ce` 或 `notee run ~/notee-playground/trigger-demo.md` 会直接把它打印出来。
 - `notee history` 里出现 `trigger-demo.md` 的记录：状态 `ok`、来源 `[cron="* * * * *"]`；手动 `:ce` 之后会多一条来源为 `[manual]` 的记录。
 - 常驻 `notee daemon` 每分钟检查一次到期的 `@trigger`：`at HH:MM` 是一次性（同一内容只触发一次，改笔记内容后重新武装），`every day HH:MM` 每天触发，`cron="..."` 按五字段 cron 的本地时间触发。
 - 被调度的笔记如果有 `@input`，必须带默认值（如 `@input who="world"`）；没有默认值时 `notee triggers` 会显示 `disabled` 并跳过，不会执行。
