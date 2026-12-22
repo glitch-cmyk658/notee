@@ -1,0 +1,13 @@
+[Unit]
+Description=NoteE @trigger scheduler daemon
+Documentation=https://github.com/glitch-cmyk658/notee
+After=default.target
+
+[Service]
+Type=simple
+ExecStart=/path/to/notee --root /path/to/vault daemon
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

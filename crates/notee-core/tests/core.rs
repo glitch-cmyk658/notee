@@ -4,8 +4,9 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use notee_core::{
-    check_note, parse_note, parse_wikilink, resolve_root, run_note, CheckOptions, NoteeError,
-    ResolutionStatus, RunOptions, RunStatus, SortOrder, Trigger, Vault,
+    check_note, list_triggers, local_time, next_run_ms, now_ms, parse_note, parse_wikilink,
+    read_history, resolve_root, run_due, run_note, CheckOptions, NoteeError, ResolutionStatus,
+    RunOptions, RunStatus, ScheduleOptions, SortOrder, Trigger, Vault,
 };
 use tempfile::tempdir;
 
@@ -32,6 +33,7 @@ fn run_opts(root: &Path, timeout_secs: f64, inputs: &[(&str, &str)]) -> RunOptio
             .iter()
             .map(|(key, value)| (key.to_string(), value.to_string()))
             .collect::<BTreeMap<_, _>>(),
+        trigger: None,
     }
 }
 
@@ -448,4 +450,197 @@ fn links_resolve_scheme_a_and_collect_backlinks() {
     assert_eq!(backlinks[1].source, a.abs_path);
     assert_eq!(backlinks[1].line, 2);
     assert!(backlinks[0].text.contains("[[b]]"));
+}
+
+fn schedule_opts() -> ScheduleOptions {
+    ScheduleOptions {
+        python: "python3".to_string(),
+        timeout: Duration::from_secs(10),
+    }
+}
+
+#[test]
+fn daemon_runs_due_note_once_per_minute_and_records_history() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    write(&root.join(".notee"), "");
+    let note = root.join("minutely.md");
+    write(
+        &note,
+        "# Minutely\n@input who=\"world\"\n@trigger cron=\"* * * * *\"\n@py\nprint(f\"tick {who}\")\n@end\n",
+    );
+    let opts = schedule_opts();
+    let now = now_ms();
+
+    let report = run_due(root, now, &opts).unwrap();
+    assert_eq!(report.fired.len(), 1, "warnings: {:?}", report.warnings);
+    let run = &report.fired[0];
+    assert_eq!(run.note, "minutely.md");
+    assert_eq!(run.trigger, "cron=\"* * * * *\"");
+    assert_eq!(run.title, "Minutely");
+    let run_report = run.report.as_ref().unwrap();
+    assert!(run_report.ok, "stderr: {}", run_report.stderr);
+    assert_eq!(run_report.stdout, "tick world\n");
+
+    let state: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&run_report.state_path).unwrap()).unwrap();
+    assert_eq!(state["trigger"], "cron=\"* * * * *\"");
+    assert!(root.join(".state/triggers.json").is_file());
+
+    let history = read_history(root).unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].note, "minutely.md");
+    assert_eq!(history[0].trigger.as_deref(), Some("cron=\"* * * * *\""));
+    assert_eq!(history[0].status, "ok");
+    assert_eq!(history[0].stdout, "tick world\n");
+
+    // Same minute: the daemon must not run the same trigger twice.
+    let again = run_due(root, now, &opts).unwrap();
+    assert!(again.fired.is_empty());
+    assert_eq!(read_history(root).unwrap().len(), 1);
+
+    // Next minute: fires again.
+    let later = run_due(root, now + 60_000, &opts).unwrap();
+    assert_eq!(later.fired.len(), 1);
+    assert_eq!(read_history(root).unwrap().len(), 2);
+}
+
+#[test]
+fn triggered_notes_must_have_default_inputs() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    write(&root.join(".notee"), "");
+    write(
+        &root.join("needs-input.md"),
+        "# Needs input\n@input who\n@trigger cron=\"* * * * *\"\n@py\nprint(who)\n@end\n",
+    );
+    let now = now_ms();
+    let report = run_due(root, now, &schedule_opts()).unwrap();
+    assert!(report.fired.is_empty());
+    assert!(
+        report.warnings.iter().any(|w| w.contains("who")),
+        "warnings: {:?}",
+        report.warnings
+    );
+    assert!(read_history(root).unwrap().is_empty());
+    assert!(!root.join(".state/triggers.json").exists());
+
+    let list = list_triggers(root, now).unwrap();
+    assert_eq!(list.triggers.len(), 1);
+    assert_eq!(list.triggers[0].status, "disabled");
+    assert!(list.triggers[0].next_run.is_none());
+    assert!(list.triggers[0]
+        .message
+        .as_deref()
+        .unwrap_or("")
+        .contains("who"));
+}
+
+#[test]
+fn at_trigger_fires_once_and_rearms_when_content_changes() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    write(&root.join(".notee"), "");
+    let now = now_ms();
+    let local = local_time((now / 1000) as i64);
+    let time = format!("{:02}:{:02}", local.hour, local.minute);
+    let note = root.join("one-shot.md");
+    write(
+        &note,
+        &format!("# One shot\n@trigger at {time}\n@py\nprint(\"ping\")\n@end\n"),
+    );
+
+    let report = run_due(root, now, &schedule_opts()).unwrap();
+    assert_eq!(report.fired.len(), 1, "warnings: {:?}", report.warnings);
+    assert_eq!(report.fired[0].report.as_ref().unwrap().stdout, "ping\n");
+
+    let next = next_run_ms(&Trigger::At(time.clone()), now).unwrap();
+    assert!(next > now);
+    // Same content at the next occurrence: consumed one-shot does not fire again.
+    let second = run_due(root, next, &schedule_opts()).unwrap();
+    assert!(second.fired.is_empty());
+    let list = list_triggers(root, next).unwrap();
+    assert_eq!(list.triggers[0].status, "fired");
+    assert!(list.triggers[0].next_run.is_none());
+
+    // Editing the note re-arms it for the next occurrence.
+    write(
+        &note,
+        &format!("# One shot\n@trigger at {time}\n@py\nprint(\"pong\")\n@end\n"),
+    );
+    let rearmed = list_triggers(root, next).unwrap();
+    assert_eq!(rearmed.triggers[0].status, "armed");
+    assert!(rearmed.triggers[0].next_run_ms.is_some());
+    let third = run_due(root, next, &schedule_opts()).unwrap();
+    assert_eq!(third.fired.len(), 1);
+    assert_eq!(third.fired[0].report.as_ref().unwrap().stdout, "pong\n");
+    assert_eq!(read_history(root).unwrap().len(), 2);
+}
+
+#[test]
+fn list_triggers_reports_armed_and_never_statuses() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    write(&root.join(".notee"), "");
+    write(
+        &root.join("daily.md"),
+        "# Daily\n@trigger every day 08:00\n@py\nprint(1)\n@end\n",
+    );
+    write(
+        &root.join("impossible.md"),
+        "# Impossible\n@trigger cron=\"0 0 31 2 *\"\n@py\nprint(2)\n@end\n",
+    );
+    let list = list_triggers(root, now_ms()).unwrap();
+    assert_eq!(list.triggers.len(), 2);
+    let daily = list
+        .triggers
+        .iter()
+        .find(|info| info.note == "daily.md")
+        .unwrap();
+    assert_eq!(daily.status, "armed");
+    assert!(daily.next_run_ms.is_some());
+    assert!(daily.next_run.as_deref().unwrap_or("").ends_with("08:00"));
+    let impossible = list
+        .triggers
+        .iter()
+        .find(|info| info.note == "impossible.md")
+        .unwrap();
+    assert_eq!(impossible.status, "never");
+    assert!(impossible.next_run_ms.is_none());
+}
+
+#[test]
+fn history_records_manual_and_failed_runs_but_not_pre_exec_errors() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let note = root.join("manual.md");
+    write(&note, "# Manual\n@py\nprint(\"ok\")\n@end\n");
+    let report = run_note(&note, &run_opts(root, 10.0, &[])).unwrap();
+    assert!(report.ok);
+    let state: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&report.state_path).unwrap()).unwrap();
+    assert!(state["trigger"].is_null());
+
+    let failing = root.join("failing.md");
+    write(
+        &failing,
+        "# Failing\n@py\nprint(\"out\")\nraise RuntimeError(\"boom\")\n@end\n",
+    );
+    let report = run_note(&failing, &run_opts(root, 10.0, &[])).unwrap();
+    assert!(!report.ok);
+
+    let missing = root.join("missing.md");
+    write(&missing, "@input who\n@py\nprint(who)\n@end\n");
+    assert!(run_note(&missing, &run_opts(root, 10.0, &[])).is_err());
+
+    let history = read_history(root).unwrap();
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[0].note, "manual.md");
+    assert_eq!(history[0].title, "Manual");
+    assert!(history[0].trigger.is_none());
+    assert_eq!(history[0].status, "ok");
+    assert_eq!(history[1].note, "failing.md");
+    assert_eq!(history[1].status, "error");
+    assert!(history[1].error.is_some());
+    assert_eq!(history[1].stdout, "out\n");
 }

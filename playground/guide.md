@@ -27,3 +27,7 @@
 
 在终端里运行 `notee tui --root ~/notee-playground`：顶部合集 tab、卡片列表、`/` 搜索、`Enter` 进入只读阅读器（Markdown/Python 语法高亮、`Tab` 选链接、`Enter` 跳转、`b` 返回）、`e` 用外部编辑器修改、`q` 退出。
 `notee quick --root ~/notee-playground` 会打开随手记浮窗，写完关窗后选合集收纳。
+
+## 定时触发与执行历史
+
+在库根运行 `notee triggers --root ~/notee-playground` 查看所有 `@trigger` 和下次运行时间；`notee daemon --root ~/notee-playground --once` 执行当前分钟到期的笔记；`notee history --root ~/notee-playground` 查看最近的执行记录。示例见 [[trigger-demo]]。

@@ -1,6 +1,6 @@
 # NoteE 设计文档
 
-> 状态：v0.1（core + CLI）、v0.2 nvim 插件、v0.3 ratatui TUI / 随手记浮窗已实现（见 §7.1、§7.2）。`@trigger` 调度、模板、SQLite 放在后续版本。
+> 状态：v0.1（core + CLI）、v0.2 nvim 插件、v0.3 ratatui TUI / 随手记浮窗、v0.4 `@trigger` 调度 daemon / 执行历史已实现（见 §7.1、§7.2、§7.3）。模板、SQLite 放在后续版本。
 > 显示名 NoteE，命令与 crate 名 `notee`；本文件是开工前与需求方确认过的定稿。
 
 ## 1. 定位
@@ -93,7 +93,10 @@ for todo in todos:
 
 - 支持三种形式：`at HH:MM`、`every day HH:MM`、`cron="..."`（也接受 `cron "..."`）。
 - cron 五字段：分、时、日、月、周，范围分别 0-59、0-23、1-31、1-12、0-7；支持 `*`、数字、`a-b` 范围、逗号列表、`/步长`。
-- v0.1 只解析并校验，不调度、不持久化；`@trigger` 的执行在 v0.4 引入 daemon 后实现。
+- 时间均按本机本地时区解释。`at HH:MM` 是一次性触发：在下一个该时刻执行一次；同一份笔记内容不会再次触发，修改笔记内容（内容指纹变化）后重新武装。`every day HH:MM` 每天触发。`cron="..."` 按五字段 cron 触发（周字段的 0 和 7 都表示周日；日字段与周字段同时受限时按 Vixie cron 语义，任一匹配即触发；`5/15` 表示从 5 开始到该字段上限每 15 步）。
+- 一篇笔记可以有多个 `@trigger`；同一分钟有多个触发到期时只执行一次。被 `@trigger` 调度的笔记，所有 `@input` 必须有默认值；缺默认值的笔记不启用其触发器，`notee triggers` 显示 `disabled`，daemon 告警并跳过。
+- 从未匹配过的 cron（如 2 月 31 日）不会触发；`triggers` 中状态为 `never`。搜索下次运行时间最多向后看 9 年（覆盖 2 月 29 日的最长间隔）。
+- v0.4 起由 `notee daemon` 调度（见 §7.3）；解析与校验仍在解析器阶段完成。
 
 #### `@output`
 
@@ -115,6 +118,7 @@ notee run note.md
   → 捕获 stdout / stderr
   → 成功且有 @output：原子写入输出文件
   → 写 .state/<relative-note>.json
+  → 追加一行到 .state/history.jsonl
 ```
 
 - 解释器：默认 `python3`，可用 `--python CMD` 覆盖；要求系统中存在可执行的 Python 3。
@@ -150,23 +154,30 @@ notee run note.md
   "stderr": "",
   "output": "out/result.md",
   "output_written": true,
+  "trigger": null,
   "error": null
 }
 ```
 
 - `status`：`ok` / `error` / `timeout`；`exit_code` 在超时或信号终止时为 `null`。
-- 最新输出保存在状态文件的 `stdout` / `stderr` 中；v0.1 不保留历史执行记录。
+- `trigger`：定时运行时为规范化的触发表达式（如 `every day 08:00`、`cron="* * * * *"`），手动运行为 `null`。
+- 最新输出保存在状态文件的 `stdout` / `stderr` 中；v0.4 起每次已执行的运行（手动 `run`/`:ce` 和定时）还会向 `.state/history.jsonl` 追加一行 JSON：字段与状态文件基本一致（`version`、`note`、`title`、`trigger`、`status`、`ok`、`blocks`、`exit_code`、`timed_out`、`started_at_ms`、`duration_ms`、`inputs`、`stdout`、`stderr`、`output`、`output_written`、`error`）。最多保留最近 500 条有效记录；历史中 `stdout`/`stderr` 每条上限 16 KiB（超出截断并加标记），完整最新输出仍在状态文件。解析/输入/`@output` 路径等执行前错误不写状态，也不写历史。
+- 调度器内部状态保存在 `.state/triggers.json`：按笔记相对路径和规范化 trigger 记录 `last_fired_minute`（同一分钟不重复触发）与 `fingerprint`（一次性 `at` 的内容指纹，用于同内容不重复触发、改内容重新武装）。该文件是可重建的派生状态。
 - `.state/` 不参与笔记扫描和 `@query`。
 - 库根解析优先级：`--root DIR`（必须存在且包含笔记）→ 笔记祖先中含 `.notee` 标记的最近目录 → 笔记所在目录。
-- v0.1 不使用 SQLite。之后若引入，SQLite 只能是可随时删除并重建的索引/缓存，不能成为事实来源。
+- v0.1 不使用 SQLite；v0.4 也暂不引入（JSON/JSONL 足够，数据量小）。之后若引入，SQLite 只能是可随时删除并重建的索引/缓存，不能成为事实来源。
 
-## 5. CLI（v0.1）
+## 5. CLI（v0.1，v0.4 扩展调度命令）
 
 ```text
 notee [--root DIR] [--python CMD] [--timeout SECS] [--json] <command>
 
   check <note.md>
   run <note.md> [--input KEY=VALUE ...]
+  tui | quick | pick-draft
+  daemon [--once]
+  history [--limit N]
+  triggers
 ```
 
 - 退出码：`0` 成功；`1` 解析/输入/编译/运行失败；`2` clap 的参数用法错误。
@@ -178,6 +189,7 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [--json] <command>
   - 执行前错误字段：`ok=false`、`command`、`error: {kind, message}`；`kind` 为 `parse` / `input` / `invalid` / `note` / `io` / `python_not_found`。
   - 退出码不因 `--json` 改变：失败仍为 1。
 - `--input` 重复同一 key 或缺少 `=` 报错；`--timeout` 必须为正数。
+- `daemon`/`history`/`triggers` 的库根取 `--root` → `NOTEE_ROOT` → cwd 祖先里的 `.notee`；`daemon --once` 立即检查当前分钟并退出（便于调试与手动触发）；`daemon --json` 常驻时输出 JSON Lines 事件，`--once --json` 输出单个汇总对象；`history`/`triggers` 的 JSON 输出对应列表。`daemon` 中单篇笔记的解析/运行失败不会杀死 daemon，失败会记录在历史与日志里。
 
 ## 6. 安全模型
 
@@ -239,6 +251,17 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [--json] <command>
 - 随手记：`notee quick` 在库根 `.state/quick-draft.md` 保存草稿，用用户**正常 nvim 配置**打开（`nvim -c "luafile $NOTEE_QUICK_INIT" draft`），编译内嵌的 `nvim/quick.lua` 只是叠加的附加配置：只加自动保存（`TextChanged*`/`Leave`/`FocusLost` + 250ms 定时器 + `VimLeavePre`，`noautocmd write`、不写 swapfile）和提示，不改配色/键位/插件；用 `kitty --class notee-quick` 打开；`nvim/kitty` 退出（如 niri `Mod+Q` 关闭窗口）后 wrapper 检测到并再开 `kitty --class notee-quick-pick -e notee pick-draft`。选择器 TUI 列出已有合集 + 新建合集（内联输入）+ 不归类；选择后草稿成为库根新笔记（文件名取首行标题清洗后唯一化，自动写 `@property collection="..."`，清空草稿）；`Esc` 跳过则草稿保留。环境变量 `NOTEE_KITTY` / `NOTEE_NVIM` 可覆盖可执行文件（测试用）。
 - niri/kitty 集成：`~/.config/niri/__custom__.kdl` 的 `Mod+Alt+N` 调 `notee quick --root ~/notes`，`Mod+Alt+T` 用 kitty `--class notee-tui` 调 `notee tui`；三条窗口规则分别处理 `notee-quick` / `notee-quick-pick` 浮窗和 `notee-tui` 最大化。配置同步到 `~/Projects/glitch/configs/niri/__custom__.kdl`。
 
+### 7.3 定时触发 daemon 与执行历史（v0.4，2026-12-23 已实现）
+
+- 核心模块 `notee_core::schedule`：`Cron` 五字段解析与匹配（位图；`*`、数字、范围、列表、步长；周字段 0/7 都表示周日；日与周同时受限时 Vixie“任一匹配”语义）、本地时间（Unix `localtime_r`，非 Unix 退化 UTC）、`next_run_ms`（最多向后找 9 年）、`trigger_display` / `trigger_matches`、内容指纹（FNV-1a）、`TriggerState`（`.state/triggers.json` 原子读写）。
+- `notee_core::daemon`：`run_due(root, now_ms, &ScheduleOptions)` 用 `Vault::load` 的 `NoteRecord.triggers` / `required_inputs` 扫描库，到期且未被同分钟记录或一次性指纹拦截时调用同一个 `run_note`（`RunOptions.trigger = Some(...)`）；运行成功（含运行期错误/超时）后更新状态并在 tick 末尾原子保存；`list_triggers(root, now_ms)` 给出 `armed` / `fired` / `disabled` / `never`、下次运行时间与提示。
+- `notee_core::history`：`.state/history.jsonl`（追加、跳过坏行、截断到最近 500 条；stdout/stderr 每条 16 KiB 上限）；`run_note` 在写状态文件后追加历史，状态文件与历史都记录 `trigger`（手动为 `null`）；解析/输入等执行前错误不写状态也不写历史。
+- CLI：`notee daemon [--once]`、`notee history [--limit N]`、`notee triggers`。daemon 连续模式启动即检查当前分钟，之后睡到整分钟边界并在分钟变化时检查（tick 跨过分钟边界时会立即补检查当前分钟，不补跑更早错过的分钟）；单篇笔记失败/IO 错误只记录日志不退出；`--json` 常驻输出 JSON Lines（`start`/`warning`/`run`/`error`），`daemon --once --json` 输出单个汇总对象。daemon/history/triggers 的库根与 TUI 共用 `--root` → `NOTEE_ROOT` → cwd 祖先 `.notee`。
+- 语义：`at HH:MM` 一次性（同内容指纹只触发一次，改内容重新武装）；`every day HH:MM` 每天；cron 按本地时间；一篇笔记多个 trigger 同分钟到期时合并成一次运行；被调度笔记要求所有 `@input` 有默认值，否则 `triggers` 标 `disabled`、daemon 告警跳过；同一分钟去重持久化在 `.state/triggers.json`；损坏的状态文件按空状态处理并告警。
+- systemd：模板 `packaging/notee-daemon.service`（`Type=simple`、`Restart=on-failure`、`RestartSec=5`、`ExecStart=/path/to/notee --root /path/to/vault daemon`）；本机 `~/.config/systemd/user/notee-daemon.service` 指向 `/home/steven/.local/bin/notee --root /home/steven/notes daemon`，`systemctl --user enable --now`。日志进 journald（`journalctl --user -u notee-daemon.service`）。
+- playground：新增 `trigger-demo.md`（`cron="* * * * *"` + `@input who="world"`，输出带时间戳），`welcome.md` 新增用例 9（`triggers`、`daemon --once`、`history`、手动 `:ce` 对比、常驻）并把重置用例改为 10；`README.md` / `guide.md` / `reference.md` 同步。
+- 不引入 SQLite：历史/触发器状态均为 JSON/JSONL 派生数据，当前数据量不需要缓存层。
+
 ## 8. 路线图
 
 | 版本 | 内容 |
@@ -246,7 +269,7 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [--json] <command>
 | v0.1（已完成） | Rust workspace；解析器；`@property` / `@input` / `@query` / `@trigger`（解析校验）/ `@output`；Python 整篇编译执行、共享上下文、行号映射、超时杀进程组；状态文件；`check` / `run` / `--json` / `--input`；测试与文档 |
 | v0.2（已完成） | nvim 插件：run/check/clear、输出分屏 + quickfix + 输入提示；双链高亮、状态栏悬停预览、`K` 浮窗、`<CR>`/`gd` 跳转、`<C-o>` 返回、`n` 新建（按合集归类）、`<C-b>` 反向链接浮窗；链接解析方案 A；Lua 内存索引；`<C-b>` 选引用跳转、`:links` 统计 |
 | v0.3（已完成） | ratatui TUI：合集总览、搜索/未收纳、只读链接浏览、外部 nvim 编辑；`notee quick` 随手记浮窗 + 合集收纳；kitty/niri 键位集成；Rust 核心链接解析模块 |
-| v0.4 | `@trigger` daemon + systemd user service；执行历史；按需引入 SQLite 缓存 |
+| v0.4（已完成） | `@trigger` daemon + systemd user service；`notee triggers` 下次运行/状态；执行历史 `.state/history.jsonl`（手动 + 定时，最多 500 条）；一次性 `at`、每天 `every day`、五字段 cron；定时笔记强制 `@input` 默认值；不引入 SQLite（按需后置） |
 | 以后 | 模板系统、AI 会话协议、全文搜索、`@query` 函数式查询、Web/移动端、同步适配、插件安全元数据 |
 
 明确不做（至少现在）：行内计算、实时编译、单行运行、`:ce` 执行单块、内嵌 REPL、自研编辑器、云同步服务、账号体系、Notion 式块编辑器、TUI 图谱视图、一开始做插件市场。
@@ -257,10 +280,12 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [--json] <command>
 
 - 解析器：块/元数据/标题/查询/输入/触发器/输出的解析，引号与空格值，围栏代码块和 `\@` 转义，未知指令/未闭合块/非法 cron/非法输出路径等的行号报错。
 - 执行：简单运行、多块共享上下文、traceback 行号映射、`@input` 默认值/覆盖/缺失/未知、`@query` 过滤排序与注入字段（含隐藏目录/`.state`/`node_modules` 排除）、语法错误阻止所有块执行（`check` 不执行）、`@output` 仅成功时原子写入、超时杀进程并记录状态。
+- 调度与历史：cron 字段/列表/范围/步长/周日别名/日周 OR 语义与错误信息；`next_run_ms`（每分钟 cron、本地每天、不可能日期 9 年上限）；本地时间格式；触发器状态往返/损坏/空文件容错；内容指纹；`run_due` 同分钟去重、下分钟再次触发、默认 `@input` 注入、缺默认值跳过并告警、`at` 一次性且改内容重新武装、`every day`/`impossible cron` 列表状态；手动/定时/失败历史记录、执行前错误不记录、500 条截断、坏行跳过、输出截断。
 - 库根解析：`--root` 与 `.notee` 标记、越界拒绝。
-- CLI：`run --json --input`、`check` 静默成功/语法错误退出码与 stderr、运行失败转发 stdout/stderr、缺失输入的结构化错误。
+- CLI：`run --json --input`、`check` 静默成功/语法错误退出码与 stderr、运行失败转发 stdout/stderr、缺失输入的结构化错误；`daemon --once --json` 触发与同分钟不重复、`history --json` 含定时/手动来源、`triggers --json` 状态与下次运行、三者人类输出。
 - nvim 插件（`nvim/tests/headless.lua`、`nvim/tests/run_headless.lua`、`nvim/tests/complete_headless.lua`）：链接解析（文件名优先/标题兜底/歧义/缺失/本地标题）、extmark 高亮、悬停文本、`K` 预览浮窗、跳转与标题锚点、`n` 新建（不归类/已有合集/新建合集、`@property` 写入与跳转行号）、反向链接浮窗与 `<CR>` 跳转；`link_stats` 统计与 `open_stats` 浮窗；命令 `NoteeRun`/`NoteeCheck`/`NoteeClear`、输出分屏、语法错误 quickfix、`ce`/`ck`/`co`/`links` 缩写注册；补全上下文解析、文件名候选与重名目录提示、已有 `]]`/锚点保留、标题候选与当前笔记标题、空格归一化、自动补 `]]` 标记、blink adapter 返回值；`line_links` 与 marksman 诊断过滤（只过滤已解析链接的误报，坏链保留）。真实终端里的 `:ce`/`:ck`/`:co`、输入提示、补全菜单与 Tab 接受、↑/↓ 只选不写、marksman 误报消失、LazyVim 键位和 tmux 交互另做手动验证。
-- Rust TUI / quick（`cargo test --workspace`）：TUI 纯函数（宽度截断、预览提取、阅读器换行/链接行号/标题滚动、语法高亮分类与样式优先级）；quick 草稿标题与文件名清洗、`@property` 写入、同名唯一化、空草稿拒绝；tmux 手动验证合集切换、搜索、阅读器链接跟随/返回/坏链提示/跨合集回列表、语法高亮显示、外部编辑器挂起恢复、`pick-draft` 选合集/新建合集/Esc 留草稿、`quick` wrapper 与假 kitty 的流程、用户自身 nvim 配置加载与自动保存。playground `welcome.md` 为全部功能的「操作 / 预期」用例手册。
+- Rust TUI / quick（`cargo test --workspace`）：TUI 纯函数（宽度截断、预览提取、阅读器换行/链接行号/标题滚动、语法高亮分类与样式优先级）；quick 草稿标题与文件名清洗、`@property` 写入、同名唯一化、空草稿拒绝；tmux 手动验证合集切换、搜索、阅读器链接跟随/返回/坏链提示/跨合集回列表、语法高亮显示、外部编辑器挂起恢复、`pick-draft` 选合集/新建合集/Esc 留草稿、`quick` wrapper 与假 kitty 的流程、用户自身 nvim 配置加载与自动保存。playground `welcome.md` 为全部功能的「操作 / 预期」用例手册（含定时触发与历史用例）。
+- v0.4 手动验证：playground 中实际运行 `notee triggers`、`notee daemon --once`、`notee history`；主库 systemd 用户服务 `notee-daemon.service` 启动并检查日志；`trigger-demo` 按分钟触发与历史追加。
 
 提交前检查：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`，以及：
 
