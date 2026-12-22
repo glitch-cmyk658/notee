@@ -84,13 +84,13 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [--json] <check|run> <note.md
 
 ## nvim 插件（v0.2 基础版）
 
-插件源码在 [`nvim/`](nvim/)，本机配置见 `~/.config/nvim/lua/plugins/notee.lua`。
+插件源码在 [`nvim/`](nvim/)。
 
 **安装**（lazy.nvim）：
 
 ```lua
 {
-  dir = vim.fn.expand("~/Projects/notee/nvim"),
+  dir = "/path/to/notee/nvim",
   name = "notee",
   lazy = false,
   config = function()
@@ -163,8 +163,8 @@ cd ~/notee-playground && nvim welcome.md
     },
     ```
 
-    另外为了 `↑`/`↓` 只选不写，`completion.list.selection.auto_insert` 需要在 `notee.complete.active_at(...)` 的上下文返回 `false`，`completion.ghost_text.enabled` 也返回 `false`（否则选中候选时会直接预览/写入）；本机 `blink.lua` 已按此配置。
-    另外本机 `lua/config/autocmds.lua` 里 250ms 延迟弹出补全的定时器，在 `require("notee.complete").active()` 为真时需要提前 `return`，否则刚接受完补全 250ms 后菜单会重新弹回来（`notee.complete` 自己会在链接内触发补全）。
+    另外为了 `↑`/`↓` 只选不写，`completion.list.selection.auto_insert` 需要在 `notee.complete.active_at(...)` 的上下文返回 `false`，`completion.ghost_text.enabled` 也返回 `false`（否则选中候选时会直接预览/写入）。
+    另外如果你的配置里有 250ms 延迟弹出补全的定时器，在 `require("notee.complete").active()` 为真时需要提前 `return`，否则刚接受完补全 250ms 后菜单会重新弹回来（`notee.complete` 自己会在链接内触发补全）。
 - 若使用 lualine，可在配置里加：
 
   ```lua
