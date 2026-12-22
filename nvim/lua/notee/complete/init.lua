@@ -70,7 +70,8 @@ function M.context(buf, row, col)
       kind = "heading",
       target = target,
       prefix = inner:sub(hash + 1),
-      start_col = start + 1 + hash,
+      -- Replace from right after `[[` so whitespace around `#` is normalized.
+      start_col = start + 1,
       end_col = end_col,
       add_closing = (not has_close) and boundary == nil,
       link_start = start,
@@ -98,9 +99,16 @@ end
 
 local function make_item(ctx, text, label_details)
   local new_text = text
+  if ctx.kind == "heading" then
+    if ctx.target and ctx.target ~= "" then
+      new_text = ctx.target .. "#" .. text
+    else
+      new_text = "#" .. text
+    end
+  end
   local data = nil
   if ctx.add_closing then
-    new_text = text .. "]]"
+    new_text = new_text .. "]]"
     data = { notee_auto_close = 2 }
   end
   local item = {
@@ -211,8 +219,8 @@ function M.items(buf, row, col)
   return file_items(buf, ctx)
 end
 
---- True when the cursor is inside an open wikilink in a NoteE note buffer.
-function M.active(buf)
+--- True when the given position is inside an open wikilink in a NoteE note buffer.
+function M.active_at(buf, row, col)
   buf = buf or vim.api.nvim_get_current_buf()
   if not vim.api.nvim_buf_is_valid(buf) or not vim.b[buf].notee_attached then
     return false
@@ -220,7 +228,12 @@ function M.active(buf)
   if not vim.bo[buf].filetype:match("^markdown") then
     return false
   end
-  return M.context(buf) ~= nil
+  return M.context(buf, row, col) ~= nil
+end
+
+--- True when the cursor is inside an open wikilink in a NoteE note buffer.
+function M.active(buf)
+  return M.active_at(buf)
 end
 
 --- Avoid re-opening the menu during/right after accepting an item.
@@ -338,6 +351,22 @@ function M.apply_keymaps(buf)
       return
     end
     feed("<C-p>")
+  end, { buffer = buf, desc = "NoteE: 上一个补全项" })
+  vim.keymap.set("i", "<Down>", function()
+    local blink = visible_blink()
+    if blink then
+      blink.select_next()
+      return
+    end
+    feed("<Down>")
+  end, { buffer = buf, desc = "NoteE: 下一个补全项" })
+  vim.keymap.set("i", "<Up>", function()
+    local blink = visible_blink()
+    if blink then
+      blink.select_prev()
+      return
+    end
+    feed("<Up>")
   end, { buffer = buf, desc = "NoteE: 上一个补全项" })
   vim.keymap.set("i", "<C-y>", function()
     local blink = visible_blink()

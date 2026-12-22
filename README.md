@@ -101,6 +101,17 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [--json] <check|run> <note.md
 
 把笔记目录标记为库：在目录里放一个空文件 `.notee`（例如 `~/notes/.notee`）。
 
+**自带体验库（playground）**
+
+仓库里带了一份独立的示例库 [`playground/`](playground/)（自带 `.notee`、示例笔记和 `code-demo.md` 可执行笔记）。想直接体验：
+
+```bash
+cp -r playground ~/notee-playground
+cd ~/notee-playground && nvim welcome.md
+```
+
+里面的 `welcome.md` 有双链/标题跳转/预览/未解析链接示例；`code-demo.md` 可以 `:ce` 运行，`prompt-demo.md` 演示 `@input` 输入提示。
+
 **命令**（库内 markdown buffer 里可用；也可用完整命令）：
 
 | 命令 | 作用 |
@@ -125,7 +136,8 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [--json] <check|run> <note.md
 - 输入链接时的智能补全（配合 [blink.cmp](https://github.com/saghen/blink.cmp)）：
   - 在未闭合的 `[[` 后弹出文件名补全（只列 `.md` 文件名，不含当前笔记；重名时右侧标出所在目录），`Tab` 接受；若行尾还没有 `]]`，补全会自动补上并把光标留在 `]]` 前面，方便继续写 `#标题`。
   - 文件名后输入 `#` 弹出该笔记的 Markdown 标题（`#`/`##`... 的文本）补全，输入 `[[#` 则补全当前笔记的标题。
-  - 补全打开时：`Tab` / `<C-y>` 接受，`<S-Tab>` / `<C-n>` / `<C-p>` 切换，`<CR>` 在已选中时接受，`<C-e>` 关闭；菜单未打开时这些键退回默认行为。`<C-space>` 可手动打开。插入模式键位由插件在 note buffer 内挂载，所以即使 blink 在 markdown 里默认关着也能用（需安装 blink.cmp；没有它插件不接管 Tab）。
+  - 补全打开时：`↑` / `↓`（以及 `<C-p>` / `<C-n>` / `<S-Tab>`）只移动菜单高亮，不把候选写进正文；`Tab` / `<C-y>` / 已选中时的 `<CR>` 接受，`<C-e>` 关闭；菜单未打开时这些键退回默认行为。`<C-space>` 可手动打开。插入模式键位由插件在 note buffer 内挂载，所以即使 blink 在 markdown 里默认关着也能用（需安装 blink.cmp；没有它插件不接管 Tab）。
+  - 接受标题补全会把链接规范成 `[[文件名#标题]]`（顺手去掉 `#` 前后的空格）；如果装了 marksman LSP，插件会把它对已解析 NoteE 链接的 `Link to non-existent ...` 误报（例如带空格的链接或按标题回退的链接）过滤掉，跳转和校验以 NoteE 为准。
   - 需要在自己的 blink 配置里把 `notee` 加成 source 并放行 markdown 里的链接上下文：
 
     ```lua
@@ -151,6 +163,7 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [--json] <check|run> <note.md
     },
     ```
 
+    另外为了 `↑`/`↓` 只选不写，`completion.list.selection.auto_insert` 需要在 `notee.complete.active_at(...)` 的上下文返回 `false`，`completion.ghost_text.enabled` 也返回 `false`（否则选中候选时会直接预览/写入）；本机 `blink.lua` 已按此配置。
     另外本机 `lua/config/autocmds.lua` 里 250ms 延迟弹出补全的定时器，在 `require("notee.complete").active()` 为真时需要提前 `return`，否则刚接受完补全 250ms 后菜单会重新弹回来（`notee.complete` 自己会在链接内触发补全）。
 - 若使用 lualine，可在配置里加：
 

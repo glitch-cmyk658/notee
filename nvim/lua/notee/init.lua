@@ -118,9 +118,37 @@ function M.setup(opts)
   })
   -- LazyVim 的 LSP keymap 会在 LspAttach 时用 buffer-local 映射覆盖 K/gd；
   -- 我们的映射要在它之后重新挂上。
+  local function install_marksman_filter(client)
+    if not client or client.name ~= "marksman" or client._notee_diag_filter then
+      return
+    end
+    client._notee_diag_filter = true
+    local handlers = client.handlers or {}
+    local original = handlers["textDocument/publishDiagnostics"]
+      or vim.lsp.handlers["textDocument/publishDiagnostics"]
+    handlers["textDocument/publishDiagnostics"] = function(err, result, ctx, config)
+      if result and result.diagnostics and #result.diagnostics > 0 and result.uri then
+        local ok, buf = pcall(function()
+          return vim.fn.bufnr(vim.uri_to_fname(result.uri))
+        end)
+        if ok and buf and buf > 0 and vim.api.nvim_buf_is_loaded(buf) and vim.b[buf].notee_attached then
+          local filtered = require("notee.links").filter_marksman_diagnostics(buf, result.diagnostics)
+          if #filtered ~= #result.diagnostics then
+            result = vim.tbl_extend("force", {}, result, { diagnostics = filtered })
+          end
+        end
+      end
+      return original(err, result, ctx, config)
+    end
+    client.handlers = handlers
+  end
+
   vim.api.nvim_create_autocmd({ "LspAttach", "BufEnter" }, {
     group = group,
     callback = function(args)
+      if args.event == "LspAttach" and args.data and args.data.client_id then
+        install_marksman_filter(vim.lsp.get_client_by_id(args.data.client_id))
+      end
       if vim.api.nvim_buf_is_valid(args.buf) and vim.b[args.buf].notee_attached then
         local function reapply()
           if vim.api.nvim_buf_is_valid(args.buf) and vim.b[args.buf].notee_attached then
@@ -134,6 +162,9 @@ function M.setup(opts)
       end
     end,
   })
+  for _, client in ipairs(vim.lsp.get_clients()) do
+    install_marksman_filter(client)
+  end
 
   vim.schedule(function()
     for _, buf in ipairs(vim.api.nvim_list_bufs()) do

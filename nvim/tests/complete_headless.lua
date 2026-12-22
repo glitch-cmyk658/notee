@@ -137,6 +137,29 @@ if heading then
   check(apply(heading) == "[[beta#Beta Heading]]", "accepting heading closes the link")
 end
 
+-- Whitespace around # is normalized when accepting a heading
+set_lines({ "[[beta #" })
+vim.api.nvim_win_set_cursor(0, { 1, 8 })
+ctx = complete.context(buf, 1, 8)
+check(ctx and ctx.kind == "heading" and ctx.target == "beta", "space before # still finds target")
+items = complete.items(buf, 1, 8)
+heading = find(items, "Beta Heading")
+check(heading ~= nil, "suggests headings with space before #")
+if heading then
+  check(apply(heading) == "[[beta#Beta Heading]]", "accepting removes the space before #")
+end
+
+set_lines({ "[[beta #Beta Heading]]" })
+vim.api.nvim_win_set_cursor(0, { 1, 10 })
+items = complete.items(buf, 1, 10)
+heading = find(items, "带 空格 的标题")
+if heading then
+  check(
+    apply(heading) == "[[beta#带 空格 的标题]]",
+    "re-accepting heading normalizes existing spaced link"
+  )
+end
+
 -- Existing heading range is replaced
 set_lines({ "[[beta#Old Heading]]" })
 vim.api.nvim_win_set_cursor(0, { 1, 8 })

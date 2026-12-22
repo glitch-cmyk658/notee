@@ -216,9 +216,12 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [--json] <command>
 - 双链补全（已实现，2026-12-22）：`complete/init.lua` 解析光标所在的未闭合 `[[...`：
   - 默认只补文件名（库内 `.md` 的 stem，排除当前笔记；重名时 `labelDetails.description` 标出所在目录）；接受时若行里还没有 `]]` 则自动补上并把光标留在 `]]` 前；已有 `#锚点` 时保留锚点。
   - 输入 `[[文件名#` 后只补该笔记的 Markdown 标题（`^#+` 标题文本去重），`[[#` 补当前笔记标题；替换整个旧锚点区间。
+  - 接受标题补全时替换范围从 `[[` 之后开始，新文本为 `<目标>#<标题>`，顺手去掉 `#` 前后的空格（避免 marksman 因 `[[guide #标题]]` 误报）；`↑`/`↓` 只移动菜单高亮不写入正文（blink `auto_insert` / `ghost_text` 在链接上下文关闭），`Tab`/`C-y`/已选中时 `CR` 才接受。
   - 依赖 blink.cmp 显示菜单：`sources.providers.notee` 指向 `notee.complete.blink`；宿主配置在 markdown 中仅当 `notee.complete.active()` 时放行 blink，并把来源限制为 `{ "notee" }`。因 `nvim-autopairs` 自动补 `]` 会干扰 blink 的字符触发，`notee.complete` 自己在 `TextChangedI`/`CursorMovedI` 里拉菜单，并带“接受后直到下一个字符前不再弹回”的抑制标记。宿主 `autocmds.lua` 的 250ms 延迟弹出定时器在链接上下文里跳过。
   - 由于 blink 只在 `InsertEnter` 且启用时挂键位，markdown 默认不挂；`notee.complete.apply_keymaps` 在 note buffer 里挂插入模式 `Tab`/`S-Tab`/`C-n`/`C-p`/`C-y`/`CR`/`C-e`/`C-space`，菜单不在时退回默认键。
   - 索引仍复用 `links` 的内存索引（5 秒缓存、写盘失效），无落盘索引文件；换一个库只需在根目录放 `.notee`，首次使用自动扫描，无需手动“重建索引”。
+  - marksman 误报过滤：`links.filter_marksman_diagnostics` 在 marksman 的 `textDocument/publishDiagnostics` handler 里过滤 `Link to non-existent ...`，仅当同一行有对应 NoteE 链接且解析成功（标题锚点也命中）时丢弃；真正坏链仍保留。`links.line_links` 提供按行解析结果。
+  - 体验库：仓库自带 `playground/`（含 `.notee`、`welcome.md`、`guide.md`、`reference.md`、`code-demo.md`、`prompt-demo.md`、`随手记.md`），可作为安装包的一部分复制成独立库使用。
 - 当前限制：反向链接是浮窗而非侧栏；索引在 Lua 侧、非共享 Rust 索引；标题锚点预览定位到标题行已做，侧栏滚动联动未做；`n` 新建文件平铺在库根；链接目标仅支持文件名/标题与标题锚点。
 
 ## 8. 路线图
@@ -241,7 +244,7 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [--json] <command>
 - 执行：简单运行、多块共享上下文、traceback 行号映射、`@input` 默认值/覆盖/缺失/未知、`@query` 过滤排序与注入字段（含隐藏目录/`.state`/`node_modules` 排除）、语法错误阻止所有块执行（`check` 不执行）、`@output` 仅成功时原子写入、超时杀进程并记录状态。
 - 库根解析：`--root` 与 `.notee` 标记、越界拒绝。
 - CLI：`run --json --input`、`check` 静默成功/语法错误退出码与 stderr、运行失败转发 stdout/stderr、缺失输入的结构化错误。
-- nvim 插件（`nvim/tests/headless.lua`、`nvim/tests/run_headless.lua`、`nvim/tests/complete_headless.lua`）：链接解析（文件名优先/标题兜底/歧义/缺失/本地标题）、extmark 高亮、悬停文本、`K` 预览浮窗、跳转与标题锚点、`n` 新建、反向链接浮窗与 `<CR>` 跳转；命令 `NoteeRun`/`NoteeCheck`/`NoteeClear`、输出分屏、语法错误 quickfix、`ce`/`ck`/`co` 缩写注册；补全上下文解析、文件名候选与重名目录提示、已有 `]]`/锚点保留、标题候选与当前笔记标题、自动补 `]]` 标记、blink adapter 返回值。真实终端里的 `:ce`/`:ck`/`:co`、输入提示、补全菜单与 Tab 接受、LazyVim 键位和 tmux 交互另做手动验证。
+- nvim 插件（`nvim/tests/headless.lua`、`nvim/tests/run_headless.lua`、`nvim/tests/complete_headless.lua`）：链接解析（文件名优先/标题兜底/歧义/缺失/本地标题）、extmark 高亮、悬停文本、`K` 预览浮窗、跳转与标题锚点、`n` 新建、反向链接浮窗与 `<CR>` 跳转；命令 `NoteeRun`/`NoteeCheck`/`NoteeClear`、输出分屏、语法错误 quickfix、`ce`/`ck`/`co` 缩写注册；补全上下文解析、文件名候选与重名目录提示、已有 `]]`/锚点保留、标题候选与当前笔记标题、空格归一化、自动补 `]]` 标记、blink adapter 返回值；`line_links` 与 marksman 诊断过滤（只过滤已解析链接的误报，坏链保留）。真实终端里的 `:ce`/`:ck`/`:co`、输入提示、补全菜单与 Tab 接受、↑/↓ 只选不写、marksman 误报消失、LazyVim 键位和 tmux 交互另做手动验证。
 
 提交前检查：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`，以及：
 

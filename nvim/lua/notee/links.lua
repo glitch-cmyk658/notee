@@ -819,4 +819,85 @@ function M.create_from_cursor(buf)
   return true
 end
 
+function M.line_links(buf, row0)
+  buf = buf or vim.api.nvim_get_current_buf()
+  if not vim.api.nvim_buf_is_valid(buf) then
+    return {}
+  end
+  local line = vim.api.nvim_buf_get_lines(buf, row0, row0 + 1, false)[1]
+  if not line then
+    return {}
+  end
+  local note_path = vim.api.nvim_buf_get_name(buf)
+  local root = vim.b[buf].notee_root or M.find_vault(note_path)
+  if not root then
+    return {}
+  end
+  local out = {}
+  local init = 1
+  while true do
+    local s, e = line:find("%[%[.-%]%]", init)
+    if not s then
+      break
+    end
+    local link = parse_link(line:sub(s + 2, e - 2))
+    table.insert(out, {
+      start_col = s - 1,
+      end_col = e,
+      link = link,
+      resolved = resolve(root, note_path, link),
+    })
+    init = e + 1
+  end
+  return out
+end
+
+local function marksman_quoted_values(message)
+  local out = {}
+  for q in message:gmatch("'([^']*)'") do
+    local t = trim(q):lower()
+    if t ~= "" then
+      table.insert(out, t)
+    end
+  end
+  return out
+end
+
+local function drop_marksman_diagnostic(buf, d)
+  local msg = d.message or ""
+  if not msg:match("^Link to non%-existent") then
+    return false
+  end
+  local row0 = d.range and d.range.start and d.range.start.line
+  if not row0 then
+    return false
+  end
+  local quoted = marksman_quoted_values(msg)
+  for _, item in ipairs(M.line_links(buf, row0)) do
+    local res = item.resolved
+    if res.status == "ok" and not res.heading_missing then
+      local target = trim(item.link.target or ""):lower()
+      local anchor = (item.link.anchor or ""):lower()
+      for _, q in ipairs(quoted) do
+        if (target ~= "" and target == q) or (anchor ~= "" and anchor == q) then
+          return true
+        end
+      end
+    end
+  end
+  return false
+end
+
+--- Drop Marksman's "Link to non-existent ..." diagnostics for links that NoteE
+--- resolves (e.g. `[[guide #heading]]` with a space, or title-fallback links).
+function M.filter_marksman_diagnostics(buf, diagnostics)
+  local out = {}
+  for _, d in ipairs(diagnostics or {}) do
+    if not drop_marksman_diagnostic(buf, d) then
+      table.insert(out, d)
+    end
+  end
+  return out
+end
+
 return M
