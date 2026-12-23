@@ -11,7 +11,7 @@
 - **正文默认，代码显式**：普通文字不参与编译；只有 `@py ... @end` 块是程序。
 - **整篇编译，整篇执行**：所有块先一起编译，再按顺序在同一 Python 命名空间里执行一次。
 - **显式触发，结果不写回正文**：可以手动 `:ce` / `notee run`，也可以由 `@trigger` + `notee daemon` 定时调度；stdout/stderr、状态和执行历史记录在笔记库的 `.state/` 里；`@output` 可选把 stdout 导出到文件。
-- **Markdown 文件是唯一真相**：合集、标签、查询、输入、输出都写在笔记里；索引和状态是派生数据。
+- **专注于 Markdown**：笔记是纯文本 Markdown 文件，合集、标签、查询、输入、输出都写在笔记里；索引和状态是派生数据，可重建。
 
 完整定稿见 [DESIGN.md](DESIGN.md)。
 
@@ -154,7 +154,7 @@ print(f"早上好，{who}")
   - `.state/<相对笔记路径>.json`：最新一次运行状态；`trigger` 为触发表达式，手动运行为 `null`。
   - `.state/history.jsonl`：每次已执行的运行追加一行（手动 `run`/`:ce` 和定时都记），最多保留最近 500 条；历史里的 stdout/stderr 每条最多 16 KiB，完整输出仍看最新状态文件。
   - `.state/triggers.json`：调度器的内部状态（每个 trigger 上次触发的分钟、一次性 `at` 的内容指纹），删掉后最多导致一次性触发重新武装，不影响笔记正文。
-  - `.state/vault-index.json`：`@query`、TUI、`quick` 合集选择、`triggers`/daemon、`links` 共用的 Rust 侧解析缓存（相对路径、大小、mtime、标题、正文、合集/标签、触发器、必填输入）；按文件大小 + mtime 校验，Markdown 仍是唯一真相，删除/损坏会自动重建。
+  - `.state/vault-index.json`：`@query`、TUI、`quick` 合集选择、`triggers`/daemon、`links` 共用的 Rust 侧解析缓存（相对路径、大小、mtime、标题、正文、合集/标签、触发器、必填输入）；按文件大小 + mtime 校验，Markdown 始终是权威数据源，删除/损坏会自动重建。
 - 长期运行用 systemd 用户服务（仓库提供模板 [`packaging/notee-daemon.service`](packaging/notee-daemon.service)）：
 
   ```bash
