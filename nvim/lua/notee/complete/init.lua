@@ -141,8 +141,11 @@ local function file_items(buf, ctx)
   end
   local links = require("notee.links")
   local index = links.index_for(root)
+  if not index then
+    return {}
+  end
   local counts = {}
-  for _, entry in ipairs(index.notes) do
+  for _, entry in ipairs(index.notes or {}) do
     local key = entry.stem:lower()
     counts[key] = (counts[key] or 0) + 1
   end
@@ -150,13 +153,13 @@ local function file_items(buf, ctx)
   local current = current_name ~= "" and vim.fs.normalize(vim.fn.fnamemodify(current_name, ":p")) or nil
   local root_norm = vim.fs.normalize(root)
   local items, seen = {}, {}
-  for _, entry in ipairs(index.notes) do
-    local path = vim.fs.normalize(vim.fn.fnamemodify(entry.path, ":p"))
+  for _, entry in ipairs(index.notes or {}) do
+    local path = vim.fs.normalize(entry.path)
     if path ~= current and not seen[path] then
       seen[path] = true
       local details = nil
       if (counts[entry.stem:lower()] or 0) > 1 then
-        local rel = path:sub(#root_norm + 2)
+        local rel = entry.rel_path or path:sub(#root_norm + 2)
         local dir = vim.fs.dirname(rel)
         details = { description = dir ~= "." and dir or rel }
       end
@@ -169,36 +172,20 @@ local function file_items(buf, ctx)
   return items
 end
 
-local function heading_lines(buf, root, target)
-  local links = require("notee.links")
-  if target == "" then
-    return vim.api.nvim_buf_get_lines(buf, 0, -1, false)
-  end
-  local index = links.index_for(root)
-  local key = target:lower()
-  local candidates = index.by_stem[key]
-  if not candidates or #candidates == 0 then
-    candidates = index.by_title[key]
-  end
-  if not candidates or #candidates ~= 1 then
-    return nil
-  end
-  return links.lines_for(candidates[1].path)
-end
-
 local function heading_items(buf, ctx)
   local root = vim.b[buf].notee_root
   if not root then
     return {}
   end
-  local lines = heading_lines(buf, root, trim(ctx.target or ""))
-  if not lines then
-    return {}
-  end
-  local headings = require("notee.links").headings_from_lines(lines)
-  local items = {}
+  local links = require("notee.links")
+  local headings = links.headings_for(root, trim(ctx.target or ""), buf)
+  local items, seen = {}, {}
   for _, heading in ipairs(headings) do
-    table.insert(items, make_item(ctx, heading))
+    local text = type(heading) == "table" and heading.text or heading
+    if text and text ~= "" and not seen[text] then
+      seen[text] = true
+      table.insert(items, make_item(ctx, text))
+    end
   end
   return items
 end

@@ -12,6 +12,7 @@ use notee_core::{
 use serde_json::json;
 
 mod daemon;
+mod links;
 mod quick;
 mod tui;
 
@@ -82,6 +83,12 @@ enum Command {
     },
     /// List @trigger declarations in the vault with their next run time
     Triggers,
+    /// Emit the vault wikilink index (notes, headings, links, backlinks, stats)
+    Links {
+        /// Read this note's current contents from stdin (unsaved editor buffer overlay)
+        #[arg(long = "stdin-note", value_name = "NOTE")]
+        stdin_note: Option<PathBuf>,
+    },
 }
 
 struct Outcome {
@@ -123,6 +130,10 @@ fn main() -> ExitCode {
             "triggers",
             daemon::run_triggers(cli.root.as_deref(), cli.json),
         )),
+        Command::Links { stdin_note } => Some((
+            "links",
+            links::run_links(cli.root.as_deref(), stdin_note.as_deref(), cli.json),
+        )),
         _ => None,
     };
     if let Some((command_name, result)) = direct {
@@ -160,7 +171,8 @@ fn main() -> ExitCode {
         | Command::Inspect { .. }
         | Command::Daemon { .. }
         | Command::History { .. }
-        | Command::Triggers => unreachable!(),
+        | Command::Triggers
+        | Command::Links { .. } => unreachable!(),
     };
 
     match execute(&cli) {
@@ -263,7 +275,8 @@ fn execute(cli: &Cli) -> Result<Outcome, NoteeError> {
         | Command::Inspect { .. }
         | Command::Daemon { .. }
         | Command::History { .. }
-        | Command::Triggers => {
+        | Command::Triggers
+        | Command::Links { .. } => {
             unreachable!("direct commands are handled before execute")
         }
     }

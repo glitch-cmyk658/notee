@@ -7,6 +7,8 @@
 
 use std::path::{Path, PathBuf};
 
+use serde::Serialize;
+
 use crate::vault::Vault;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -181,7 +183,8 @@ pub fn find_heading(text: &str, anchor: &str) -> Option<usize> {
     None
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum ResolutionStatus {
     #[default]
     Broken,
@@ -204,35 +207,14 @@ pub struct LinkResolution {
 }
 
 fn find_by_stem<'a>(vault: &'a Vault, target: &str) -> Vec<&'a Path> {
-    let wanted = target.to_lowercase();
-    vault
-        .notes()
-        .iter()
-        .filter(|note| {
-            note.abs_path
-                .file_stem()
-                .map(|stem| stem.to_string_lossy().to_lowercase() == wanted)
-                .unwrap_or(false)
-        })
-        .map(|note| note.abs_path.as_path())
-        .collect()
+    vault.stem_matches(&target.to_lowercase())
 }
 
 fn find_by_title<'a>(vault: &'a Vault, target: &str) -> Vec<&'a Path> {
-    let wanted = target.to_lowercase();
-    vault
-        .notes()
-        .iter()
-        .filter(|note| note.title.to_lowercase() == wanted)
-        .map(|note| note.abs_path.as_path())
-        .collect()
+    vault.title_matches(&target.to_lowercase())
 }
 
 impl Vault {
-    pub fn note(&self, abs_path: &Path) -> Option<&crate::vault::NoteRecord> {
-        self.notes().iter().find(|note| note.abs_path == abs_path)
-    }
-
     pub fn resolve_link(&self, from: &Path, link: &WikiLink) -> LinkResolution {
         if link.target.is_empty() {
             let Some(note) = self.note(from) else {

@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ast::{QueryFilter, SortOrder, Trigger};
 use crate::error::NoteeError;
-use crate::parser::{note_title, parse_note};
+use crate::parser::{note_title, parse_note, parse_note_lenient};
 
 /// Derived, disposable cache of parsed Markdown metadata and text. Markdown is
 /// still the single source of truth; every entry is validated against the
@@ -45,6 +45,9 @@ pub struct NoteRecord {
 pub struct Vault {
     pub root: PathBuf,
     notes: Vec<NoteRecord>,
+    by_stem: HashMap<String, Vec<usize>>,
+    by_title: HashMap<String, Vec<usize>>,
+    by_path: HashMap<PathBuf, usize>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -199,14 +202,104 @@ impl Vault {
             // The cache is an optimization only; never fail a vault load over it.
             let _ = save_index_cache(&root_abs, &cache);
         }
-        Ok(Self {
-            root: root_abs,
+        Ok(Self::from_notes(root_abs, notes))
+    }
+
+    fn from_notes(root: PathBuf, notes: Vec<NoteRecord>) -> Self {
+        let mut by_stem: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut by_title: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut by_path = HashMap::new();
+        for (idx, note) in notes.iter().enumerate() {
+            let stem = note
+                .abs_path
+                .file_stem()
+                .map(|stem| stem.to_string_lossy().to_lowercase())
+                .unwrap_or_default();
+            by_stem.entry(stem).or_default().push(idx);
+            by_title
+                .entry(note.title.to_lowercase())
+                .or_default()
+                .push(idx);
+            by_path.insert(note.abs_path.clone(), idx);
+        }
+        Self {
+            root,
             notes,
-        })
+            by_stem,
+            by_title,
+            by_path,
+        }
+    }
+
+    /// Replace (or add) one note from editor text without touching the on-disk
+    /// cache. Used for live nvim buffers that contain unsaved changes.
+    pub(crate) fn with_overlay(&self, abs_path: &Path, text: &str) -> Self {
+        let doc = parse_note_lenient(text);
+        let required_inputs = doc
+            .inputs
+            .iter()
+            .filter(|input| input.default.is_none())
+            .map(|input| input.name.clone())
+            .collect::<Vec<_>>();
+        let rel_path = abs_path
+            .strip_prefix(&self.root)
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|_| abs_path.to_path_buf());
+        let record = NoteRecord {
+            abs_path: abs_path.to_path_buf(),
+            rel_path,
+            title: note_title(&doc, abs_path),
+            text: text.to_string(),
+            collection: doc.property.collection,
+            tags: doc.property.tags,
+            mtime_ms: self.note(abs_path).map(|note| note.mtime_ms).unwrap_or(0),
+            triggers: doc.triggers,
+            required_inputs,
+        };
+        let mut notes = self.notes.clone();
+        if let Some(existing) = notes.iter_mut().find(|note| note.abs_path == abs_path) {
+            *existing = record;
+        } else {
+            notes.push(record);
+            notes.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+        }
+        Self::from_notes(self.root.clone(), notes)
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
     }
 
     pub fn notes(&self) -> &[NoteRecord] {
         &self.notes
+    }
+
+    pub fn note(&self, abs_path: &Path) -> Option<&NoteRecord> {
+        self.by_path.get(abs_path).map(|&idx| &self.notes[idx])
+    }
+
+    pub(crate) fn stem_matches(&self, target: &str) -> Vec<&Path> {
+        self.by_stem
+            .get(target)
+            .map(|indices| {
+                indices
+                    .iter()
+                    .map(|&idx| self.notes[idx].abs_path.as_path())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn title_matches(&self, target: &str) -> Vec<&Path> {
+        self.by_title
+            .get(target)
+            .map(|indices| {
+                indices
+                    .iter()
+                    .map(|&idx| self.notes[idx].abs_path.as_path())
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     /// Apply a `@query` filter. Conditions are ANDed across fields; multiple

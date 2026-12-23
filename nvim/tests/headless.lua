@@ -10,6 +10,13 @@ local function check(cond, msg)
     end
 end
 
+-- Prefer the workspace debug binary (tests run from the repo root) over any
+-- older `notee` installed on PATH.
+local repo_debug = vim.fn.getcwd() .. "/target/debug"
+if vim.uv.fs_stat(repo_debug .. "/notee") then
+    vim.env.PATH = repo_debug .. ":" .. (vim.env.PATH or "")
+end
+
 local root = vim.fn.tempname()
 vim.fn.mkdir(root, "p")
 vim.fn.writefile({}, root .. "/.notee")
@@ -196,6 +203,7 @@ check(#select_calls == 1, "collection picker was shown")
 -- Creating a note with a collection writes @property before the title.
 vim.cmd("edit " .. vim.fn.fnameescape(alpha))
 buf = current_buf()
+vim.fn.writefile({ '@property collection="学习"', "# Study", "" }, root .. "/study.md")
 vim.fn.writefile({ "# Alpha2", "[[grouped]]", "" }, root .. "/alpha2.md")
 links.invalidate()
 vim.cmd("edit " .. vim.fn.fnameescape(root .. "/alpha2.md"))
@@ -301,8 +309,8 @@ links.invalidate()
 local stats = links.link_stats(root2)
 check(stats.notes == 3, "stats notes: " .. tostring(stats.notes))
 check(stats.links == 5, "stats links: " .. tostring(stats.links))
-check(stats.resolved == 3, "stats resolved: " .. tostring(stats.resolved))
-check(stats.broken == 2, "stats broken: " .. tostring(stats.broken))
+check(stats.resolved == 4, "stats resolved: " .. tostring(stats.resolved))
+check(stats.broken == 1, "stats broken: " .. tostring(stats.broken))
 check(stats.missing_heading == 1, "stats missing heading: " .. tostring(stats.missing_heading))
 check(stats.ambiguous == 0, "stats ambiguous: " .. tostring(stats.ambiguous))
 check(stats.orphans == 1, "stats orphans: " .. tostring(stats.orphans))
@@ -311,7 +319,7 @@ check(stats.collections[1].name == "学习", "named collection sorts first")
 check(stats.collections[1].notes == 1 and stats.collections[1].links == 3, "学习 stats")
 check(stats.collections[2].name == "", "unfiled collection sorts last")
 check(stats.collections[2].notes == 2 and stats.collections[2].links == 2, "未收纳 stats")
-check(#stats.broken_links == 2, "broken link entries")
+check(#stats.broken_links == 1, "broken link entries")
 
 vim.cmd("edit " .. vim.fn.fnameescape(root2 .. "/a.md"))
 buf = current_buf()
@@ -340,6 +348,49 @@ check(
     "heading link opens beta.md"
 )
 check(vim.api.nvim_win_get_cursor(0)[1] == 2, "heading link jumps to heading line 2")
+
+-- Unsaved buffer contents are sent to Rust as an overlay for indexing.
+vim.cmd("edit " .. vim.fn.fnameescape(alpha))
+buf = current_buf()
+vim.api.nvim_buf_set_lines(buf, 0, -1, false, {
+    "# Alpha Live",
+    "[[Beta]] and [[#Live Heading]]",
+    "## Live Heading",
+    "[[missing-unsaved]]",
+    "",
+})
+links.refresh(buf)
+ns = vim.api.nvim_get_namespaces()["notee_links"]
+marks = ns and vim.api.nvim_buf_get_extmarks(buf, ns, 0, -1, { details = true }) or {}
+check(#marks == 3, "overlay refresh marks unsaved links, got " .. #marks)
+set_cursor_on("[[Beta]]", 2)
+info = links.link_at_cursor(buf)
+check(
+    info and info.resolved.status == "ok" and info.resolved.entry.stem == "beta",
+    "unsaved overlay resolves existing target"
+)
+set_cursor_on("[[#Live Heading]]", 2)
+info = links.link_at_cursor(buf)
+check(
+    info
+        and info.resolved.status == "ok"
+        and info.resolved.heading_line == 3
+        and info.resolved.entry
+        and info.resolved.entry.title == "Alpha Live",
+    "unsaved overlay resolves local heading and title"
+)
+set_cursor_on("[[missing-unsaved]]", 4)
+info = links.link_at_cursor(buf)
+check(info and info.resolved.status == "broken", "unsaved overlay reports broken link")
+-- The vault index on disk was not polluted by the editor overlay.
+vim.api.nvim_buf_set_lines(buf, 0, -1, false, vim.fn.readfile(alpha))
+links.invalidate()
+local disk_index = links.index_for(root)
+local disk_alpha = disk_index and links.note_for(disk_index, alpha)
+check(
+    disk_alpha and disk_alpha.title == "Alpha" and #disk_alpha.links == 4,
+    "disk index stays untouched after overlay"
+)
 
 vim.fn.delete(root, "rf")
 
