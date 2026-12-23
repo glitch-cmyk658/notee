@@ -15,7 +15,7 @@ NoteE 是一个**以 Markdown 文件为单位的可编译笔记工具**：
 - **整文件编译，整文件执行**：所有 `@py` 块先全部编译，再按顺序在一个共享命名空间里执行。
 - **手动触发**：v0.1 只有 CLI；v0.2 起通过 nvim `:ce`，v0.4 起支持 `@trigger`。
 - **结果与状态分离，不写回正文**：stdout/stderr 进入 `.state/<note>.json`，`@output` 可选导出到独立文件。
-- **Markdown 文件是唯一真相**：元数据、查询、代码、输出声明都在笔记里；索引和状态是派生数据，可重建。
+- **专注于 Markdown**：元数据、查询、代码、输出声明都在笔记里；索引和状态是派生数据，可重建。
 - **双链是隐式引用，`@query` 是显式查询**，两者共用 Rust `Vault` 解析与索引层（nvim 通过 `notee links --json` 消费链接索引）。
 
 不是 Jupyter，不是 REPL，不是行内计算工具。
@@ -223,7 +223,7 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [--json] <command>
 - 源码：`nvim/lua/notee/{init,run,links}.lua`、`nvim/lua/notee/complete/{init,blink}.lua`；测试：`nvim/tests/{headless,run_headless,complete_headless}.lua`。
 - 库根：最近的含 `.notee` 标记的祖先目录；主库 `~/notes` 已创建 `.notee`。
 - 命令：全局 `NoteeRun` / `NoteeCheck` / `NoteeClear`（另有 `NoteeBacklinks` / `NoteePreview`）；在 note buffer 内用 buffer-local `cnoreabbrev <buffer> <expr>` 把 `ce` / `ck` / `co` 精确映射到前三个命令（不会影响非 note buffer 或 `:ce[nter]` 全名）。底层调用 `notee --json`。
-- 输入：`:ce` 前会先 `:silent update`；通过 `notee inspect --json` 读取解析后的输入声明（Rust 解析器是唯一真相），缺必填 `@input` 时用 `vim.fn.input` 逐个询问；有默认值的输入不询问（由 CLI 补默认值）。
+- 输入：`:ce` 前会先 `:silent update`；通过 `notee inspect --json` 读取解析后的输入声明（Rust 解析器是唯一解析入口），缺必填 `@input` 时用 `vim.fn.input` 逐个询问；有默认值的输入不询问（由 CLI 补默认值）。
 - 输出：底部可滚动 scratch 分屏（高度 `output_height`，默认 12）；header + stdout + stderr + 错误；失败时 traceback 中指向当前笔记的 `File "…", line N` 帧填入 quickfix（标题以 `NoteE:` 开头）；`q` / `<Esc>` 或 `:co` 关闭并清理本插件写入的 quickfix。
 - 双链语法：`[[笔记名]]`、`[[笔记名|显示文本]]`、`[[笔记名#标题]]`、`[[#当前笔记标题]]`。
 - 链接解析规则（已定稿，即方案 A）：**文件名（去 `.md`）优先，找不到再按标题（第一条正文行，跳过指令/围栏/代码块并去 `#`）匹配**；都大小写不敏感；同一层多个候选即 `ambiguous`，不静默取第一个。标题锚点匹配目标笔记的 `^#+` 标题；缺失锚点给警告。
