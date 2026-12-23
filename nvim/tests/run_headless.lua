@@ -7,7 +7,12 @@ local function check(cond, msg)
   if not cond then
     table.insert(failures, msg)
     io.stderr:write("FAIL: " .. msg .. "\n")
-  end
+    end
+end
+
+local repo_debug = vim.fn.getcwd() .. "/target/debug"
+if vim.uv.fs_stat(repo_debug .. "/notee") then
+  vim.env.PATH = repo_debug .. ":" .. (vim.env.PATH or "")
 end
 
 local function wait_for(predicate, timeout)

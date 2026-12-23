@@ -38,6 +38,17 @@ struct BlockBuilder {
 /// (``` or ~~~) are ignored by the directive parser. A line starting with `\@`
 /// is treated as ordinary prose (the backslash escapes the directive).
 pub fn parse_note(source: &str) -> Result<Document, ParseError> {
+    parse_note_with(source, true)
+}
+
+/// Best-effort parse used by the editor link index. Recoverable directive
+/// errors are ignored so a note that is halfway through an edit still
+/// contributes its title, collection, headings and wikilinks.
+pub fn parse_note_lenient(source: &str) -> Document {
+    parse_note_with(source, false).unwrap_or_default()
+}
+
+fn parse_note_with(source: &str, strict: bool) -> Result<Document, ParseError> {
     let lines: Vec<&str> = source.lines().collect();
     let mut doc = Document::default();
     let mut title: Option<String> = None;
@@ -81,45 +92,46 @@ pub fn parse_note(source: &str) -> Result<Document, ParseError> {
 
         if let Some(directive_body) = line.strip_prefix('@') {
             let (keyword, rest) = split_directive(directive_body);
-            match keyword {
+            let result = match keyword {
                 "py" => {
                     if !rest.trim().is_empty() {
-                        return Err(ParseError::new(
+                        Err(ParseError::new(
                             line_no,
                             "`@py` takes no arguments in v0.1; write a bare `@py` line",
-                        ));
+                        ))
+                    } else {
+                        code = Some(BlockBuilder {
+                            lang: "py".to_string(),
+                            opener_line: line_no,
+                            start_line: line_no + 1,
+                            lines: Vec::new(),
+                        });
+                        Ok(())
                     }
-                    code = Some(BlockBuilder {
-                        lang: "py".to_string(),
-                        opener_line: line_no,
-                        start_line: line_no + 1,
-                        lines: Vec::new(),
-                    });
                 }
-                "end" => {
-                    return Err(ParseError::new(
-                        line_no,
-                        "unexpected `@end` outside a code block",
-                    ));
-                }
-                "input" => parse_input(&mut doc, rest, line_no)?,
-                "query" => parse_query(&mut doc, rest, line_no)?,
-                "property" => parse_property(&mut doc, rest, line_no)?,
-                "trigger" => parse_trigger(&mut doc, rest, line_no)?,
-                "output" => parse_output(&mut doc, rest, line_no)?,
-                "" => {
-                    return Err(ParseError::new(
-                        line_no,
-                        "stray `@` at start of line (escape it as `\\@`)",
-                    ));
-                }
-                other => {
-                    return Err(ParseError::new(
-                        line_no,
-                        format!(
-                            "unknown directive `@{other}` (escape a literal line-start `@` as `\\@`)"
-                        ),
-                    ));
+                "end" => Err(ParseError::new(
+                    line_no,
+                    "unexpected `@end` outside a code block",
+                )),
+                "input" => parse_input(&mut doc, rest, line_no),
+                "query" => parse_query(&mut doc, rest, line_no),
+                "property" => parse_property(&mut doc, rest, line_no),
+                "trigger" => parse_trigger(&mut doc, rest, line_no),
+                "output" => parse_output(&mut doc, rest, line_no),
+                "" => Err(ParseError::new(
+                    line_no,
+                    "stray `@` at start of line (escape it as `\\@`)",
+                )),
+                other => Err(ParseError::new(
+                    line_no,
+                    format!(
+                        "unknown directive `@{other}` (escape a literal line-start `@` as `\\@`)"
+                    ),
+                )),
+            };
+            if let Err(error) = result {
+                if strict {
+                    return Err(error);
                 }
             }
             continue;
@@ -131,10 +143,13 @@ pub fn parse_note(source: &str) -> Result<Document, ParseError> {
     }
 
     if let Some(builder) = code {
-        return Err(ParseError::new(
+        let error = ParseError::new(
             builder.opener_line,
             format!("unclosed `@{}` code block (missing `@end`)", builder.lang),
-        ));
+        );
+        if strict {
+            return Err(error);
+        }
     }
 
     doc.title = title;

@@ -1,0 +1,593 @@
+//! Stable JSON contracts consumed by editors and scripts.
+//!
+//! These tests pin exact top-level and nested key sets for every `--json`
+//! command, including both execution-result and pre-execution error shapes.
+
+use std::fs;
+use std::io::Write;
+use std::path::Path;
+use std::process::{Command, Output, Stdio};
+
+use serde_json::{Map, Value};
+use tempfile::tempdir;
+
+fn write(path: &Path, content: &str) {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).unwrap();
+    }
+    fs::write(path, content).unwrap();
+}
+
+fn run_notee(root: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_notee"))
+        .arg("--root")
+        .arg(root)
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+fn run_notee_with_stdin(root: &Path, args: &[&str], stdin: &str) -> Output {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_notee"))
+        .arg("--root")
+        .arg(root)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(stdin.as_bytes())
+        .unwrap();
+    child.wait_with_output().unwrap()
+}
+
+fn parse_json(output: &Output) -> Value {
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let mut lines = stdout.lines();
+    let first = lines.next().unwrap_or("");
+    assert!(
+        lines.next().is_none(),
+        "--json must emit a single line, got:\n{stdout}"
+    );
+    serde_json::from_str(first).unwrap_or_else(|error| {
+        panic!(
+            "invalid JSON ({error}): {first}\nstderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        )
+    })
+}
+
+fn assert_keys(value: &Value, expected: &[&str], context: &str) -> Map<String, Value> {
+    let object = value
+        .as_object()
+        .unwrap_or_else(|| panic!("{context}: expected object, got {value}"));
+    let mut actual: Vec<&str> = object.keys().map(String::as_str).collect();
+    let mut expected_sorted = expected.to_vec();
+    actual.sort_unstable();
+    expected_sorted.sort_unstable();
+    assert_eq!(actual, expected_sorted, "{context}: key set changed");
+    object.clone()
+}
+
+fn assert_array_keys(value: &Value, expected: &[&str], context: &str) {
+    let array = value
+        .as_array()
+        .unwrap_or_else(|| panic!("{context}: expected array, got {value}"));
+    for (idx, item) in array.iter().enumerate() {
+        assert_keys(item, expected, &format!("{context}[{idx}]"));
+    }
+}
+
+const LINK_NOTE_KEYS: &[&str] = &[
+    "path",
+    "rel_path",
+    "stem",
+    "title",
+    "collection",
+    "headings",
+    "preview",
+    "links",
+    "backlinks",
+];
+const LINK_KEYS: &[&str] = &[
+    "line",
+    "start_col",
+    "end_col",
+    "raw",
+    "target",
+    "anchor",
+    "display",
+    "label",
+    "status",
+    "target_path",
+    "matches",
+    "heading",
+    "heading_line",
+    "heading_missing",
+];
+const HEADING_KEYS: &[&str] = &["line", "text"];
+const BACKLINK_KEYS: &[&str] = &["source", "line", "text"];
+const STATS_KEYS: &[&str] = &[
+    "root",
+    "notes",
+    "links",
+    "resolved",
+    "broken",
+    "ambiguous",
+    "missing_heading",
+    "orphans",
+    "collections",
+    "broken_links",
+];
+const COLLECTION_KEYS: &[&str] = &[
+    "name",
+    "notes",
+    "links",
+    "broken",
+    "ambiguous",
+    "missing_heading",
+];
+const BROKEN_LINK_KEYS: &[&str] = &["source", "line", "label", "target", "anchor"];
+const ERROR_KEYS: &[&str] = &["kind", "message"];
+const RUN_RESULT_KEYS: &[&str] = &[
+    "ok",
+    "command",
+    "note",
+    "blocks",
+    "stdout",
+    "stderr",
+    "exit_code",
+    "duration_ms",
+    "state_path",
+    "output_path",
+    "output_written",
+    "inputs",
+    "error",
+];
+const HISTORY_ENTRY_KEYS: &[&str] = &[
+    "version",
+    "note",
+    "title",
+    "trigger",
+    "status",
+    "ok",
+    "blocks",
+    "exit_code",
+    "timed_out",
+    "started_at_ms",
+    "duration_ms",
+    "inputs",
+    "stdout",
+    "stderr",
+    "output",
+    "output_written",
+    "error",
+];
+const TRIGGER_KEYS: &[&str] = &[
+    "note",
+    "title",
+    "trigger",
+    "status",
+    "next_run_ms",
+    "next_run",
+    "message",
+];
+const FIRED_KEYS: &[&str] = &[
+    "note",
+    "title",
+    "trigger",
+    "ok",
+    "status",
+    "exit_code",
+    "duration_ms",
+    "error",
+];
+
+#[test]
+fn contract_links_index_overlay_and_errors() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    write(&root.join(".notee"), "");
+    let a = root.join("a.md");
+    write(
+        &a,
+        "@property collection=\"学习\"\n# Alpha\n## Heading\n[[b]] [[missing]]\n",
+    );
+    write(&root.join("b.md"), "# Beta\n## B Heading\nbody\n");
+
+    let output = run_notee(root, &["--json", "links"]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let json = parse_json(&output);
+    let object = assert_keys(
+        &json,
+        &["ok", "command", "root", "notes", "lookup", "stats"],
+        "links",
+    );
+    assert_eq!(object["ok"], true);
+    assert_eq!(object["command"], "links");
+    assert!(object["root"].is_string());
+
+    let notes = object["notes"].as_array().unwrap();
+    assert_eq!(notes.len(), 2);
+    assert_array_keys(&object["notes"], LINK_NOTE_KEYS, "links.notes");
+    for note in notes {
+        let note_obj = note.as_object().unwrap();
+        assert!(note_obj["path"].is_string());
+        assert!(note_obj["rel_path"].is_string());
+        assert!(note_obj["stem"].is_string());
+        assert!(note_obj["title"].is_string());
+        assert!(note_obj["collection"].is_string() || note_obj["collection"].is_null());
+        assert!(note_obj["preview"].is_array());
+        for item in note_obj["preview"].as_array().unwrap() {
+            assert!(item.is_string());
+        }
+        for heading in note_obj["headings"].as_array().unwrap() {
+            let heading_obj = assert_keys(heading, HEADING_KEYS, "links.notes[].headings[]");
+            assert!(heading_obj["line"].is_u64());
+            assert!(heading_obj["text"].is_string());
+        }
+        for link in note_obj["links"].as_array().unwrap() {
+            let link_obj = assert_keys(link, LINK_KEYS, "links.notes[].links[]");
+            assert!(link_obj["line"].is_u64());
+            assert!(link_obj["start_col"].is_u64());
+            assert!(link_obj["end_col"].is_u64());
+            assert!(link_obj["raw"].is_string());
+            assert!(link_obj["target"].is_string());
+            assert!(link_obj["label"].is_string());
+            assert!(
+                matches!(
+                    link_obj["status"].as_str(),
+                    Some("ok" | "broken" | "ambiguous")
+                ),
+                "unexpected status: {}",
+                link_obj["status"]
+            );
+            assert!(link_obj["heading_missing"].is_boolean());
+            assert!(link_obj["matches"].is_array());
+        }
+        for backlink in note_obj["backlinks"].as_array().unwrap() {
+            let backlink_obj = assert_keys(backlink, BACKLINK_KEYS, "links.notes[].backlinks[]");
+            assert!(backlink_obj["source"].is_string());
+            assert!(backlink_obj["line"].is_u64());
+            assert!(backlink_obj["text"].is_string());
+        }
+    }
+
+    let lookup = assert_keys(&object["lookup"], &["stems", "titles"], "links.lookup");
+    for map_key in ["stems", "titles"] {
+        let map = lookup[map_key].as_object().unwrap();
+        for (_key, paths) in map {
+            let paths = paths.as_array().unwrap();
+            assert!(!paths.is_empty());
+            for path in paths {
+                assert!(path.is_string());
+            }
+        }
+    }
+
+    let stats_obj = assert_keys(&object["stats"], STATS_KEYS, "links.stats");
+    for key in [
+        "root",
+        "notes",
+        "links",
+        "resolved",
+        "broken",
+        "ambiguous",
+        "missing_heading",
+        "orphans",
+    ] {
+        assert!(!stats_obj[key].is_null(), "stats.{key} must not be null");
+    }
+    assert_array_keys(
+        &object["stats"]["collections"],
+        COLLECTION_KEYS,
+        "links.stats.collections",
+    );
+    assert_array_keys(
+        &object["stats"]["broken_links"],
+        BROKEN_LINK_KEYS,
+        "links.stats.broken_links",
+    );
+    let broken = &object["stats"]["broken_links"][0];
+    assert_eq!(broken["line"], 4);
+    assert_eq!(broken["label"], "missing");
+
+    // Overlay path: stdin note overrides title/links in memory only.
+    let overlay = run_notee_with_stdin(
+        root,
+        &["--json", "links", "--stdin-note", a.to_str().unwrap()],
+        "# Live Title\n[[b]]\n",
+    );
+    assert_eq!(overlay.status.code(), Some(0));
+    let overlay_json = parse_json(&overlay);
+    assert_keys(
+        &overlay_json,
+        &["ok", "command", "root", "notes", "lookup", "stats"],
+        "links overlay",
+    );
+    let live = overlay_json["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|note| note["rel_path"] == "a.md")
+        .unwrap();
+    assert_eq!(live["title"], "Live Title");
+    assert_eq!(live["collection"], Value::Null);
+    assert_eq!(live["links"].as_array().unwrap().len(), 1);
+    assert_eq!(live["links"][0]["target"], "b");
+    assert_eq!(live["links"][0]["status"], "ok");
+    assert!(fs::read_to_string(&a)
+        .unwrap()
+        .starts_with("@property collection=\"学习\""));
+
+    // Disk index is unaffected after the overlay request.
+    let disk = parse_json(&run_notee(root, &["--json", "links"]));
+    let disk_a = disk["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|note| note["rel_path"] == "a.md")
+        .unwrap();
+    assert_eq!(disk_a["title"], "Alpha");
+    assert_eq!(disk_a["links"].as_array().unwrap().len(), 2);
+
+    // Root-relative --stdin-note paths also resolve.
+    let relative_overlay = run_notee_with_stdin(
+        root,
+        &["--json", "links", "--stdin-note", "a.md"],
+        "# Relative\n",
+    );
+    assert_eq!(relative_overlay.status.code(), Some(0));
+    let relative_json = parse_json(&relative_overlay);
+    let relative_a = relative_json["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|note| note["rel_path"] == "a.md")
+        .unwrap();
+    assert_eq!(relative_a["title"], "Relative");
+
+    // Direct-command error shape (e.g. bad root) is stable too.
+    let bad_root = root.join("no-such-dir");
+    let error_output = Command::new(env!("CARGO_BIN_EXE_notee"))
+        .arg("--root")
+        .arg(&bad_root)
+        .args(["--json", "links"])
+        .output()
+        .unwrap();
+    assert_eq!(error_output.status.code(), Some(1));
+    let error_json = parse_json(&error_output);
+    let error_obj = assert_keys(&error_json, &["ok", "command", "error"], "links error");
+    assert_eq!(error_obj["ok"], false);
+    assert_eq!(error_obj["command"], "links");
+    assert_keys(&error_obj["error"], ERROR_KEYS, "links error.error");
+    assert!(error_obj["error"]["kind"].is_string());
+    assert!(error_obj["error"]["message"].is_string());
+}
+
+const INSPECT_KEYS: &[&str] = &[
+    "ok",
+    "command",
+    "note",
+    "title",
+    "blocks",
+    "collection",
+    "tags",
+    "inputs",
+    "queries",
+    "triggers",
+    "output",
+];
+
+#[test]
+fn contract_inspect_run_check_and_error_shapes() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    write(&root.join(".notee"), "");
+    let note = root.join("note.md");
+    write(
+        &note,
+        "# Contract\n@property collection=\"测试\" tag=\"t\"\n@input who\n@input date=\"2026-12-23\"\n@query work = collection=\"测试\" sort=title\n@trigger every day 08:00\n@output out/report.md\n@py\nprint(f\"hello {who}\")\n@end\n",
+    );
+
+    let output = run_notee(root, &["--json", "inspect", note.to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(0));
+    let inspect = parse_json(&output);
+    let inspect_obj = assert_keys(&inspect, INSPECT_KEYS, "inspect");
+    assert_eq!(inspect_obj["ok"], true);
+    assert_eq!(inspect_obj["command"], "inspect");
+    assert!(inspect_obj["collection"].is_string());
+    assert!(inspect_obj["tags"].is_array());
+    assert_array_keys(
+        &inspect_obj["inputs"],
+        &["name", "required", "default", "line"],
+        "inspect.inputs",
+    );
+    assert_array_keys(
+        &inspect_obj["queries"],
+        &["var", "collections", "tags", "sort", "line"],
+        "inspect.queries",
+    );
+    assert!(inspect_obj["triggers"].is_array());
+    assert!(inspect_obj["output"].is_string());
+
+    let output = run_notee(
+        root,
+        &[
+            "--json",
+            "run",
+            note.to_str().unwrap(),
+            "--input",
+            "who=world",
+        ],
+    );
+    assert_eq!(output.status.code(), Some(0));
+    let run = parse_json(&output);
+    let run_obj = assert_keys(&run, RUN_RESULT_KEYS, "run");
+    assert_eq!(run_obj["ok"], true);
+    assert_eq!(run_obj["command"], "run");
+    assert_eq!(run_obj["stdout"], "hello world\n");
+    assert_eq!(run_obj["exit_code"], 0);
+    assert!(run_obj["duration_ms"].is_u64());
+    assert!(run_obj["state_path"].is_string());
+    assert!(run_obj["output_path"]
+        .as_str()
+        .unwrap()
+        .ends_with("out/report.md"));
+    assert_eq!(run_obj["output_written"], true);
+    assert_eq!(run_obj["inputs"]["who"], "world");
+    assert_eq!(run_obj["inputs"]["date"], "2026-12-23");
+    assert!(run_obj["error"].is_null());
+
+    let output = run_notee(root, &["--json", "check", note.to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(0));
+    let check = parse_json(&output);
+    let check_obj = assert_keys(&check, RUN_RESULT_KEYS, "check");
+    assert_eq!(check_obj["ok"], true);
+    assert_eq!(check_obj["command"], "check");
+    assert!(check_obj["state_path"].is_null());
+    assert!(check_obj["inputs"].is_null());
+
+    // Execution-stage failure: same result keys, `error` is a string.
+    let bad = root.join("bad.md");
+    write(&bad, "# Bad\n@py\nprint(\n@end\n");
+    let output = run_notee(root, &["--json", "run", bad.to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(1));
+    let failed = parse_json(&output);
+    let failed_obj = assert_keys(&failed, RUN_RESULT_KEYS, "run failure");
+    assert_eq!(failed_obj["ok"], false);
+    assert_eq!(failed_obj["command"], "run");
+    assert!(failed_obj["error"].is_string());
+    assert_eq!(failed_obj["exit_code"], 1);
+
+    let output = run_notee(root, &["--json", "check", bad.to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(1));
+    let failed_check = parse_json(&output);
+    let failed_check_obj = assert_keys(&failed_check, RUN_RESULT_KEYS, "check failure");
+    assert_eq!(failed_check_obj["ok"], false);
+    assert!(failed_check_obj["error"].is_string());
+    assert!(failed_check_obj["stderr"]
+        .as_str()
+        .unwrap()
+        .contains("SyntaxError"));
+
+    // Pre-execution errors: `ok`/`command`/object-shaped `error`.
+    let missing_input = root.join("missing.md");
+    write(
+        &missing_input,
+        "@input required\n@py\nprint(required)\n@end\n",
+    );
+    let output = run_notee(root, &["--json", "run", missing_input.to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(1));
+    let missing = parse_json(&output);
+    let missing_obj = assert_keys(&missing, &["ok", "command", "error"], "run missing input");
+    assert_eq!(missing_obj["ok"], false);
+    assert_eq!(missing_obj["command"], "run");
+    assert_keys(&missing_obj["error"], ERROR_KEYS, "run missing input error");
+    assert_eq!(missing_obj["error"]["kind"], "input");
+
+    let parse_bad = root.join("parse-bad.md");
+    write(&parse_bad, "# Parse bad\n@unknown directive\n");
+    let output = run_notee(root, &["--json", "inspect", parse_bad.to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(1));
+    let parse_error = parse_json(&output);
+    let parse_obj = assert_keys(
+        &parse_error,
+        &["ok", "command", "error"],
+        "inspect parse error",
+    );
+    assert_eq!(parse_obj["ok"], false);
+    assert_eq!(parse_obj["command"], "inspect");
+    assert_keys(&parse_obj["error"], ERROR_KEYS, "inspect parse error.error");
+    assert_eq!(parse_obj["error"]["kind"], "parse");
+}
+
+#[test]
+fn contract_history_triggers_and_daemon() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    write(&root.join(".notee"), "");
+    write(
+        &root.join("minutely.md"),
+        "# Minutely\n@input who=\"world\"\n@trigger cron=\"* * * * *\"\n@py\nprint(f\"hi {who}\")\n@end\n",
+    );
+
+    let output = run_notee(root, &["--json", "triggers"]);
+    assert_eq!(output.status.code(), Some(0));
+    let triggers = parse_json(&output);
+    let triggers_obj = assert_keys(
+        &triggers,
+        &["ok", "command", "root", "triggers", "warnings"],
+        "triggers",
+    );
+    assert_eq!(triggers_obj["ok"], true);
+    assert_eq!(triggers_obj["command"], "triggers");
+    assert_array_keys(&triggers_obj["triggers"], TRIGGER_KEYS, "triggers.triggers");
+    for warning in triggers_obj["warnings"].as_array().unwrap() {
+        assert!(warning.is_string());
+    }
+
+    let output = run_notee(root, &["--json", "daemon", "--once"]);
+    assert_eq!(output.status.code(), Some(0));
+    let daemon = parse_json(&output);
+    let daemon_obj = assert_keys(
+        &daemon,
+        &["ok", "command", "once", "root", "fired", "warnings"],
+        "daemon --once",
+    );
+    assert_eq!(daemon_obj["ok"], true);
+    assert_eq!(daemon_obj["command"], "daemon");
+    assert_eq!(daemon_obj["once"], true);
+    assert_array_keys(&daemon_obj["fired"], FIRED_KEYS, "daemon.fired");
+    assert_eq!(daemon_obj["fired"].as_array().unwrap().len(), 1);
+    assert_eq!(daemon_obj["fired"][0]["status"], "ok");
+
+    let output = run_notee(root, &["--json", "history", "--limit", "5"]);
+    assert_eq!(output.status.code(), Some(0));
+    let history = parse_json(&output);
+    let history_obj = assert_keys(&history, &["ok", "command", "root", "entries"], "history");
+    assert_eq!(history_obj["ok"], true);
+    assert_eq!(history_obj["command"], "history");
+    assert_array_keys(
+        &history_obj["entries"],
+        HISTORY_ENTRY_KEYS,
+        "history.entries",
+    );
+    assert_eq!(history_obj["entries"].as_array().unwrap().len(), 1);
+    assert_eq!(history_obj["entries"][0]["trigger"], "cron=\"* * * * *\"");
+
+    // Same direct-command error shape for history/triggers.
+    for command in ["history", "triggers"] {
+        let bad_root = root.join("missing-root");
+        let error_output = Command::new(env!("CARGO_BIN_EXE_notee"))
+            .arg("--root")
+            .arg(&bad_root)
+            .args(["--json", command])
+            .output()
+            .unwrap();
+        assert_eq!(error_output.status.code(), Some(1), "{command}");
+        let error_json = parse_json(&error_output);
+        let error_obj = assert_keys(
+            &error_json,
+            &["ok", "command", "error"],
+            &format!("{command} error"),
+        );
+        assert_eq!(error_obj["ok"], false);
+        assert_eq!(error_obj["command"], command);
+        assert_keys(
+            &error_obj["error"],
+            ERROR_KEYS,
+            &format!("{command} error.error"),
+        );
+    }
+}

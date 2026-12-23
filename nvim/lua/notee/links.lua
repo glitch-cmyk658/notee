@@ -1,9 +1,13 @@
 local M = {}
 
 local ns = vim.api.nvim_create_namespace("notee_links")
+-- Whole-vault link index from `notee links --json`, cached per root.
 local cache = {}
+-- Per-buffer overlay indexes (contains unsaved editor contents), keyed by path.
+local live = {}
 local preview = { win = nil, buf = nil }
 local backlinks = { win = nil, buf = nil }
+local INDEX_TTL_MS = 5000
 
 local function cfg()
   return require("notee").config
@@ -17,18 +21,20 @@ local function trim(s)
   return (s:gsub("^%s+", ""):gsub("%s+$", ""))
 end
 
+-- Neovim's vim.json.decode represents JSON null as vim.NIL, which is truthy
+-- and not indexable. Optional Rust fields are normalised to plain Lua nil.
+local function opt(value)
+  if value == vim.NIL then
+    return nil
+  end
+  return value
+end
+
 local function normalize(path)
   if not path or path == "" then
     return path
   end
   return vim.fs.normalize(vim.fn.fnamemodify(path, ":p"))
-end
-
-local function realpath(path)
-  if not path or path == "" then
-    return path
-  end
-  return uv().fs_realpath(path) or normalize(path)
 end
 
 function M.find_vault(path)
@@ -49,203 +55,213 @@ function M.find_vault(path)
   return nil
 end
 
-local function title_from_lines(lines)
-  local in_code = false
-  local in_fence = false
-  local fence_char = nil
-  for _, line in ipairs(lines) do
-    if in_code then
-      if line:match("^@end%s*$") then
-        in_code = false
-      end
-    elseif in_fence then
-      local t = trim(line)
-      if (fence_char == "`" and t:match("^```")) or (fence_char == "~" and t:match("^~~~")) then
-        in_fence = false
-      end
-    else
-      local t = trim(line)
-      if t:match("^```") or t:match("^~~~") then
-        in_fence = true
-        fence_char = t:sub(1, 1)
-      elseif t == "@py" then
-        in_code = true
-      elseif t:sub(1, 1) == "@" then
-        -- file-level directive; not title text
-      elseif t ~= "" then
-        if t:sub(1, 2) == "\\@" then
-          t = "@" .. t:sub(3)
-        end
-        local heading = t:match("^#+%s+(.+)$")
-        if heading then
-          t = trim(heading)
-        end
-        if t ~= "" then
-          return t
-        end
-      end
+-- Central command surface: Rust builds the vault link index (titles,
+-- collections, headings, scheme-A resolution, backlinks, stats). Lua only
+-- renders it and passes the current buffer as an overlay when needed.
+local function run_cli(root, stdin_note, stdin_text)
+  local bin = cfg().bin or "notee"
+  if vim.fn.executable(bin) ~= 1 then
+    return nil, ("找不到可执行文件 `%s`（检查 PATH）"):format(bin)
+  end
+  local args = { bin, "--root", root, "--json", "links" }
+  local opts = { text = true }
+  if stdin_note then
+    vim.list_extend(args, { "--stdin-note", stdin_note })
+    opts.stdin = stdin_text or ""
+  end
+  local ok, result = pcall(function()
+    return vim.system(args, opts):wait()
+  end)
+  if not ok then
+    return nil, "无法启动 notee: " .. tostring(result)
+  end
+  local decoded_ok, data = pcall(vim.json.decode, result.stdout or "")
+  if not decoded_ok or type(data) ~= "table" then
+    local detail = (result.stderr and result.stderr ~= "") and result.stderr
+      or ("exit " .. tostring(result.code))
+    return nil, "links 输出无法解析: " .. detail
+  end
+  if data.ok ~= true then
+    local err = data.error
+    if type(err) == "table" then
+      err = err.message
+    elseif type(err) ~= "string" then
+      err = nil
     end
+    return nil, err or result.stderr or ("exit " .. tostring(result.code))
+  end
+  return data
+end
+
+local function note_map(index)
+  local map = index._notee_by_path
+  if not map then
+    map = {}
+    for _, entry in ipairs(index.notes or {}) do
+      map[normalize(entry.path)] = entry
+    end
+    index._notee_by_path = map
+  end
+  return map
+end
+
+local function find_note(index, path)
+  if not index or type(path) ~= "string" or path == "" then
+    return nil
+  end
+  return note_map(index)[normalize(path)]
+end
+
+local function get_base_index(root, force)
+  local key = normalize(root)
+  local now = uv().now()
+  local entry = cache[key]
+  if not force and entry and now - entry.time < INDEX_TTL_MS then
+    return entry.data
+  end
+  local data, err = run_cli(key)
+  if not data then
+    if entry then
+      return entry.data, err
+    end
+    return nil, err
+  end
+  cache[key] = { time = now, data = data }
+  return data
+end
+
+function M.index_for(root)
+  return get_base_index(root)
+end
+
+local function cached_live_index(root, buf)
+  local path = vim.api.nvim_buf_get_name(buf)
+  if path == "" then
+    return nil
+  end
+  local entry = live[normalize(path)]
+  if entry and entry.root == normalize(root) then
+    return entry.data
   end
   return nil
 end
 
-local function unescape_value(value)
-  return (value:gsub("\\(.)", function(ch)
-    if ch == "n" then
-      return "\n"
-    elseif ch == "t" then
-      return "\t"
-    end
-    return ch
-  end))
-end
-
--- Extract `collection=...` from the last `@property` directive outside code
--- fences and @py blocks. Mirrors the NoteE parser's quoting rules enough for
--- stats/tabs; the Rust core remains the source of truth for queries.
-local function property_collection(lines)
-  local in_code = false
-  local in_fence = false
-  local fence_char = nil
-  local collection = nil
-  for _, line in ipairs(lines) do
-    if in_code then
-      if line:match("^@end%s*$") then
-        in_code = false
-      end
-    elseif in_fence then
-      local t = trim(line)
-      if (fence_char == "`" and t:match("^```")) or (fence_char == "~" and t:match("^~~~")) then
-        in_fence = false
-      end
-    else
-      local t = trim(line)
-      if t:match("^```") or t:match("^~~~") then
-        in_fence = true
-        fence_char = t:sub(1, 1)
-      elseif t == "@py" then
-        in_code = true
-      else
-        local rest = t:match("^@property%s+(.+)$")
-        if rest then
-          local i = 1
-          while i <= #rest do
-            while i <= #rest and (rest:sub(i, i):match("%s") or rest:sub(i, i) == ",") do
-              i = i + 1
-            end
-            local key_start = i
-            while i <= #rest and not rest:sub(i, i):match("[=%s,]") do
-              i = i + 1
-            end
-            local key = rest:sub(key_start, i - 1)
-            if rest:sub(i, i) == "=" then
-              i = i + 1
-              local value = ""
-              if rest:sub(i, i) == '"' then
-                i = i + 1
-                local buf = {}
-                while i <= #rest do
-                  local ch = rest:sub(i, i)
-                  if ch == "\\" and i < #rest then
-                    table.insert(buf, rest:sub(i, i + 1))
-                    i = i + 2
-                  elseif ch == '"' then
-                    break
-                  else
-                    table.insert(buf, ch)
-                    i = i + 1
-                  end
-                end
-                if rest:sub(i, i) == '"' then
-                  i = i + 1
-                end
-                value = unescape_value(table.concat(buf))
-              else
-                local value_start = i
-                while i <= #rest and not rest:sub(i, i):match("[%s,]") do
-                  i = i + 1
-                end
-                value = rest:sub(value_start, i - 1)
-              end
-              if key == "collection" then
-                collection = value
-              end
-            elseif key ~= "" then
-              -- bare token without '=': parser would reject it; ignore for index.
-            end
-          end
-        end
-      end
+local function get_buffer_index(root, buf, opts)
+  buf = buf or vim.api.nvim_get_current_buf()
+  if not vim.api.nvim_buf_is_valid(buf) then
+    return nil
+  end
+  local path = vim.api.nvim_buf_get_name(buf)
+  if path == "" then
+    return nil
+  end
+  local root_key = normalize(root)
+  local key = normalize(path)
+  local tick = vim.api.nvim_buf_get_changedtick(buf)
+  local entry = live[key]
+  if entry and entry.root == root_key then
+    if (opts and opts.allow_stale) or entry.tick == tick then
+      return entry.data
     end
   end
-  return collection
-end
-
-local function scan_dir(dir, out)
-  for name, kind in vim.fs.dir(dir) do
-    if name:sub(1, 1) ~= "." and name ~= "node_modules" and name ~= "target" then
-      local full = dir .. "/" .. name
-      if kind == "directory" then
-        scan_dir(full, out)
-      elseif kind == "file" and name:lower():match("%.md$") then
-        table.insert(out, full)
-      end
+  if not vim.bo[buf].modified then
+    local data, err = get_base_index(root_key)
+    if data then
+      live[key] = { root = root_key, tick = tick, data = data }
+      return data
     end
+    return nil, err
   end
-end
-
-local function build_index(root)
-  local paths = {}
-  scan_dir(root, paths)
-  local notes = {}
-  local by_stem = {}
-  local by_title = {}
-  for _, path in ipairs(paths) do
-    local ok, lines = pcall(vim.fn.readfile, path)
-    if ok then
-      local stem = vim.fn.fnamemodify(path, ":t:r")
-      local title = title_from_lines(lines) or stem
-      local entry = {
-        path = path,
-        stem = stem,
-        title = title,
-        collection = property_collection(lines),
-      }
-      table.insert(notes, entry)
-      local stem_key = stem:lower()
-      local title_key = title:lower()
-      by_stem[stem_key] = by_stem[stem_key] or {}
-      table.insert(by_stem[stem_key], entry)
-      by_title[title_key] = by_title[title_key] or {}
-      table.insert(by_title[title_key], entry)
+  local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+  local data, err = run_cli(root_key, path, table.concat(lines, "\n"))
+  if not data then
+    if entry and entry.root == root_key then
+      return entry.data, err
     end
+    return nil, err
   end
-  return {
-    time = uv().now(),
-    notes = notes,
-    by_stem = by_stem,
-    by_title = by_title,
-  }
+  live[key] = { root = root_key, tick = tick, data = data }
+  return data
 end
 
-local function get_index(root)
-  local key = normalize(root)
-  local now = uv().now()
-  local entry = cache[key]
-  if entry and now - entry.time < 5000 then
-    return entry
-  end
-  entry = build_index(key)
-  cache[key] = entry
-  return entry
+function M.buffer_index(root, buf)
+  return get_buffer_index(root, buf or vim.api.nvim_get_current_buf())
 end
 
-function M.index_for(root)
-  return get_index(root)
+--- Cached index for completion. Uses the last live buffer index without
+--- spawning a CLI call on every insert-mode keystroke, falling back to the
+--- vault index on disk.
+function M.cached_buffer_index(root, buf)
+  buf = buf or vim.api.nvim_get_current_buf()
+  local data = cached_live_index(root, buf)
+  if data then
+    return data
+  end
+  return get_base_index(root)
 end
 
 function M.invalidate()
   cache = {}
+  live = {}
+end
+
+function M.note_for(index, path)
+  return find_note(index, path)
+end
+
+function M.find_targets(root, target)
+  local index, err = get_base_index(root)
+  if not index then
+    return {}, err
+  end
+  local lookup = index.lookup or {}
+  local key = (target or ""):lower()
+  local paths = lookup.stems and lookup.stems[key] or nil
+  if not paths or #paths == 0 then
+    paths = lookup.titles and lookup.titles[key] or {}
+  end
+  local out = {}
+  for _, path in ipairs(paths) do
+    local entry = find_note(index, path)
+    if entry then
+      table.insert(out, entry)
+    end
+  end
+  return out, index
+end
+
+function M.headings_for(root, target, buf)
+  local target_text = target or ""
+  if target_text == "" then
+    local index
+    if buf then
+      index = M.cached_buffer_index(root, buf)
+    else
+      index = get_base_index(root)
+    end
+    if not index then
+      return {}
+    end
+    local path = buf and vim.api.nvim_buf_get_name(buf) or ""
+    local entry = find_note(index, path)
+    return entry and entry.headings or {}
+  end
+  local candidates, index = M.find_targets(root, target_text)
+  if #candidates ~= 1 then
+    return {}
+  end
+  local chosen = candidates[1]
+  if buf then
+    local current = vim.api.nvim_buf_get_name(buf)
+    if current ~= "" and normalize(current) == normalize(chosen.path) then
+      local live_data = cached_live_index(root, buf)
+      local live_entry = live_data and find_note(live_data, current) or nil
+      if live_entry then
+        return live_entry.headings or {}
+      end
+    end
+  end
+  return chosen.headings or {}
 end
 
 local function loaded_buffer_for(path)
@@ -277,135 +293,62 @@ function M.lines_for(path)
   return lines_for(path)
 end
 
-function M.headings_from_lines(lines)
-  local out, seen = {}, {}
-  for _, line in ipairs(lines) do
-    local h = line:match("^%s*#+%s+(.-)%s*#*%s*$")
-    if h then
-      h = trim(h)
-      if h ~= "" and not seen[h] then
-        seen[h] = true
-        table.insert(out, h)
-      end
+local function link_view(occurrence)
+  return {
+    raw = occurrence.raw,
+    target = occurrence.target,
+    anchor = opt(occurrence.anchor),
+    display = opt(occurrence.display),
+    label = occurrence.label,
+    line = occurrence.line,
+    start_col = occurrence.start_col,
+    end_col = occurrence.end_col,
+  }
+end
+
+local function resolution_view(index, occurrence)
+  local target_path = opt(occurrence.target_path)
+  local entry = find_note(index, target_path)
+  local matches = {}
+  for _, path in ipairs(occurrence.matches or {}) do
+    local candidate = find_note(index, path)
+    if candidate then
+      table.insert(matches, candidate)
     end
   end
-  return out
+  local res = {
+    status = occurrence.status or "broken",
+    entry = entry,
+    heading = opt(occurrence.heading),
+    heading_line = opt(occurrence.heading_line),
+    heading_missing = occurrence.heading_missing == true,
+    matches = matches,
+  }
+  if target_path and res.status == "ok" then
+    res.local_path = target_path
+  end
+  if res.status == "broken" and res.heading_missing then
+    res.reason = "heading"
+  end
+  return res
 end
 
-local function parse_link(inner)
-  local raw = trim(inner)
-  local target_part = raw
-  local pipe = raw:find("|", 1, true)
-  if pipe then
-    target_part = trim(raw:sub(1, pipe - 1))
-  end
-  local name, anchor = target_part, nil
-  local hash = target_part:find("#", 1, true)
-  if hash then
-    name = trim(target_part:sub(1, hash - 1))
-    anchor = trim(target_part:sub(hash + 1))
-    if anchor == "" then
-      anchor = nil
-    end
-  end
-  return { raw = raw, target = name, anchor = anchor }
-end
-
-local function link_label(link)
-  if link.target == "" and link.anchor then
-    return "#" .. link.anchor
-  end
-  return link.target
-end
-
-local function link_span_at(buf, row0, col0)
-  local line = vim.api.nvim_buf_get_lines(buf, row0, row0 + 1, false)[1]
-  if not line then
+local function occurrence_at(index, note_path, row0, col0)
+  local entry = find_note(index, note_path)
+  if not entry then
     return nil
   end
-  local init = 1
-  while true do
-    local s, e = line:find("%[%[.-%]%]", init)
-    if not s then
-      return nil
-    end
-    if col0 >= s - 1 and col0 < e then
-      local link = parse_link(line:sub(s + 2, e - 2))
-      link.line = line
-      link.start_col = s - 1
-      link.end_col = e
-      return link
-    end
-    init = e + 1
-  end
-end
-
-local function find_heading(lines, anchor)
-  if not anchor or anchor == "" then
-    return nil
-  end
-  for i, line in ipairs(lines) do
-    local h = line:match("^%s*#+%s+(.-)%s*#*%s*$")
-    if h then
-      h = trim(h)
-      if h == anchor then
-        return i
-      end
+  local target_line = row0 + 1
+  for _, occurrence in ipairs(entry.links or {}) do
+    if
+      occurrence.line == target_line
+      and col0 >= occurrence.start_col
+      and col0 < occurrence.end_col
+    then
+      return occurrence
     end
   end
   return nil
-end
-
-local function resolve(root, from_path, link)
-  if not root then
-    return { status = "broken" }
-  end
-  local index = get_index(root)
-  if link.target == "" then
-    local lines = lines_for(from_path)
-    local stem = vim.fn.fnamemodify(from_path, ":t:r")
-    local entry = {
-      path = normalize(from_path),
-      stem = stem,
-      title = title_from_lines(lines) or stem,
-    }
-    if link.anchor then
-      local lnum = find_heading(lines, link.anchor)
-      if lnum then
-        return {
-          status = "ok",
-          local_path = from_path,
-          entry = entry,
-          heading = link.anchor,
-          heading_line = lnum,
-          heading_missing = false,
-        }
-      end
-      return { status = "broken", reason = "heading" }
-    end
-    return { status = "broken" }
-  end
-
-  local target_key = link.target:lower()
-  local candidates = index.by_stem[target_key]
-  if not candidates or #candidates == 0 then
-    candidates = index.by_title[target_key]
-  end
-  if not candidates or #candidates == 0 then
-    return { status = "broken" }
-  end
-  if #candidates > 1 then
-    return { status = "ambiguous", matches = candidates }
-  end
-  local entry = candidates[1]
-  local result = { status = "ok", entry = entry }
-  if link.anchor then
-    local lines = lines_for(entry.path)
-    result.heading = link.anchor
-    result.heading_line = find_heading(lines, link.anchor)
-    result.heading_missing = result.heading_line == nil
-  end
-  return result
 end
 
 local function context_at_cursor(buf)
@@ -415,19 +358,30 @@ local function context_at_cursor(buf)
   if vim.api.nvim_get_current_buf() ~= buf then
     return nil
   end
-  local cursor = vim.api.nvim_win_get_cursor(0)
-  local link = link_span_at(buf, cursor[1] - 1, cursor[2])
-  if not link then
+  local note_path = vim.api.nvim_buf_get_name(buf)
+  if note_path == "" then
     return nil
   end
-  local note_path = vim.api.nvim_buf_get_name(buf)
   local root = vim.b[buf].notee_root or M.find_vault(note_path)
+  if not root then
+    return nil
+  end
+  local index = get_buffer_index(root, buf)
+  if not index then
+    return nil
+  end
+  local cursor = vim.api.nvim_win_get_cursor(0)
+  local occurrence = occurrence_at(index, note_path, cursor[1] - 1, cursor[2])
+  if not occurrence then
+    return nil
+  end
   return {
     buf = buf,
-    link = link,
-    resolved = resolve(root, note_path, link),
     root = root,
     note_path = note_path,
+    index = index,
+    link = link_view(occurrence),
+    resolved = resolution_view(index, occurrence),
   }
 end
 
@@ -442,31 +396,31 @@ end
 function M.attach(_buf) end
 
 function M.refresh(buf)
+  buf = buf or vim.api.nvim_get_current_buf()
   if not buf or not vim.api.nvim_buf_is_valid(buf) or not vim.b[buf].notee_attached then
     return
   end
   local root = vim.b[buf].notee_root
-  local from_path = vim.api.nvim_buf_get_name(buf)
+  local note_path = vim.api.nvim_buf_get_name(buf)
+  local index, err = get_buffer_index(root, buf)
+  if not index then
+    M.last_error = err
+    return
+  end
+  M.last_error = nil
+  local entry = find_note(index, note_path)
+  if not entry then
+    return
+  end
   vim.api.nvim_buf_clear_namespace(buf, ns, 0, -1)
-  local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
-  for row0, line in ipairs(lines) do
-    local init = 1
-    while true do
-      local s, e = line:find("%[%[.-%]%]", init)
-      if not s then
-        break
-      end
-      local link = parse_link(line:sub(s + 2, e - 2))
-      local res = resolve(root, from_path, link)
-      local hl = (res.status == "ok" and not res.heading_missing) and "NoteeLink"
-        or "NoteeLinkBroken"
-      pcall(vim.api.nvim_buf_set_extmark, buf, ns, row0 - 1, s - 1, {
-        end_col = e,
-        hl_group = hl,
-        priority = 200,
-      })
-      init = e + 1
-    end
+  for _, occurrence in ipairs(entry.links or {}) do
+    local hl = (occurrence.status == "ok" and not occurrence.heading_missing) and "NoteeLink"
+      or "NoteeLinkBroken"
+    pcall(vim.api.nvim_buf_set_extmark, buf, ns, occurrence.line - 1, occurrence.start_col, {
+      end_col = occurrence.end_col,
+      hl_group = hl,
+      priority = 200,
+    })
   end
 end
 
@@ -485,29 +439,9 @@ function M.update_hover(buf)
     local res = ctx.resolved
     if res.status == "ok" then
       local title = (res.entry and res.entry.title) or "笔记"
-      local path = res.local_path or (res.entry and res.entry.path)
-      local lines = lines_for(path)
-      local preview_lines = {}
-      local skipped_title = false
-      for _, line in ipairs(lines) do
-        local t = trim(line)
-        if t ~= "" and t:sub(1, 1) ~= "@" then
-          local clean = trim(t:gsub("^#+%s*", ""))
-          if not skipped_title and clean == title then
-            skipped_title = true
-          else
-            if #clean > 60 then
-              clean = clean:sub(1, 59) .. "…"
-            end
-            table.insert(preview_lines, clean)
-            if #preview_lines >= 2 then
-              break
-            end
-          end
-        end
-      end
+      local preview_lines = (res.entry and res.entry.preview) or {}
       local suffix = #preview_lines > 0 and (" · " .. table.concat(preview_lines, " · ")) or ""
-      text = ("NoteE [[%s]] → %s%s"):format(link_label(link), title, suffix)
+      text = ("NoteE [[%s]] → %s%s"):format(link.label, title, suffix)
       if res.heading_missing then
         text = text .. (" · 找不到标题 `#%s`"):format(res.heading or "")
         hl = "WarningMsg"
@@ -521,12 +455,15 @@ function M.update_hover(buf)
         table.insert(names, vim.fn.fnamemodify(entry.path, ":t"))
       end
       text = ("NoteE [[%s]] → 匹配到多篇笔记：%s"):format(
-        link_label(link),
+        link.label,
         table.concat(names, ", ")
       )
       hl = "WarningMsg"
+    elseif res.heading_missing and link.target == "" and res.heading then
+      text = ("NoteE [[%s]] → 找不到标题 `#%s`"):format(link.label, res.heading)
+      hl = "WarningMsg"
     else
-      text = ("NoteE [[%s]] → 目标不存在，按 n 新建"):format(link_label(link))
+      text = ("NoteE [[%s]] → 目标不存在，按 n 新建"):format(link.label)
       hl = "WarningMsg"
     end
     if #text > 240 then
@@ -569,6 +506,14 @@ local function jump_to(path, lnum)
   pcall(vim.cmd, "normal! zz")
 end
 
+local function echo_missing_heading(ctx)
+  vim.api.nvim_echo(
+    { { ("NoteE: 找不到标题 `#%s`"):format(ctx.resolved.heading or ""), "WarningMsg" } },
+    true,
+    {}
+  )
+end
+
 function M.jump_at_cursor(buf)
   buf = buf or vim.api.nvim_get_current_buf()
   local ctx = context_at_cursor(buf)
@@ -578,18 +523,27 @@ function M.jump_at_cursor(buf)
   local res = ctx.resolved
   if res.status == "ambiguous" then
     vim.api.nvim_echo(
-      { { ("NoteE: `[[%s]]` 匹配到多篇笔记，无法跳转"):format(link_label(ctx.link)), "WarningMsg" } },
+      {
+        {
+          ("NoteE: `[[%s]]` 匹配到多篇笔记，无法跳转"):format(ctx.link.label),
+          "WarningMsg",
+        },
+      },
       true,
       {}
     )
     return true
   end
   if res.status ~= "ok" then
-    vim.api.nvim_echo(
-      { { ("NoteE: `[[%s]]` 目标不存在，按 n 新建"):format(link_label(ctx.link)), "WarningMsg" } },
-      true,
-      {}
-    )
+    if res.heading_missing and ctx.link.target == "" then
+      echo_missing_heading(ctx)
+    else
+      vim.api.nvim_echo(
+        { { ("NoteE: `[[%s]]` 目标不存在，按 n 新建"):format(ctx.link.label), "WarningMsg" } },
+        true,
+        {}
+      )
+    end
     return true
   end
   local path = res.local_path or (res.entry and res.entry.path)
@@ -597,14 +551,9 @@ function M.jump_at_cursor(buf)
     return true
   end
   if res.heading then
-    local lines = lines_for(path)
-    local lnum = res.heading_line or find_heading(lines, res.heading)
+    local lnum = res.heading_line
     if not lnum then
-      vim.api.nvim_echo(
-        { { ("NoteE: 找不到标题 `#%s`"):format(res.heading), "WarningMsg" } },
-        true,
-        {}
-      )
+      echo_missing_heading(ctx)
       return true
     end
     jump_to(path, lnum)
@@ -676,18 +625,27 @@ function M.preview_at_cursor(buf)
   local res = ctx.resolved
   if res.status == "ambiguous" then
     vim.api.nvim_echo(
-      { { ("NoteE: `[[%s]]` 匹配到多篇笔记，无法预览"):format(link_label(ctx.link)), "WarningMsg" } },
+      {
+        {
+          ("NoteE: `[[%s]]` 匹配到多篇笔记，无法预览"):format(ctx.link.label),
+          "WarningMsg",
+        },
+      },
       true,
       {}
     )
     return true
   end
   if res.status ~= "ok" then
-    vim.api.nvim_echo(
-      { { ("NoteE: `[[%s]]` 目标不存在，按 n 新建"):format(link_label(ctx.link)), "WarningMsg" } },
-      true,
-      {}
-    )
+    if res.heading_missing and ctx.link.target == "" then
+      echo_missing_heading(ctx)
+    else
+      vim.api.nvim_echo(
+        { { ("NoteE: `[[%s]]` 目标不存在，按 n 新建"):format(ctx.link.label), "WarningMsg" } },
+        true,
+        {}
+      )
+    end
     return true
   end
   local path = res.local_path or (res.entry and res.entry.path)
@@ -722,171 +680,36 @@ function M.preview_at_cursor(buf)
   vim.keymap.set("n", "q", close_preview, { buffer = pbuf, nowait = true, desc = "NoteE: 关闭预览" })
   vim.keymap.set("n", "<Esc>", close_preview, { buffer = pbuf, nowait = true, desc = "NoteE: 关闭预览" })
   if res.heading then
-    local lnum = res.heading_line or find_heading(display_lines, res.heading)
+    local lnum = res.heading_line
     if lnum and lnum <= #display_lines then
       pcall(vim.api.nvim_win_set_cursor, win, { lnum, 0 })
     elseif res.heading_missing then
-      vim.api.nvim_echo(
-        { { ("NoteE: 找不到标题 `#%s`"):format(res.heading), "WarningMsg" } },
-        true,
-        {}
-      )
+      echo_missing_heading(ctx)
     end
   end
   return true
 end
 
-local function collect_backlinks(note_path, root)
-  local index = get_index(root)
-  local target_real = realpath(note_path)
-  local all = {}
-  local seen = {}
-  for _, entry in ipairs(index.notes) do
-    table.insert(all, entry.path)
-    seen[normalize(entry.path)] = true
+local function collect_backlinks(index, note_path)
+  local entry = find_note(index, note_path)
+  if not entry then
+    return {}
   end
-  local current_norm = normalize(note_path)
-  if not seen[current_norm] then
-    table.insert(all, note_path)
-  end
-  local entries = {}
-  for _, src_path in ipairs(all) do
-    local lines = lines_for(src_path)
-    for i, line in ipairs(lines) do
-      local init = 1
-      while true do
-        local s, e = line:find("%[%[.-%]%]", init)
-        if not s then
-          break
-        end
-        local link = parse_link(line:sub(s + 2, e - 2))
-        local res = resolve(root, src_path, link)
-        if res.status == "ok" and normalize(src_path) ~= current_norm then
-          local dest = res.local_path or (res.entry and res.entry.path)
-          if dest and realpath(dest) == target_real then
-            table.insert(entries, {
-              source = src_path,
-              lnum = i,
-              line = trim(line),
-            })
-          end
-        end
-        init = e + 1
-      end
-    end
-  end
-  table.sort(entries, function(a, b)
-    if a.source == b.source then
-      return a.lnum < b.lnum
-    end
-    return a.source < b.source
-  end)
-  return entries
+  return entry.backlinks or {}
 end
 
--- Vault-wide wikilink statistics, grouped by collection.
-function M.link_stats(root)
-  local index = get_index(root)
-  local stats = {
-    root = normalize(root),
-    notes = #index.notes,
-    links = 0,
-    resolved = 0,
-    broken = 0,
-    ambiguous = 0,
-    missing_heading = 0,
-    orphans = 0,
-    collections = {},
-    broken_links = {},
-  }
-  local by_collection = {}
-  local function collection_stats(name)
-    local key = name or ""
-    local entry = by_collection[key]
-    if not entry then
-      entry = {
-        name = key,
-        notes = 0,
-        links = 0,
-        broken = 0,
-        ambiguous = 0,
-        missing_heading = 0,
-      }
-      by_collection[key] = entry
-    end
-    return entry
+-- Vault-wide wikilink statistics, grouped by collection (computed by Rust).
+function M.link_stats(root, buf)
+  local index, err
+  if buf then
+    index, err = get_buffer_index(root, buf)
+  else
+    index, err = get_base_index(root)
   end
-  local inbound = {}
-  for _, note in ipairs(index.notes) do
-    local cstats = collection_stats(note.collection)
-    cstats.notes = cstats.notes + 1
-    for lnum, line in ipairs(lines_for(note.path)) do
-      local init = 1
-      while true do
-        local s, e = line:find("%[%[.-%]%]", init)
-        if not s then
-          break
-        end
-        local link = parse_link(line:sub(s + 2, e - 2))
-        stats.links = stats.links + 1
-        cstats.links = cstats.links + 1
-        local res = resolve(root, note.path, link)
-        if res.status == "ok" then
-          stats.resolved = stats.resolved + 1
-          if res.heading_missing then
-            stats.missing_heading = stats.missing_heading + 1
-            cstats.missing_heading = cstats.missing_heading + 1
-          end
-          local dest = res.local_path or (res.entry and res.entry.path)
-          if dest then
-            local key = normalize(dest)
-            if key ~= normalize(note.path) then
-              inbound[key] = (inbound[key] or 0) + 1
-            end
-          end
-        elseif res.status == "ambiguous" then
-          stats.ambiguous = stats.ambiguous + 1
-          cstats.ambiguous = cstats.ambiguous + 1
-        else
-          stats.broken = stats.broken + 1
-          cstats.broken = cstats.broken + 1
-          if res.reason == "heading" then
-            stats.missing_heading = stats.missing_heading + 1
-            cstats.missing_heading = cstats.missing_heading + 1
-          end
-          table.insert(stats.broken_links, {
-            source = note.path,
-            lnum = lnum,
-            label = link_label(link),
-            target = link.target,
-            anchor = link.anchor,
-          })
-        end
-        init = e + 1
-      end
-    end
+  if not index then
+    return nil, err
   end
-  for _, note in ipairs(index.notes) do
-    if (inbound[normalize(note.path)] or 0) == 0 then
-      stats.orphans = stats.orphans + 1
-    end
-  end
-  for _, cstats in pairs(by_collection) do
-    table.insert(stats.collections, cstats)
-  end
-  table.sort(stats.collections, function(a, b)
-    if (a.name == "") ~= (b.name == "") then
-      return a.name ~= ""
-    end
-    return a.name < b.name
-  end)
-  table.sort(stats.broken_links, function(a, b)
-    if a.source == b.source then
-      return a.lnum < b.lnum
-    end
-    return a.source < b.source
-  end)
-  return stats
+  return index.stats
 end
 
 local function display_pad(s, width)
@@ -914,7 +737,15 @@ function M.open_stats(buf)
     vim.api.nvim_echo({ { "NoteE: 当前 buffer 不在 NoteE 笔记库内", "WarningMsg" } }, true, {})
     return false
   end
-  local stats = M.link_stats(root)
+  local stats, err = M.link_stats(root, buf)
+  if not stats then
+    vim.api.nvim_echo(
+      { { ("NoteE: 读取链接索引失败：%s"):format(err or "unknown error"), "WarningMsg" } },
+      true,
+      {}
+    )
+    return false
+  end
   local lines = {
     ("笔记 %d · 链接 %d · 已解析 %d · 坏链 %d · 多义 %d · 缺标题 %d · 孤儿 %d"):format(
       stats.notes,
@@ -959,7 +790,7 @@ function M.open_stats(buf)
     for _, entry in ipairs(stats.broken_links) do
       table.insert(
         lines,
-        ("  %s:%d  [[%s]]"):format(relative_to_root(root, entry.source), entry.lnum, entry.label)
+        ("  %s:%d  [[%s]]"):format(relative_to_root(root, entry.source), entry.line, entry.label)
       )
       broken_rows[#lines] = entry
     end
@@ -1002,7 +833,7 @@ function M.open_stats(buf)
     end
     vim.schedule(function()
       close()
-      jump_to(entry.source, entry.lnum)
+      jump_to(entry.source, entry.line)
     end)
   end, { buffer = sbuf, nowait = true, desc = "NoteE: 跳到坏链来源" })
   return true
@@ -1016,22 +847,32 @@ local function open_backlinks(buf)
     vim.api.nvim_echo({ { "NoteE: 当前 buffer 不是 NoteE 笔记", "WarningMsg" } }, true, {})
     return
   end
-  local entries = collect_backlinks(note_path, root)
+  local index, err = get_buffer_index(root, buf)
+  if not index then
+    vim.api.nvim_echo(
+      { { ("NoteE: 读取链接索引失败：%s"):format(err or "unknown error"), "WarningMsg" } },
+      true,
+      {}
+    )
+    return
+  end
+  local entries = collect_backlinks(index, note_path)
   local lines = {}
   for idx, entry in ipairs(entries) do
     local rel = vim.fn.fnamemodify(entry.source, ":~:.")
-    local context = entry.line
+    local context = trim(entry.text or "")
     if #context > 90 then
       context = context:sub(1, 89) .. "…"
     end
-    table.insert(lines, ("%2d. %s:%d  %s"):format(idx, rel, entry.lnum, context))
+    table.insert(lines, ("%2d. %s:%d  %s"):format(idx, rel, entry.line, context))
   end
   if #lines == 0 then
     lines = { "(没有反向链接)" }
   end
   table.insert(lines, "")
   table.insert(lines, "j/k 选择 · Enter 跳转 · q 关闭")
-  local note_title = title_from_lines(lines_for(note_path)) or vim.fn.fnamemodify(note_path, ":t:r")
+  local entry = find_note(index, note_path)
+  local note_title = (entry and entry.title) or vim.fn.fnamemodify(note_path, ":t:r")
   close_backlinks()
   local bbuf = vim.api.nvim_create_buf(false, true)
   vim.bo[bbuf].buftype = "nofile"
@@ -1061,13 +902,13 @@ local function open_backlinks(buf)
   vim.keymap.set("n", "<C-b>", close, { buffer = bbuf, nowait = true, desc = "NoteE: 关闭反向链接" })
   vim.keymap.set("n", "<CR>", function()
     local lnum = vim.api.nvim_win_get_cursor(0)[1]
-    local entry = entries[lnum]
-    if not entry then
+    local row = entries[lnum]
+    if not row then
       return
     end
     vim.schedule(function()
       close_backlinks()
-      jump_to(entry.source, entry.lnum)
+      jump_to(row.source, row.line)
     end)
   end, { buffer = bbuf, nowait = true, desc = "NoteE: 跳到反向链接" })
 end
@@ -1092,7 +933,12 @@ function M.create_from_cursor(buf)
   end
   if res.status == "ambiguous" then
     vim.api.nvim_echo(
-      { { ("NoteE: `[[%s]]` 匹配到多篇笔记，不能新建"):format(link_label(ctx.link)), "WarningMsg" } },
+      {
+        {
+          ("NoteE: `[[%s]]` 匹配到多篇笔记，不能新建"):format(ctx.link.label),
+          "WarningMsg",
+        },
+      },
       true,
       {}
     )
@@ -1123,12 +969,12 @@ function M.create_from_cursor(buf)
     )
     return true
   end
-  local index = get_index(root)
   local collections, seen_collections = {}, {}
-  for _, entry in ipairs(index.notes) do
-    if entry.collection and entry.collection ~= "" and not seen_collections[entry.collection] then
-      seen_collections[entry.collection] = true
-      table.insert(collections, entry.collection)
+  for _, entry in ipairs(ctx.index.notes or {}) do
+    local collection = opt(entry.collection)
+    if type(collection) == "string" and collection ~= "" and not seen_collections[collection] then
+      seen_collections[collection] = true
+      table.insert(collections, collection)
     end
   end
   table.sort(collections)
@@ -1205,30 +1051,30 @@ function M.line_links(buf, row0)
   if not vim.api.nvim_buf_is_valid(buf) then
     return {}
   end
-  local line = vim.api.nvim_buf_get_lines(buf, row0, row0 + 1, false)[1]
-  if not line then
-    return {}
-  end
   local note_path = vim.api.nvim_buf_get_name(buf)
   local root = vim.b[buf].notee_root or M.find_vault(note_path)
   if not root then
     return {}
   end
+  local index = get_buffer_index(root, buf)
+  if not index then
+    return {}
+  end
+  local entry = find_note(index, note_path)
+  if not entry then
+    return {}
+  end
+  local target_line = row0 + 1
   local out = {}
-  local init = 1
-  while true do
-    local s, e = line:find("%[%[.-%]%]", init)
-    if not s then
-      break
+  for _, occurrence in ipairs(entry.links or {}) do
+    if occurrence.line == target_line then
+      table.insert(out, {
+        start_col = occurrence.start_col,
+        end_col = occurrence.end_col,
+        link = link_view(occurrence),
+        resolved = resolution_view(index, occurrence),
+      })
     end
-    local link = parse_link(line:sub(s + 2, e - 2))
-    table.insert(out, {
-      start_col = s - 1,
-      end_col = e,
-      link = link,
-      resolved = resolve(root, note_path, link),
-    })
-    init = e + 1
   end
   return out
 end

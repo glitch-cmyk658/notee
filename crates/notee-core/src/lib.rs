@@ -3,6 +3,7 @@ pub mod daemon;
 pub mod error;
 pub mod exec;
 pub mod history;
+pub mod link_index;
 pub mod links;
 pub mod parser;
 pub mod schedule;
@@ -18,11 +19,15 @@ pub use exec::{
     InputSpec, NoteInfo, QuerySpec, RunOptions, RunReport, RunStatus,
 };
 pub use history::{append_history, history_path, read_history, HistoryEntry, HISTORY_MAX_ENTRIES};
+pub use link_index::{
+    BacklinkItem, BrokenLink, CollectionStats, HeadingItem, IndexedLink, IndexedNote, LinkIndex,
+    LinkStats, LookupMaps,
+};
 pub use links::{
     find_heading, headings, parse_line_links, parse_links, parse_wikilink, Backlink,
     LinkOccurrence, LinkResolution, LinkSpan, ResolutionStatus, WikiLink,
 };
-pub use parser::{note_title, parse_note, ParseError};
+pub use parser::{note_title, parse_note, parse_note_lenient, ParseError};
 pub use schedule::{
     content_fingerprint, format_local_minute, format_local_ms, local_time, minute_of_ms,
     next_run_ms, now_ms, trigger_display, trigger_matches, Cron, FiredRecord, LocalTime,

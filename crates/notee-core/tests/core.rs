@@ -4,9 +4,10 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use notee_core::{
-    check_note, list_triggers, local_time, next_run_ms, now_ms, parse_note, parse_wikilink,
-    read_history, resolve_root, run_due, run_note, CheckOptions, NoteeError, QueryFilter,
-    ResolutionStatus, RunOptions, RunStatus, ScheduleOptions, SortOrder, Trigger, Vault,
+    check_note, list_triggers, local_time, next_run_ms, now_ms, parse_note, parse_note_lenient,
+    parse_wikilink, read_history, resolve_root, run_due, run_note, CheckOptions, LinkIndex,
+    NoteeError, QueryFilter, ResolutionStatus, RunOptions, RunStatus, ScheduleOptions, SortOrder,
+    Trigger, Vault,
 };
 use tempfile::tempdir;
 
@@ -736,4 +737,206 @@ fn history_records_manual_and_failed_runs_but_not_pre_exec_errors() {
     assert_eq!(history[1].status, "error");
     assert!(history[1].error.is_some());
     assert_eq!(history[1].stdout, "out\n");
+}
+
+#[test]
+fn lenient_parser_recovers_metadata_while_editing() {
+    let doc = parse_note_lenient(
+        "# Draft\n@property collection=\"学习\"\n@unknown directive\n@py\nprint(\"unclosed\")\n",
+    );
+    assert_eq!(doc.title.as_deref(), Some("Draft"));
+    assert_eq!(doc.property.collection.as_deref(), Some("学习"));
+    assert!(parse_note("# Draft\n@unknown directive\n").is_err());
+}
+
+#[test]
+fn link_index_exposes_resolution_stats_backlinks_and_editor_overlays() {
+    let dir = tempdir().unwrap();
+    let root = dir.path().join("vault");
+    write(&root.join(".notee"), "");
+    let alpha = root.join("alpha.md");
+    write(
+        &alpha,
+        "@property collection=\"学习\"\n# Alpha\n## Alpha Heading\nlink [[Beta]] [[missing]] [[#Alpha Heading]] [[Same Title]] [[Beta#Nope]]\npreview line\n",
+    );
+    let beta = root.join("beta.md");
+    write(&beta, "# Beta Note\n## Beta Heading\nbeta body [[Alpha]]\n");
+    write(&root.join("delta.md"), "# Delta\nsee [[Beta]]\n");
+    write(&root.join("dup1.md"), "# Same Title\n");
+    write(&root.join("dup2.md"), "# Same Title\n");
+    // Invalid notes are skipped by the strict Vault loader, matching @query/TUI.
+    write(&root.join("broken.md"), "# Broken\n@unknown directive\n");
+
+    let index = LinkIndex::build(&root).unwrap();
+    assert_eq!(index.notes.len(), 5);
+    assert_eq!(index.stats.notes, 5);
+    assert_eq!(index.stats.links, 7);
+    assert_eq!(index.stats.resolved, 5);
+    assert_eq!(index.stats.broken, 1);
+    assert_eq!(index.stats.ambiguous, 1);
+    assert_eq!(index.stats.missing_heading, 1);
+    assert_eq!(index.stats.orphans, 3);
+    assert_eq!(index.stats.broken_links.len(), 1);
+    assert_eq!(index.stats.broken_links[0].line, 4);
+    assert_eq!(index.stats.broken_links[0].label, "missing");
+
+    let alpha_note = index
+        .notes
+        .iter()
+        .find(|note| note.rel_path == "alpha.md")
+        .unwrap();
+    assert_eq!(alpha_note.title, "Alpha");
+    assert_eq!(alpha_note.collection.as_deref(), Some("学习"));
+    assert_eq!(alpha_note.stem, "alpha");
+    assert_eq!(
+        alpha_note
+            .headings
+            .iter()
+            .map(|heading| (heading.line, heading.text.as_str()))
+            .collect::<Vec<_>>(),
+        vec![(2, "Alpha"), (3, "Alpha Heading")]
+    );
+    assert_eq!(
+        alpha_note.preview,
+        vec![
+            "Alpha Heading",
+            "link [[Beta]] [[missing]] [[#Alpha Heading]] [[Same Title]]…"
+        ]
+    );
+    assert_eq!(alpha_note.links.len(), 5);
+
+    let beta_link = &alpha_note.links[0];
+    assert_eq!(beta_link.line, 4);
+    assert_eq!(beta_link.start_col, 5);
+    assert_eq!(beta_link.end_col, 13);
+    assert_eq!(beta_link.target, "Beta");
+    assert_eq!(beta_link.status, ResolutionStatus::Ok);
+    assert_eq!(
+        beta_link.target_path.as_deref(),
+        Some(beta.display().to_string().as_str())
+    );
+
+    assert_eq!(alpha_note.links[1].status, ResolutionStatus::Broken);
+    let local = &alpha_note.links[2];
+    assert_eq!(local.target, "");
+    assert_eq!(local.anchor.as_deref(), Some("Alpha Heading"));
+    assert_eq!(local.status, ResolutionStatus::Ok);
+    assert_eq!(local.heading_line, Some(3));
+    assert_eq!(
+        local.target_path.as_deref(),
+        Some(alpha.display().to_string().as_str())
+    );
+
+    let ambiguous = &alpha_note.links[3];
+    assert_eq!(ambiguous.status, ResolutionStatus::Ambiguous);
+    assert_eq!(ambiguous.matches.len(), 2);
+    let missing_heading = &alpha_note.links[4];
+    assert_eq!(missing_heading.status, ResolutionStatus::Ok);
+    assert!(missing_heading.heading_missing);
+    assert_eq!(missing_heading.heading.as_deref(), Some("Nope"));
+
+    let beta_note = index
+        .notes
+        .iter()
+        .find(|note| note.rel_path == "beta.md")
+        .unwrap();
+    assert_eq!(
+        beta_note
+            .backlinks
+            .iter()
+            .map(|link| (link.source.as_str(), link.line))
+            .collect::<Vec<_>>(),
+        vec![
+            (alpha.canonicalize().unwrap().to_string_lossy().as_ref(), 4),
+            (alpha.canonicalize().unwrap().to_string_lossy().as_ref(), 4),
+            (
+                root.join("delta.md")
+                    .canonicalize()
+                    .unwrap()
+                    .to_string_lossy()
+                    .as_ref(),
+                2
+            ),
+        ]
+    );
+    assert_eq!(
+        beta_note
+            .backlinks
+            .iter()
+            .map(|link| (link.line, link.text.as_str()))
+            .collect::<Vec<_>>(),
+        vec![
+            (
+                4,
+                "link [[Beta]] [[missing]] [[#Alpha Heading]] [[Same Title]] [[Beta#Nope]]"
+            ),
+            (
+                4,
+                "link [[Beta]] [[missing]] [[#Alpha Heading]] [[Same Title]] [[Beta#Nope]]"
+            ),
+            (2, "see [[Beta]]"),
+        ]
+    );
+
+    assert_eq!(
+        index.lookup.stems.get("beta"),
+        Some(&vec![beta.canonicalize().unwrap().display().to_string()])
+    );
+    assert_eq!(
+        index.lookup.titles.get("beta note"),
+        Some(&vec![beta.canonicalize().unwrap().display().to_string()])
+    );
+    assert_eq!(index.lookup.titles.get("same title").unwrap().len(), 2);
+    assert_eq!(index.stats.collections[0].name, "学习");
+    assert_eq!(index.stats.collections[0].notes, 1);
+    assert_eq!(index.stats.collections[0].links, 5);
+    assert_eq!(index.stats.collections[1].name, "");
+    assert_eq!(index.stats.collections[1].notes, 4);
+
+    let alpha_disk = fs::read_to_string(&alpha).unwrap();
+    let overlay = LinkIndex::build_with_overlay(
+        &root,
+        &alpha,
+        "# Alpha Edited\n@property collection=\"工作\"\n## New Heading\n[[Beta]]\n",
+    )
+    .unwrap();
+    let edited = overlay
+        .notes
+        .iter()
+        .find(|note| note.rel_path == "alpha.md")
+        .unwrap();
+    assert_eq!(edited.title, "Alpha Edited");
+    assert_eq!(edited.collection.as_deref(), Some("工作"));
+    assert_eq!(edited.headings.last().unwrap().text, "New Heading");
+    assert_eq!(edited.links.len(), 1);
+    assert_eq!(edited.links[0].status, ResolutionStatus::Ok);
+    // Overlay is in-memory only: disk and cached index remain untouched.
+    assert_eq!(fs::read_to_string(&alpha).unwrap(), alpha_disk);
+    let disk_again = LinkIndex::build(&root).unwrap();
+    let original = disk_again
+        .notes
+        .iter()
+        .find(|note| note.rel_path == "alpha.md")
+        .unwrap();
+    assert_eq!(original.title, "Alpha");
+    assert_eq!(original.links.len(), 5);
+
+    // A draft path that does not exist on disk can still be indexed as an overlay.
+    let draft = root.join("draft.md");
+    let draft_index = LinkIndex::build_with_overlay(&root, &draft, "# Draft\n[[Beta]]\n").unwrap();
+    let draft_note = draft_index
+        .notes
+        .iter()
+        .find(|note| note.rel_path == "draft.md")
+        .unwrap();
+    assert_eq!(draft_note.title, "Draft");
+    assert_eq!(draft_note.links[0].status, ResolutionStatus::Ok);
+    assert!(!draft.exists());
+
+    let outside = dir.path().join("outside.md");
+    write(&outside, "# Outside\n");
+    assert!(matches!(
+        LinkIndex::build_with_overlay(&root, &outside, "# Nope\n"),
+        Err(NoteeError::Note { .. })
+    ));
 }
