@@ -1,3 +1,5 @@
+use serde::{Deserialize, Serialize};
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Document {
     pub blocks: Vec<CodeBlock>,
@@ -53,13 +55,26 @@ pub enum SortOrder {
     PathDesc,
 }
 
+impl SortOrder {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SortOrder::MtimeDesc => "-mtime",
+            SortOrder::MtimeAsc => "mtime",
+            SortOrder::TitleAsc => "title",
+            SortOrder::TitleDesc => "-title",
+            SortOrder::PathAsc => "path",
+            SortOrder::PathDesc => "-path",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct NoteProperty {
     pub collection: Option<String>,
     pub tags: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Trigger {
     At(String),
     EveryDay(String),

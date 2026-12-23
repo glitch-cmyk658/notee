@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 
 use notee_core::{
     check_note, list_triggers, local_time, next_run_ms, now_ms, parse_note, parse_wikilink,
-    read_history, resolve_root, run_due, run_note, CheckOptions, NoteeError, ResolutionStatus,
-    RunOptions, RunStatus, ScheduleOptions, SortOrder, Trigger, Vault,
+    read_history, resolve_root, run_due, run_note, CheckOptions, NoteeError, QueryFilter,
+    ResolutionStatus, RunOptions, RunStatus, ScheduleOptions, SortOrder, Trigger, Vault,
 };
 use tempfile::tempdir;
 
@@ -290,6 +290,60 @@ assert all(n["path"].endswith(".md") for n in work)
 }
 
 #[test]
+fn vault_cache_reuses_unchanged_notes_and_refreshes_changed_ones() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    write(&root.join(".notee"), "");
+    let note = root.join("a.md");
+    write(&note, "# Alpha\n@property collection=\"工作\" tag=\"t\"\n");
+    let cache_path = root
+        .join(".state")
+        .join(notee_core::vault::INDEX_CACHE_FILE);
+
+    let vault = Vault::load(root).unwrap();
+    assert_eq!(vault.notes().len(), 1);
+    assert_eq!(vault.notes()[0].title, "Alpha");
+    assert!(cache_path.is_file());
+
+    // Poison a cached entry while keeping its size/mtime stamp. A cache hit
+    // reuses the cached title instead of re-parsing the Markdown.
+    let mut cache: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&cache_path).unwrap()).unwrap();
+    cache["notes"][0]["title"] = serde_json::Value::String("From cache".to_string());
+    fs::write(&cache_path, serde_json::to_string(&cache).unwrap()).unwrap();
+    let cached = Vault::load(root).unwrap();
+    assert_eq!(cached.notes()[0].title, "From cache");
+    assert_eq!(
+        cached.notes()[0].text,
+        "# Alpha\n@property collection=\"工作\" tag=\"t\"\n"
+    );
+    let results = cached.query(&QueryFilter::default(), None);
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].title, "From cache");
+
+    // Editing the file invalidates the entry and refreshes the cache.
+    write(&note, "# Beta\n@property collection=\"学习\"\n");
+    let refreshed = Vault::load(root).unwrap();
+    assert_eq!(refreshed.notes()[0].title, "Beta");
+    assert_eq!(refreshed.notes()[0].collection.as_deref(), Some("学习"));
+
+    // A corrupt cache is ignored and rebuilt from Markdown.
+    fs::write(&cache_path, "{broken").unwrap();
+    let rebuilt = Vault::load(root).unwrap();
+    assert_eq!(rebuilt.notes()[0].title, "Beta");
+    let repaired: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&cache_path).unwrap()).unwrap();
+    assert_eq!(repaired["version"], 1);
+
+    // Deleted files disappear and stale entries are pruned.
+    fs::remove_file(&note).unwrap();
+    assert!(Vault::load(root).unwrap().notes().is_empty());
+    let after_delete: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&cache_path).unwrap()).unwrap();
+    assert!(after_delete["notes"].as_array().unwrap().is_empty());
+}
+
+#[test]
 fn check_does_not_execute_and_run_compiles_all_blocks_before_exec() {
     let dir = tempdir().unwrap();
     let root = dir.path();
@@ -372,6 +426,45 @@ fn timeout_kills_the_process_and_records_state() {
         serde_json::from_str(&fs::read_to_string(&report.state_path).unwrap()).unwrap();
     assert_eq!(state["status"], "timeout");
     assert_eq!(state["timed_out"], true);
+}
+
+#[test]
+fn run_does_not_hang_when_a_descendant_keeps_output_open() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let note = root.join("background.md");
+    write(
+        &note,
+        "@py\nimport subprocess, sys\nsubprocess.Popen([sys.executable, \"-c\", \"import time; time.sleep(3)\"])\nprint(\"main done\")\n@end\n",
+    );
+    let started = Instant::now();
+    let report = run_note(&note, &run_opts(root, 10.0, &[])).unwrap();
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_millis(1500),
+        "run waited for the background child: {elapsed:?}"
+    );
+    assert!(report.ok, "stderr: {}", report.stderr);
+    assert_eq!(report.stdout, "main done\n");
+}
+
+#[test]
+fn timeout_is_not_blocked_by_a_descendant_that_keeps_output_open() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let note = root.join("escaped-background.md");
+    write(
+        &note,
+        "@py\nimport subprocess, sys, time\nsubprocess.Popen([sys.executable, \"-c\", \"import time; time.sleep(3)\"], start_new_session=True)\ntime.sleep(5)\n@end\n",
+    );
+    let started = Instant::now();
+    let report = run_note(&note, &run_opts(root, 0.2, &[])).unwrap();
+    let elapsed = started.elapsed();
+    assert_eq!(report.status, RunStatus::Timeout);
+    assert!(
+        elapsed < Duration::from_millis(1500),
+        "timeout waited for an escaped descendant holding stdout: {elapsed:?}"
+    );
 }
 
 #[test]

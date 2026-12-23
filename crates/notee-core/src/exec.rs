@@ -1,17 +1,19 @@
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use serde::Serialize;
 use serde_json::json;
 use tempfile::NamedTempFile;
 
 use crate::ast::Document;
 use crate::error::NoteeError;
 use crate::history::{append_history, truncate_history_output, HistoryEntry};
-use crate::parser::parse_note;
+use crate::parser::{note_title, parse_note};
+use crate::schedule::trigger_display;
 use crate::vault::Vault;
 
 const PY_BOOTSTRAP: &str = r#"
@@ -55,6 +57,38 @@ pub struct CheckReport {
     pub stderr: String,
     pub error: Option<String>,
     pub duration_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct InputSpec {
+    pub name: String,
+    pub required: bool,
+    pub default: Option<String>,
+    pub line: usize,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct QuerySpec {
+    pub var: String,
+    pub collections: Vec<String>,
+    pub tags: Vec<String>,
+    pub sort: String,
+    pub line: usize,
+}
+
+/// Machine-readable parsed note metadata (used by `notee inspect` and editor
+/// integrations, so they don't need a second parser in Lua).
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct NoteInfo {
+    pub note: String,
+    pub title: String,
+    pub blocks: usize,
+    pub collection: Option<String>,
+    pub tags: Vec<String>,
+    pub inputs: Vec<InputSpec>,
+    pub queries: Vec<QuerySpec>,
+    pub triggers: Vec<String>,
+    pub output: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -221,6 +255,42 @@ pub fn check_note(note: &Path, opts: &CheckOptions) -> Result<CheckReport, Notee
     })
 }
 
+/// Parse a note and return its metadata without executing Python or querying
+/// the vault.
+pub fn inspect_note(note: &Path) -> Result<NoteInfo, NoteeError> {
+    let (note_abs, _source, doc) = read_note(note)?;
+    Ok(NoteInfo {
+        note: note_abs.display().to_string(),
+        title: note_title(&doc, &note_abs),
+        blocks: doc.blocks.len(),
+        collection: doc.property.collection,
+        tags: doc.property.tags,
+        inputs: doc
+            .inputs
+            .iter()
+            .map(|input| InputSpec {
+                name: input.name.clone(),
+                required: input.default.is_none(),
+                default: input.default.clone(),
+                line: input.line,
+            })
+            .collect(),
+        queries: doc
+            .queries
+            .iter()
+            .map(|query| QuerySpec {
+                var: query.var.clone(),
+                collections: query.filter.collections.clone(),
+                tags: query.filter.tags.clone(),
+                sort: query.filter.sort.as_str().to_string(),
+                line: query.line,
+            })
+            .collect(),
+        triggers: doc.triggers.iter().map(trigger_display).collect(),
+        output: doc.output,
+    })
+}
+
 /// Compile and run a note's `@py` blocks once.
 pub fn run_note(note: &Path, opts: &RunOptions) -> Result<RunReport, NoteeError> {
     let (note_abs, _source, doc) = read_note(note)?;
@@ -383,16 +453,7 @@ pub fn run_note(note: &Path, opts: &RunOptions) -> Result<RunReport, NoteeError>
         source,
     })?;
 
-    let title = doc
-        .title
-        .clone()
-        .filter(|title| !title.is_empty())
-        .unwrap_or_else(|| {
-            rel_note
-                .file_stem()
-                .map(|stem| stem.to_string_lossy().into_owned())
-                .unwrap_or_default()
-        });
+    let title = note_title(&doc, &note_abs);
     let history_entry = HistoryEntry {
         version: 1,
         note: rel_note.to_string_lossy().into_owned(),
@@ -471,6 +532,22 @@ fn run_python(
             source,
         })?;
 
+    // Capture output through regular temp files instead of pipes. With pipes,
+    // a background descendant that inherits stdout/stderr keeps the write end
+    // open after Python exits, so joining reader threads blocks forever and
+    // makes the timeout ineffective. Reading a regular file after `wait`
+    // returns whatever was written so far and never waits for EOF.
+    let stdout_file = NamedTempFile::new().map_err(|source| NoteeError::Io {
+        path: "temporary stdout file".to_string(),
+        source,
+    })?;
+    let stderr_file = NamedTempFile::new().map_err(|source| NoteeError::Io {
+        path: "temporary stderr file".to_string(),
+        source,
+    })?;
+    let stdout_handle = reopen_temp(&stdout_file, "temporary stdout file")?;
+    let stderr_handle = reopen_temp(&stderr_file, "temporary stderr file")?;
+
     let mut command = Command::new(python);
     command
         .arg("-u")
@@ -479,8 +556,8 @@ fn run_python(
         .arg(payload_file.path())
         .current_dir(cwd)
         .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stdout(Stdio::from(stdout_handle))
+        .stderr(Stdio::from(stderr_handle))
         .env("PYTHONIOENCODING", "utf-8")
         .env("PYTHONUTF8", "1");
     #[cfg(unix)]
@@ -504,10 +581,6 @@ fn run_python(
         }
     })?;
     let pid = child.id();
-    let stdout_pipe = child.stdout.take().expect("stdout was configured as piped");
-    let stderr_pipe = child.stderr.take().expect("stderr was configured as piped");
-    let stdout_reader = std::thread::spawn(move || read_all(stdout_pipe));
-    let stderr_reader = std::thread::spawn(move || read_all(stderr_pipe));
 
     let deadline = started + timeout;
     let mut timed_out = false;
@@ -518,10 +591,9 @@ fn run_python(
                 if Instant::now() >= deadline {
                     timed_out = true;
                     kill_process_group(pid);
-                    #[cfg(not(unix))]
-                    {
-                        let _ = child.kill();
-                    }
+                    // On non-Unix this is the only termination path; on Unix
+                    // it is a harmless fallback if the group signal raced.
+                    let _ = child.kill();
                     break child.wait().map_err(|source| NoteeError::Io {
                         path: format!("waiting for `{python}`"),
                         source,
@@ -531,10 +603,7 @@ fn run_python(
             }
             Err(source) => {
                 kill_process_group(pid);
-                #[cfg(not(unix))]
-                {
-                    let _ = child.kill();
-                }
+                let _ = child.kill();
                 let _ = child.wait();
                 return Err(NoteeError::Io {
                     path: format!("waiting for `{python}`"),
@@ -544,8 +613,8 @@ fn run_python(
         }
     };
 
-    let stdout = stdout_reader.join().unwrap_or_default();
-    let stderr = stderr_reader.join().unwrap_or_default();
+    let stdout = fs::read(stdout_file.path()).unwrap_or_default();
+    let stderr = fs::read(stderr_file.path()).unwrap_or_default();
     let duration_ms = started.elapsed().as_millis() as u64;
     Ok(PythonResult {
         stdout,
@@ -556,10 +625,11 @@ fn run_python(
     })
 }
 
-fn read_all<R: Read>(mut reader: R) -> Vec<u8> {
-    let mut buffer = Vec::new();
-    let _ = reader.read_to_end(&mut buffer);
-    buffer
+fn reopen_temp(file: &NamedTempFile, label: &str) -> Result<fs::File, NoteeError> {
+    file.reopen().map_err(|source| NoteeError::Io {
+        path: label.to_string(),
+        source,
+    })
 }
 
 #[cfg(unix)]

@@ -324,6 +324,11 @@ function M.apply_keymaps(buf)
   if not vim.api.nvim_buf_is_valid(buf) then
     return
   end
+  -- blink.cmp is an optional dependency. Without it there is no menu to
+  -- accept, so don't shadow the user's insert-mode keys at all.
+  if not pcall(require, "blink.cmp") then
+    return
+  end
   vim.keymap.set("i", "<Tab>", function()
     local blink = visible_blink()
     if blink and blink.select_and_accept() then

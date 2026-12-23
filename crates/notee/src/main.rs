@@ -1,11 +1,14 @@
 use std::collections::BTreeMap;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
 use clap::{Parser, Subcommand};
-use notee_core::{check_note, resolve_root, run_note, CheckOptions, NoteeError, RunOptions};
+use notee_core::{
+    check_note, inspect_note, resolve_root, run_note, CheckOptions, NoteInfo, NoteeError,
+    RunOptions,
+};
 use serde_json::json;
 
 mod daemon;
@@ -53,6 +56,11 @@ enum Command {
         /// Value for an `@input name` declaration; repeat for multiple inputs
         #[arg(long = "input", value_name = "KEY=VALUE")]
         inputs: Vec<String>,
+    },
+    /// Parse a note and print its metadata (inputs, queries, triggers, output)
+    Inspect {
+        /// Path to the note (.md)
+        note: PathBuf,
     },
     /// Open the interactive terminal UI (collection overview, reader, editor)
     Tui,
@@ -104,6 +112,9 @@ fn main() -> ExitCode {
                 daemon::run_daemon(cli.root.as_deref(), *once, cli.json, &cli.python, timeout)
             }),
         )),
+        Command::Inspect { note } => {
+            Some(("inspect", run_inspect(cli.root.as_deref(), note, cli.json)))
+        }
         Command::History { limit } => Some((
             "history",
             daemon::run_history(cli.root.as_deref(), *limit, cli.json),
@@ -146,6 +157,7 @@ fn main() -> ExitCode {
         Command::Tui
         | Command::Quick
         | Command::PickDraft
+        | Command::Inspect { .. }
         | Command::Daemon { .. }
         | Command::History { .. }
         | Command::Triggers => unreachable!(),
@@ -248,11 +260,63 @@ fn execute(cli: &Cli) -> Result<Outcome, NoteeError> {
         Command::Tui
         | Command::Quick
         | Command::PickDraft
+        | Command::Inspect { .. }
         | Command::Daemon { .. }
         | Command::History { .. }
         | Command::Triggers => {
             unreachable!("direct commands are handled before execute")
         }
+    }
+}
+
+fn run_inspect(root: Option<&Path>, note: &Path, json_mode: bool) -> Result<(), NoteeError> {
+    let (_vault_root, note_abs) = resolve_root(note, root)?;
+    let info = inspect_note(&note_abs)?;
+    if json_mode {
+        let mut payload = serde_json::to_value(&info).map_err(|error| {
+            NoteeError::Invalid(format!("failed to serialize inspect output: {error}"))
+        })?;
+        if let Some(object) = payload.as_object_mut() {
+            object.insert("ok".to_string(), json!(true));
+            object.insert("command".to_string(), json!("inspect"));
+        }
+        println!(
+            "{}",
+            serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string())
+        );
+    } else {
+        print_note_info(&info);
+    }
+    Ok(())
+}
+
+fn print_note_info(info: &NoteInfo) {
+    println!("note: {}", info.note);
+    println!("title: {}", info.title);
+    println!("blocks: {}", info.blocks);
+    if let Some(collection) = &info.collection {
+        println!("collection: {collection}");
+    }
+    if !info.tags.is_empty() {
+        println!("tags: {}", info.tags.join(", "));
+    }
+    for input in &info.inputs {
+        match &input.default {
+            Some(default) => println!("input: {} = {default:?}", input.name),
+            None => println!("input: {} (required)", input.name),
+        }
+    }
+    for query in &info.queries {
+        println!(
+            "query: {} (collection={:?}, tag={:?}, sort={})",
+            query.var, query.collections, query.tags, query.sort
+        );
+    }
+    for trigger in &info.triggers {
+        println!("trigger: {trigger}");
+    }
+    if let Some(output) = &info.output {
+        println!("output: {output}");
     }
 }
 

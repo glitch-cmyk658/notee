@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use crate::ast::*;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -137,6 +139,18 @@ pub fn parse_note(source: &str) -> Result<Document, ParseError> {
 
     doc.title = title;
     Ok(doc)
+}
+
+/// Note title with the file stem as fallback (shared by index, execution, and inspect).
+pub fn note_title(doc: &Document, path: &Path) -> String {
+    doc.title
+        .clone()
+        .filter(|title| !title.is_empty())
+        .unwrap_or_else(|| {
+            path.file_stem()
+                .map(|stem| stem.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        })
 }
 
 fn split_directive(body: &str) -> (&str, &str) {

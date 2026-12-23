@@ -193,6 +193,16 @@ vim.api.nvim_win_set_cursor(0, { 1, 5 })
 check(complete.context(buf, 1, 5) == nil, "no context outside [[...")
 check(complete.active(buf) == false, "active() is false outside links")
 
+-- Without blink.cmp, insert-mode keymaps must not shadow the user's keys.
+complete.apply_keymaps(buf)
+local has_tab = false
+for _, map in ipairs(vim.api.nvim_buf_get_keymap(buf, "i")) do
+  if map.lhs == "<Tab>" then
+    has_tab = true
+  end
+end
+check(not has_tab, "insert keymaps are skipped when blink.cmp is unavailable")
+
 -- Blink source adapter
 set_lines({ "[[be" })
 vim.api.nvim_win_set_cursor(0, { 1, 4 })

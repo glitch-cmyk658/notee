@@ -7,6 +7,9 @@ M.config = {
   preview_lines = 60,
   keymaps = true,
   echo_hover = true,
+  -- Compatibility shim: drop marksman's false "Link to non-existent"
+  -- diagnostics for links NoteE resolves. Set false to leave LSP untouched.
+  marksman_filter = true,
 }
 
 local setup_done = false
@@ -101,12 +104,6 @@ function M.setup(opts)
     callback = function(args)
       local buf = args.buf
       if vim.b[buf].notee_attached then
-        -- Snacks（LazyVim 的 LSP keymap 实现）会在 LspAttach 后约 100ms
-        -- 用 buffer-local 映射覆盖 K/gd；发现被换掉就补回来。
-        local map = vim.fn.maparg("K", "n", false, true)
-        if map.desc ~= "NoteE: 预览链接" then
-          M.apply_keymaps(buf)
-        end
         require("notee.links").update_hover(buf)
       end
     end,
@@ -119,33 +116,48 @@ function M.setup(opts)
       end
     end,
   })
-  -- LazyVim 的 LSP keymap 会在 LspAttach 时用 buffer-local 映射覆盖 K/gd；
-  -- 我们的映射要在它之后重新挂上。
   local function install_marksman_filter(client)
+    if M.config.marksman_filter == false then
+      return
+    end
     if not client or client.name ~= "marksman" or client._notee_diag_filter then
       return
     end
-    client._notee_diag_filter = true
-    local handlers = client.handlers or {}
+    if type(client.handlers) ~= "table" then
+      client.handlers = {}
+    end
+    local handlers = client.handlers
     local original = handlers["textDocument/publishDiagnostics"]
       or vim.lsp.handlers["textDocument/publishDiagnostics"]
+    if type(original) ~= "function" then
+      return
+    end
+    client._notee_diag_filter = true
     handlers["textDocument/publishDiagnostics"] = function(err, result, ctx, config)
       if result and result.diagnostics and #result.diagnostics > 0 and result.uri then
         local ok, buf = pcall(function()
           return vim.fn.bufnr(vim.uri_to_fname(result.uri))
         end)
         if ok and buf and buf > 0 and vim.api.nvim_buf_is_loaded(buf) and vim.b[buf].notee_attached then
-          local filtered = require("notee.links").filter_marksman_diagnostics(buf, result.diagnostics)
-          if #filtered ~= #result.diagnostics then
+          -- Fail open: if the upstream diagnostic shape or our filter changes,
+          -- never break the LSP handler or drop diagnostics unexpectedly.
+          local filter_ok, filtered = pcall(
+            require("notee.links").filter_marksman_diagnostics,
+            buf,
+            result.diagnostics
+          )
+          if filter_ok and type(filtered) == "table" and #filtered ~= #result.diagnostics then
             result = vim.tbl_extend("force", {}, result, { diagnostics = filtered })
           end
         end
       end
       return original(err, result, ctx, config)
     end
-    client.handlers = handlers
   end
 
+  -- Snacks（LazyVim 的 LSP keymap 实现）在 LspAttach 的 scheduled 回调里
+  -- 设置 buffer-local 映射。再套一层 schedule，确保我们的映射排在它之后；
+  -- 不再在每次 CursorMoved 时轮询检查。
   vim.api.nvim_create_autocmd({ "LspAttach", "BufEnter" }, {
     group = group,
     callback = function(args)
@@ -158,9 +170,12 @@ function M.setup(opts)
             M.apply_keymaps(args.buf)
           end
         end
-        vim.schedule(reapply)
         if args.event == "LspAttach" then
-          vim.defer_fn(reapply, 250)
+          vim.schedule(function()
+            vim.schedule(reapply)
+          end)
+        else
+          vim.schedule(reapply)
         end
       end
     end,
