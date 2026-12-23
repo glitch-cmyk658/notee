@@ -63,6 +63,33 @@ check(
   "buffer-local command abbreviations ce/ck/co are registered"
 )
 
+-- @input parsing is delegated to `notee inspect --json` (Rust is the single
+-- source of truth); the Lua plugin only consumes the JSON.
+local input_note = root .. "/inputs.md"
+vim.fn.writefile({
+  "# Inputs",
+  "@input needed",
+  '@input optional="ok"',
+  "@py",
+  "print(needed, optional)",
+  "@end",
+  "",
+}, input_note)
+local run_mod = require("notee.run")
+local required, inputs_err = run_mod.required_inputs(input_note, root)
+check(
+  required ~= nil and #required == 1 and required[1] == "needed",
+  "required_inputs uses `notee inspect`: "
+    .. tostring(inputs_err)
+    .. " / "
+    .. vim.inspect(required)
+)
+local inspected = run_mod.inspect(input_note, root)
+check(
+  inspected ~= nil and inspected.title == "Inputs" and #inspected.inputs == 2,
+  "inspect returns parsed metadata"
+)
+
 -- Headless feedkeys is flaky for cmdline abbreviations; tmux/interactive
 -- checks cover `:ce`/`:ck`/`:co`, and here we exercise the underlying commands.
 vim.cmd("NoteeRun")

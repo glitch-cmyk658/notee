@@ -15,40 +15,61 @@ local function error_msg(msg)
   vim.api.nvim_echo({ { msg, "ErrorMsg" } }, true, {})
 end
 
-local function required_inputs(buf)
-  local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
-  local inputs = {}
-  local seen = {}
-  local in_code = false
-  local in_fence = false
-  for _, line in ipairs(lines) do
-    if in_code then
-      if line:match("^@end%s*$") then
-        in_code = false
-      end
-    elseif in_fence then
-      if line:match("^%s*```") or line:match("^%s*~~~") then
-        in_fence = false
-      end
-    else
-      local trimmed = line:match("^%s*(.-)%s*$")
-      if trimmed:match("^```") or trimmed:match("^~~~") then
-        in_fence = true
-      elseif trimmed == "@py" then
-        in_code = true
-      elseif trimmed:match("^@input%s+") then
-        local rest = trimmed:match("^@input%s+(.*)$")
-        if rest and not rest:match("^([%w_]+)%s*=") then
-          local name = rest:match("^([%w_]+)")
-          if name and not seen[name] then
-            seen[name] = true
-            table.insert(inputs, name)
-          end
-        end
-      end
+local function error_text(data)
+  if type(data) == "table" then
+    local err = data.error
+    if type(err) == "table" then
+      return err.message or tostring(err)
+    elseif type(err) == "string" then
+      return err
     end
   end
-  return inputs
+  return nil
+end
+
+--- Ask the Rust CLI to parse a note (single source of truth for metadata).
+function M.inspect(note_path, root)
+  local bin = cfg().bin or "notee"
+  if vim.fn.executable(bin) ~= 1 then
+    return nil, ("找不到可执行文件 `%s`（检查 PATH）"):format(bin)
+  end
+  local args = { bin }
+  if root and root ~= "" then
+    vim.list_extend(args, { "--root", root })
+  end
+  vim.list_extend(args, { "--json", "inspect", note_path })
+  local ok, result = pcall(function()
+    return vim.system(args, { text = true }):wait()
+  end)
+  if not ok then
+    return nil, "无法启动 notee: " .. tostring(result)
+  end
+  local decode_ok, data = pcall(vim.json.decode, result.stdout or "")
+  if not decode_ok or type(data) ~= "table" then
+    local detail = (result.stderr and result.stderr ~= "") and result.stderr
+      or ("exit " .. tostring(result.code))
+    return nil, "inspect 输出无法解析: " .. detail
+  end
+  if data.ok ~= true then
+    return nil, error_text(data) or result.stderr or ("exit " .. tostring(result.code))
+  end
+  return data
+end
+
+--- Required `@input` names, parsed by `notee inspect --json`.
+function M.required_inputs(note_path, root)
+  local data, err = M.inspect(note_path, root)
+  if not data then
+    return nil, err
+  end
+  local names, seen = {}, {}
+  for _, input in ipairs(data.inputs or {}) do
+    if input.required == true and type(input.name) == "string" and not seen[input.name] then
+      seen[input.name] = true
+      table.insert(names, input.name)
+    end
+  end
+  return names
 end
 
 local function ensure_output_buf()
@@ -320,8 +341,13 @@ function M.run_current()
   if not ctx then
     return
   end
+  local names, err = M.required_inputs(ctx.note_path, ctx.root)
+  if not names then
+    error_msg("NoteE: 读取 @input 声明失败: " .. tostring(err))
+    return
+  end
   local extra = {}
-  for _, name in ipairs(required_inputs(buf)) do
+  for _, name in ipairs(names) do
     local value = vim.fn.input(name .. ": ")
     table.insert(extra, "--input")
     table.insert(extra, name .. "=" .. value)

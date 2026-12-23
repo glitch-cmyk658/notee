@@ -1,6 +1,6 @@
 # NoteE 设计文档
 
-> 状态：v0.1（core + CLI）、v0.2 nvim 插件、v0.3 ratatui TUI / 随手记浮窗、v0.4 `@trigger` 调度 daemon / 执行历史已实现（见 §7.1、§7.2、§7.3）。模板、SQLite 放在后续版本。
+> 状态：v0.1（core + CLI）、v0.2 nvim 插件、v0.3 ratatui TUI / 随手记浮窗、v0.4 `@trigger` 调度 daemon / 执行历史已实现（见 §7.1、§7.2、§7.3），并包含 2026-12-23 的可靠性/可维护性修补（见 §7.4）。模板、SQLite 放在后续版本。
 > 显示名 NoteE，命令与 crate 名 `notee`；本文件是开工前与需求方确认过的定稿。
 
 ## 1. 定位
@@ -125,7 +125,8 @@ notee run note.md
 - 子进程工作目录：笔记所在目录。
 - 输入注入：参数与查询结果通过临时 JSON 文件交给 Python bootstrap（不占用 stdin）；stdin 设为 `/dev/null`。
 - 环境变量继承当前环境，额外设置 `PYTHONIOENCODING=utf-8`、`PYTHONUTF8=1`。
-- 超时：默认 30 秒（`--timeout SECS` 支持小数）。Unix 上子进程作为独立进程组启动，超时用 `SIGKILL` 杀整个进程组；其他平台退化为杀子进程。
+- 输出捕获：Python 的 stdout/stderr 重定向到临时文件，子进程退出（或超时被杀）后读取当前文件内容；不用管道 + 阻塞 join 的读线程。这样 `@py` 里启动并继承 stdout/stderr 的后台孙进程即使长期存活，也不会让 `run_note` 卡住或让超时形同虚设；这种后台进程本身不会被自动清理。
+- 超时：默认 30 秒（`--timeout SECS` 支持小数）。Unix 上子进程作为独立进程组启动，超时用 `SIGKILL` 杀整个进程组（并额外 `child.kill()` 兜底）；其他平台退化为只杀直接子进程，孙进程可能存活。
 - 输出解码：状态与报告中按 UTF-8 有损解码（非 UTF-8 字节替换为 U+FFFD）；写 `@output` 时使用原始字节。
 - 失败语义：
   - 解析错误、输入错误、`@output` 路径非法等发生在执行前，直接返回错误，不写状态。
@@ -163,9 +164,10 @@ notee run note.md
 - `trigger`：定时运行时为规范化的触发表达式（如 `every day 08:00`、`cron="* * * * *"`），手动运行为 `null`。
 - 最新输出保存在状态文件的 `stdout` / `stderr` 中；v0.4 起每次已执行的运行（手动 `run`/`:ce` 和定时）还会向 `.state/history.jsonl` 追加一行 JSON：字段与状态文件基本一致（`version`、`note`、`title`、`trigger`、`status`、`ok`、`blocks`、`exit_code`、`timed_out`、`started_at_ms`、`duration_ms`、`inputs`、`stdout`、`stderr`、`output`、`output_written`、`error`）。最多保留最近 500 条有效记录；历史中 `stdout`/`stderr` 每条上限 16 KiB（超出截断并加标记），完整最新输出仍在状态文件。解析/输入/`@output` 路径等执行前错误不写状态，也不写历史。
 - 调度器内部状态保存在 `.state/triggers.json`：按笔记相对路径和规范化 trigger 记录 `last_fired_minute`（同一分钟不重复触发）与 `fingerprint`（一次性 `at` 的内容指纹，用于同内容不重复触发、改内容重新武装）。该文件是可重建的派生状态。
+- 解析缓存保存在 `.state/vault-index.json`：`Vault::load` 缓存每个笔记的相对路径、size、mtime_ns 及解析结果（标题、正文、合集/标签、触发器、必填输入），按 size + mtime_ns 校验，只重新读取/解析有变化的文件；版本不符、损坏或缺失时自动重建，相对路径不是 UTF-8 的文件不缓存。缓存写失败静默忽略，只读库仍可加载；删除该文件只会触发一次全量重建。
 - `.state/` 不参与笔记扫描和 `@query`。
 - 库根解析优先级：`--root DIR`（必须存在且包含笔记）→ 笔记祖先中含 `.notee` 标记的最近目录 → 笔记所在目录。
-- v0.1 不使用 SQLite；v0.4 也暂不引入（JSON/JSONL 足够，数据量小）。之后若引入，SQLite 只能是可随时删除并重建的索引/缓存，不能成为事实来源。
+- v0.1 不使用 SQLite；v0.4 也暂不引入（JSON/JSONL + `.state/vault-index.json` 解析缓存足够，数据量小）。之后若引入，SQLite 只能是可随时删除并重建的索引/缓存，不能成为事实来源。
 
 ## 5. CLI（v0.1，v0.4 扩展调度命令）
 
@@ -174,6 +176,7 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [--json] <command>
 
   check <note.md>
   run <note.md> [--input KEY=VALUE ...]
+  inspect <note.md>
   tui | quick | pick-draft
   daemon [--once]
   history [--limit N]
@@ -189,6 +192,7 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [--json] <command>
   - 执行前错误字段：`ok=false`、`command`、`error: {kind, message}`；`kind` 为 `parse` / `input` / `invalid` / `note` / `io` / `python_not_found`。
   - 退出码不因 `--json` 改变：失败仍为 1。
 - `--input` 重复同一 key 或缺少 `=` 报错；`--timeout` 必须为正数。
+- `inspect`：只解析笔记并输出元数据（不执行 Python、不查询库、不写状态），`--json` 字段：`ok`、`command`、`note`、`title`、`blocks`、`collection`、`tags`、`inputs`（`name`/`required`/`default`/`line`）、`queries`（`var`/`collections`/`tags`/`sort`/`line`）、`triggers`（规范化表达式）、`output`。nvim 插件用它读取必填 `@input`，避免在 Lua 里维护第二套解析器。
 - `daemon`/`history`/`triggers` 的库根取 `--root` → `NOTEE_ROOT` → cwd 祖先里的 `.notee`；`daemon --once` 立即检查当前分钟并退出（便于调试与手动触发）；`daemon --json` 常驻时输出 JSON Lines 事件，`--once --json` 输出单个汇总对象；`history`/`triggers` 的 JSON 输出对应列表。`daemon` 中单篇笔记的解析/运行失败不会杀死 daemon，失败会记录在历史与日志里。
 
 ## 6. 安全模型
@@ -206,7 +210,7 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [--json] <command>
 - nvim 插件负责：`:ce` 编译并运行、检查、查看/清除输出；双链 `[[...]]` 高亮、光标所在链接状态栏预览、`K` 浮窗预览、`Enter`/`gd` 跳转、`Ctrl+O` 返回、反向链接与未解析链接新建。具体实现见 §7.1。
 - **TUI（v0.3，ratatui + crossterm）**：合集总览（顶部横排合集 tab，当前合集粗下划线、其他细下划线；下方笔记卡片显示标题和预览；进入编辑后返回保持滚动位置）；随手记浮窗（kitty 浮窗 + 极简 nvim，`Mod+Q` 关闭后由 wrapper 检测退出并弹合集选择；可新建合集；`Esc` 可跳过，草稿不丢）；外部 `$EDITOR` 挂起编辑；支持搜索和“未收纳/Inbox”。
 - **TUI 实现（v0.3，2026-12-23 已实现）**：见 §7.2。
-- **索引（v0.2/v0.3）**：nvim 插件先用 Lua 内存索引（扫描库根、5 秒缓存、写盘失效）；足够快。后续 TUI/Rust 核心可共用索引层；SQLite 是可丢弃缓存，后置。
+- **索引（v0.2/v0.3）**：nvim 插件先用 Lua 内存索引（扫描库根、5 秒缓存、写盘失效）；足够快。Rust 核心的 `Vault::load` 在 2026-12-23 加了 `.state/vault-index.json` 落盘解析缓存，供 `@query`/TUI/`quick`/daemon 复用。后续可把 Lua 索引也切到 Rust CLI 或共享索引层；SQLite 是可丢弃缓存，后置。
 - **触发器（v0.4）**：`notee daemon` 常驻调度，Linux 上挂 systemd user service；不生成 systemd timer；解析 `@trigger` 的既有三种形式；调度运行与手动运行共用执行链路与状态文件。
 - **模板系统**：留在后续版本，设计草稿见早先讨论（槽位/行范围抽取/向导/AI 分步会话）；不进入 v0.1 解析器，避免把核心语法撑大。
 - **AI 接口**：v0.1 已有 `--json` 与退出码；模板会话 JSON 协议等模板落地时再做。AI 只生成/修改文件，执行权留给用户。
@@ -216,7 +220,7 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [--json] <command>
 - 源码：`nvim/lua/notee/{init,run,links}.lua`、`nvim/lua/notee/complete/{init,blink}.lua`；测试：`nvim/tests/{headless,run_headless,complete_headless}.lua`。
 - 库根：最近的含 `.notee` 标记的祖先目录；主库 `~/notes` 已创建 `.notee`。
 - 命令：全局 `NoteeRun` / `NoteeCheck` / `NoteeClear`（另有 `NoteeBacklinks` / `NoteePreview`）；在 note buffer 内用 buffer-local `cnoreabbrev <buffer> <expr>` 把 `ce` / `ck` / `co` 精确映射到前三个命令（不会影响非 note buffer 或 `:ce[nter]` 全名）。底层调用 `notee --json`。
-- 输入：`:ce` 前会先 `:silent update`；缺必填 `@input` 时用 `vim.fn.input` 逐个询问；有默认值的输入不询问（由 CLI 补默认值）。
+- 输入：`:ce` 前会先 `:silent update`；通过 `notee inspect --json` 读取解析后的输入声明（Rust 解析器是唯一真相），缺必填 `@input` 时用 `vim.fn.input` 逐个询问；有默认值的输入不询问（由 CLI 补默认值）。
 - 输出：底部可滚动 scratch 分屏（高度 `output_height`，默认 12）；header + stdout + stderr + 错误；失败时 traceback 中指向当前笔记的 `File "…", line N` 帧填入 quickfix（标题以 `NoteE:` 开头）；`q` / `<Esc>` 或 `:co` 关闭并清理本插件写入的 quickfix。
 - 双链语法：`[[笔记名]]`、`[[笔记名|显示文本]]`、`[[笔记名#标题]]`、`[[#当前笔记标题]]`。
 - 链接解析规则（已定稿，即方案 A）：**文件名（去 `.md`）优先，找不到再按标题（第一条正文行，跳过指令/围栏/代码块并去 `#`）匹配**；都大小写不敏感；同一层多个候选即 `ambiguous`，不静默取第一个。标题锚点匹配目标笔记的 `^#+` 标题；缺失锚点给警告。
@@ -224,7 +228,7 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [--json] <command>
 - 高亮：extmark 标出所有 `[[...]]`；已解析用 `NoteeLink`，未解析/歧义/缺标题用 `NoteeLinkBroken`；`InsertLeave` 和写盘后刷新。
 - 悬停预览：光标下链接的 `目标标题 · 前两行` 写入 `vim.b[buf].notee_hover`；通过 lualine 组件 `require("notee").status()` 显示在状态栏（宿主配置挂载），或 `setup({ echo_hover = true })` 用消息行显示（默认开，本机配置关）。
 - 键位（normal，note buffer 内）：`K` 浮窗预览（只读 markdown；`q`/`<Esc>` 关；非链接时退回 LSP hover 或默认 K）；`<CR>` / `gd` 跳转（非链接时退回默认/LSP）；跳转前 `m'`，`<C-o>` 用原生 jumplist 返回；`n` 在未解析链接上新建 `<库根>/<链接名>.md`（内容 `# <链接名>`）并打开，否则退回默认 `n`；`<C-b>` 反向链接浮窗（来源 + 行号 + 上下文，`<CR>` 跳到来源行；侧栏/统计视图后续）。
-- LazyVim 兼容：LazyVim 用 Snacks keymap 在 `LspAttach` 后约 100ms 以 buffer-local 映射覆盖 `K`/`gd`；插件在 `LspAttach` 延迟重挂，并在 `CursorMoved` 检查 `K` 描述被换掉时补回。
+- LazyVim 兼容：LazyVim 用 Snacks keymap 在 `LspAttach` 的 scheduled 回调里以 buffer-local 映射覆盖 `K`/`gd`；插件在 `LspAttach` 用两层 `vim.schedule` 排在它之后重挂自己的映射（`BufEnter` 时也会重挂），不再在 `CursorMoved` 轮询；`setup({ keymaps = false })` 可整体关闭插件键位。`CursorMoved` 只负责更新悬停预览。
 - 反向链接：扫描库内所有笔记解析 `[[...]]`，显示指向当前笔记的来源（排除自链接；`ambiguous` 不参与）；按来源路径和行号排序。
 - 双链补全（已实现，2026-12-22）：`complete/init.lua` 解析光标所在的未闭合 `[[...`：
   - 默认只补文件名（库内 `.md` 的 stem，排除当前笔记；重名时 `labelDetails.description` 标出所在目录）；接受时若行里还没有 `]]` 则自动补上并把光标留在 `]]` 前；已有 `#锚点` 时保留锚点。
@@ -233,12 +237,12 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [--json] <command>
   - 依赖 blink.cmp 显示菜单：`sources.providers.notee` 指向 `notee.complete.blink`；宿主配置在 markdown 中仅当 `notee.complete.active()` 时放行 blink，并把来源限制为 `{ "notee" }`。因 `nvim-autopairs` 自动补 `]` 会干扰 blink 的字符触发，`notee.complete` 自己在 `TextChangedI`/`CursorMovedI` 里拉菜单，并带“接受后直到下一个字符前不再弹回”的抑制标记。宿主 `autocmds.lua` 的 250ms 延迟弹出定时器在链接上下文里跳过。
   - 由于 blink 只在 `InsertEnter` 且启用时挂键位，markdown 默认不挂；`notee.complete.apply_keymaps` 在 note buffer 里挂插入模式 `Tab`/`S-Tab`/`C-n`/`C-p`/`C-y`/`CR`/`C-e`/`C-space`，菜单不在时退回默认键。
   - 索引仍复用 `links` 的内存索引（5 秒缓存、写盘失效），无落盘索引文件；换一个库只需在根目录放 `.notee`，首次使用自动扫描，无需手动“重建索引”。
-  - marksman 误报过滤：`links.filter_marksman_diagnostics` 在 marksman 的 `textDocument/publishDiagnostics` handler 里过滤 `Link to non-existent ...`，仅当同一行有对应 NoteE 链接且解析成功（标题锚点也命中）时丢弃；真正坏链仍保留。`links.line_links` 提供按行解析结果。
+  - marksman 误报过滤：`links.filter_marksman_diagnostics` 在 marksman 的 `textDocument/publishDiagnostics` handler 里过滤 `Link to non-existent ...`，仅当同一行有对应 NoteE 链接且解析成功（标题锚点也命中）时丢弃；真正坏链仍保留。这是兼容 shim：`setup({ marksman_filter = false })` 可关闭（完全不碰 LSP handler），过滤调用包在 `pcall` 里 fail-open，上游 diagnostics 结构变化不会打断 handler。`links.line_links` 提供按行解析结果。
   - 体验库：仓库自带 `playground/`（含 `.notee`、`welcome.md`、`guide.md`、`reference.md`、`code-demo.md`、`prompt-demo.md`、`随手记.md`），可作为安装包的一部分复制成独立库使用。
 - `:links` / `:NoteeLinks` 链接统计浮窗：`links.link_stats(root)` 统计笔记/链接/已解析/坏链/多义/缺标题/孤儿，并按 `@property collection` 分组；坏链条目按 `<CR>` 跳到来源行。
 - 新建链接笔记：`n` 先弹 `vim.ui.select` 选合集（已有合集、新建合集、不归类）；选了合集时写 `@property collection="..."` 再写标题；文件仍平铺在库根。
 - 反向链接：保持浮窗（不做侧栏）；浮窗内 `j/k` 选择引用、`<CR>` 跳到来源行，底部带提示行。
-- 当前限制：反向链接是浮窗而非侧栏；索引在 Lua 侧、非共享 Rust 索引；标题锚点预览定位到标题行已做，侧栏滚动联动未做；`n` 新建文件平铺在库根；链接目标仅支持文件名/标题与标题锚点；TUI 暂用 Rust 侧索引（与 Lua 各自实现同一套方案 A）。
+- 当前限制：反向链接是浮窗而非侧栏；链接索引及标题/合集提取仍在 Lua 侧（与 Rust `Vault` 各自实现同一套方案 A，`@input` 解析已统一到 Rust `inspect`）；标题锚点预览定位到标题行已做，侧栏滚动联动未做；`n` 新建文件平铺在库根；链接目标仅支持文件名/标题与标题锚点。
 
 ### 7.2 TUI 与随手记（v0.3，2026-12-23 已实现）
 
@@ -262,6 +266,15 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [--json] <command>
 - playground：新增 `trigger-demo.md`（`cron="* * * * *"` + `@input who="world"`，输出带时间戳），`welcome.md` 新增用例 9（`triggers`、`daemon --once`、`history`、手动 `:ce` 对比、常驻）并把重置用例改为 10；`README.md` / `guide.md` / `reference.md` 同步。
 - 不引入 SQLite：历史/触发器状态均为 JSON/JSONL 派生数据，当前数据量不需要缓存层。
 
+### 7.4 可靠性与可维护性修补（2026-12-23）
+
+- **执行输出捕获**：`run_python` 改用临时文件接收 stdout/stderr，删掉管道读线程与无限 `join`，修复 `@py` 启动继承输出句柄的后台进程时 `notee run` 卡死、`--timeout` 失效的问题；超时同时保留进程组 `SIGKILL` 与非 Unix 的直接 `child.kill()` 兜底。回归测试覆盖后台孙进程持输出场景。
+- **Vault 解析缓存**：`.state/vault-index.json` 为可删除缓存，按 size + mtime_ns 校验，仅重读变化文件；损坏/版本不符自动重建，写失败忽略。`@query`、TUI、`quick`、daemon 和 `triggers` 共用。
+- **元数据解析单一入口**：新增 `notee inspect [--json] <note>`（`notee_core::inspect_note`），nvim `run.lua` 的必填 `@input` 检测改为消费 JSON；标题回退逻辑抽成 `note_title` 供 vault/执行历史/inspect 共用。
+- **nvim 插件降耦合**：去掉 `CursorMoved` 键位轮询，LSP 键位冲突改为 `LspAttach` 后两层 scheduled 重挂；marksman 兼容层可关闭且 fail-open；无 blink.cmp 时不安装插入模式键位映射。
+- **平台与依赖契约**：README/DESIGN 明确 Linux 为一等平台、非 Unix 只杀直接子进程、`python3`/Neovim 0.10+/blink.cmp/marksman 的依赖关系与降级行为。
+- **后续可维护性方向**（尚未实施）：让 nvim 的链接索引/解析也改走 Rust 侧的 `--json` 契约（对高频光标操作可做常驻/批量接口），彻底消除 Lua/Rust 两套方案 A 解析器；为 JSON 契约增加固定的 schema/契约测试；若笔记库继续变大，再把 `.state/vault-index.json` 换成 SQLite 可丢弃缓存；把 `cargo fmt`/`clippy`/三套 headless nvim 测试串成一个脚本或 CI。
+
 ## 8. 路线图
 
 | 版本 | 内容 |
@@ -270,6 +283,7 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [--json] <command>
 | v0.2（已完成） | nvim 插件：run/check/clear、输出分屏 + quickfix + 输入提示；双链高亮、状态栏悬停预览、`K` 浮窗、`<CR>`/`gd` 跳转、`<C-o>` 返回、`n` 新建（按合集归类）、`<C-b>` 反向链接浮窗；链接解析方案 A；Lua 内存索引；`<C-b>` 选引用跳转、`:links` 统计 |
 | v0.3（已完成） | ratatui TUI：合集总览、搜索/未收纳、只读链接浏览、外部 nvim 编辑；`notee quick` 随手记浮窗 + 合集收纳；kitty/niri 键位集成；Rust 核心链接解析模块 |
 | v0.4（已完成） | `@trigger` daemon + systemd user service；`notee triggers` 下次运行/状态；执行历史 `.state/history.jsonl`（手动 + 定时，最多 500 条）；一次性 `at`、每天 `every day`、五字段 cron；定时笔记强制 `@input` 默认值；不引入 SQLite（按需后置） |
+| v0.4 维护修补（已完成，2026-12-23） | 临时文件捕获输出修掉孙进程持管道卡死/超时失效；`.state/vault-index.json` 解析缓存；`notee inspect --json` 统一元数据解析入口；nvim 插件去掉 CursorMoved 键位轮询、marksman 过滤可关闭且 fail-open、blink 缺失不占键位；补齐平台与依赖说明 |
 | 以后 | 模板系统、AI 会话协议、全文搜索、`@query` 函数式查询、Web/移动端、同步适配、插件安全元数据 |
 
 明确不做（至少现在）：行内计算、实时编译、单行运行、`:ce` 执行单块、内嵌 REPL、自研编辑器、云同步服务、账号体系、Notion 式块编辑器、TUI 图谱视图、一开始做插件市场。
@@ -279,11 +293,11 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [--json] <command>
 当前 `cargo test --workspace` 覆盖：
 
 - 解析器：块/元数据/标题/查询/输入/触发器/输出的解析，引号与空格值，围栏代码块和 `\@` 转义，未知指令/未闭合块/非法 cron/非法输出路径等的行号报错。
-- 执行：简单运行、多块共享上下文、traceback 行号映射、`@input` 默认值/覆盖/缺失/未知、`@query` 过滤排序与注入字段（含隐藏目录/`.state`/`node_modules` 排除）、语法错误阻止所有块执行（`check` 不执行）、`@output` 仅成功时原子写入、超时杀进程并记录状态。
+- 执行：简单运行、多块共享上下文、traceback 行号映射、`@input` 默认值/覆盖/缺失/未知、`@query` 过滤排序与注入字段（含隐藏目录/`.state`/`node_modules` 排除）、语法错误阻止所有块执行（`check` 不执行）、`@output` 仅成功时原子写入、超时杀进程并记录状态、后台孙进程继承 stdout/stderr 时仍立即返回；Vault 缓存命中/失效/损坏重建/删除清理。
 - 调度与历史：cron 字段/列表/范围/步长/周日别名/日周 OR 语义与错误信息；`next_run_ms`（每分钟 cron、本地每天、不可能日期 9 年上限）；本地时间格式；触发器状态往返/损坏/空文件容错；内容指纹；`run_due` 同分钟去重、下分钟再次触发、默认 `@input` 注入、缺默认值跳过并告警、`at` 一次性且改内容重新武装、`every day`/`impossible cron` 列表状态；手动/定时/失败历史记录、执行前错误不记录、500 条截断、坏行跳过、输出截断。
 - 库根解析：`--root` 与 `.notee` 标记、越界拒绝。
-- CLI：`run --json --input`、`check` 静默成功/语法错误退出码与 stderr、运行失败转发 stdout/stderr、缺失输入的结构化错误；`daemon --once --json` 触发与同分钟不重复、`history --json` 含定时/手动来源、`triggers --json` 状态与下次运行、三者人类输出。
-- nvim 插件（`nvim/tests/headless.lua`、`nvim/tests/run_headless.lua`、`nvim/tests/complete_headless.lua`）：链接解析（文件名优先/标题兜底/歧义/缺失/本地标题）、extmark 高亮、悬停文本、`K` 预览浮窗、跳转与标题锚点、`n` 新建（不归类/已有合集/新建合集、`@property` 写入与跳转行号）、反向链接浮窗与 `<CR>` 跳转；`link_stats` 统计与 `open_stats` 浮窗；命令 `NoteeRun`/`NoteeCheck`/`NoteeClear`、输出分屏、语法错误 quickfix、`ce`/`ck`/`co`/`links` 缩写注册；补全上下文解析、文件名候选与重名目录提示、已有 `]]`/锚点保留、标题候选与当前笔记标题、空格归一化、自动补 `]]` 标记、blink adapter 返回值；`line_links` 与 marksman 诊断过滤（只过滤已解析链接的误报，坏链保留）。真实终端里的 `:ce`/`:ck`/`:co`、输入提示、补全菜单与 Tab 接受、↑/↓ 只选不写、marksman 误报消失、LazyVim 键位和 tmux 交互另做手动验证。
+- CLI：`run --json --input`、`check` 静默成功/语法错误退出码与 stderr、运行失败转发 stdout/stderr、缺失输入的结构化错误、`inspect --json` 元数据字段与不执行保证/错误结构化；`daemon --once --json` 触发与同分钟不重复、`history --json` 含定时/手动来源、`triggers --json` 状态与下次运行、三者人类输出。
+- nvim 插件（`nvim/tests/headless.lua`、`nvim/tests/run_headless.lua`、`nvim/tests/complete_headless.lua`）：链接解析（文件名优先/标题兜底/歧义/缺失/本地标题）、extmark 高亮、悬停文本、`K` 预览浮窗、跳转与标题锚点、`n` 新建（不归类/已有合集/新建合集、`@property` 写入与跳转行号）、反向链接浮窗与 `<CR>` 跳转；`link_stats` 统计与 `open_stats` 浮窗；命令 `NoteeRun`/`NoteeCheck`/`NoteeClear`、输出分屏、语法错误 quickfix、`ce`/`ck`/`co`/`links` 缩写注册；补全上下文解析、文件名候选与重名目录提示、已有 `]]`/锚点保留、标题候选与当前笔记标题、空格归一化、自动补 `]]` 标记、blink adapter 返回值；`line_links` 与 marksman 诊断过滤（只过滤已解析链接的误报，坏链保留）；`required_inputs`/`inspect` 消费 CLI JSON、无 blink 时不安装插入键位、`LspAttach` 后两层 schedule 重挂且 `CursorMoved` 不再重挂键位。真实终端里的 `:ce`/`:ck`/`:co`、输入提示、补全菜单与 Tab 接受、↑/↓ 只选不写、marksman 误报消失、LazyVim 键位和 tmux 交互另做手动验证。
 - Rust TUI / quick（`cargo test --workspace`）：TUI 纯函数（宽度截断、预览提取、阅读器换行/链接行号/标题滚动、语法高亮分类与样式优先级）；quick 草稿标题与文件名清洗、`@property` 写入、同名唯一化、空草稿拒绝；tmux 手动验证合集切换、搜索、阅读器链接跟随/返回/坏链提示/跨合集回列表、语法高亮显示、外部编辑器挂起恢复、`pick-draft` 选合集/新建合集/Esc 留草稿、`quick` wrapper 与假 kitty 的流程、用户自身 nvim 配置加载与自动保存。playground `welcome.md` 为全部功能的「操作 / 预期」用例手册（含定时触发与历史用例）。
 - v0.4 手动验证：playground 中实际运行 `notee triggers`、`notee daemon --once`、`notee history`；主库 systemd 用户服务 `notee-daemon.service` 启动并检查日志；`trigger-demo` 按分钟触发与历史追加。
 

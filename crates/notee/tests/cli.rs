@@ -128,6 +128,72 @@ fn cli_missing_input_is_a_structured_error() {
 }
 
 #[test]
+fn cli_inspect_reports_parsed_metadata_without_executing() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    write(&root.join(".notee"), "");
+    let note = root.join("inspect.md");
+    write(
+        &note,
+        "# Inspect me\n@property collection=\"测试\" tag=\"a\",\"b\"\n@input who\n@input date=\"2026-12-23\"\n@query work = collection=\"测试\" tag=\"a\" sort=title\n@trigger every day 08:00\n@output out/report.md\n@py\nopen(\"marker.txt\", \"w\").write(\"ran\")\n@end\n",
+    );
+
+    let output = run_notee(root, &["--json", "inspect", note.to_str().unwrap()]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["ok"], true);
+    assert_eq!(json["command"], "inspect");
+    assert_eq!(json["title"], "Inspect me");
+    assert_eq!(json["blocks"], 1);
+    assert_eq!(json["collection"], "测试");
+    assert_eq!(json["tags"], serde_json::json!(["a", "b"]));
+    assert_eq!(
+        json["inputs"],
+        serde_json::json!([
+            {"name": "who", "required": true, "default": null, "line": 3},
+            {"name": "date", "required": false, "default": "2026-12-23", "line": 4}
+        ])
+    );
+    assert_eq!(json["queries"][0]["var"], "work");
+    assert_eq!(
+        json["queries"][0]["collections"],
+        serde_json::json!(["测试"])
+    );
+    assert_eq!(json["queries"][0]["tags"], serde_json::json!(["a"]));
+    assert_eq!(json["queries"][0]["sort"], "title");
+    assert_eq!(json["triggers"], serde_json::json!(["every day 08:00"]));
+    assert_eq!(json["output"], "out/report.md");
+    assert!(
+        !root.join("marker.txt").exists(),
+        "inspect must not execute @py"
+    );
+
+    let human = run_notee(root, &["inspect", note.to_str().unwrap()]);
+    assert_eq!(human.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&human.stdout);
+    assert!(stdout.contains("title: Inspect me"), "stdout: {stdout}");
+    assert!(stdout.contains("input: who (required)"), "stdout: {stdout}");
+    assert!(
+        stdout.contains("trigger: every day 08:00"),
+        "stdout: {stdout}"
+    );
+
+    let bad = root.join("bad.md");
+    write(&bad, "@unknown directive\n");
+    let output = run_notee(root, &["--json", "inspect", bad.to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(1));
+    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["ok"], false);
+    assert_eq!(json["command"], "inspect");
+    assert_eq!(json["error"]["kind"], "parse");
+}
+
+#[test]
 fn cli_daemon_once_history_and_triggers() {
     let dir = tempdir().unwrap();
     let root = dir.path();

@@ -1,13 +1,20 @@
 use std::cmp::Ordering;
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::ast::{QueryFilter, SortOrder, Trigger};
 use crate::error::NoteeError;
-use crate::parser::parse_note;
+use crate::parser::{note_title, parse_note};
+
+/// Derived, disposable cache of parsed Markdown metadata and text. Markdown is
+/// still the single source of truth; every entry is validated against the
+/// file's size and mtime before reuse.
+pub const INDEX_CACHE_FILE: &str = "vault-index.json";
+const INDEX_CACHE_VERSION: u32 = 1;
 
 /// The value injected into Python for each note matched by `@query`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -40,20 +47,158 @@ pub struct Vault {
     notes: Vec<NoteRecord>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct FileStamp {
+    size: u64,
+    mtime_ns: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct CachedNote {
+    rel_path: String,
+    size: u64,
+    mtime_ns: u64,
+    title: String,
+    text: String,
+    collection: Option<String>,
+    tags: Vec<String>,
+    triggers: Vec<Trigger>,
+    required_inputs: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct IndexCache {
+    version: u32,
+    notes: Vec<CachedNote>,
+}
+
+struct MarkdownFile {
+    abs_path: PathBuf,
+    rel_path: PathBuf,
+}
+
 impl Vault {
     /// Load every Markdown note under `root`.
     ///
     /// Hidden directories/files (those starting with `.`, including `.state/`
     /// and `.notee`), `node_modules/` and `target/` are skipped. Files that
     /// are not valid UTF-8 or fail to parse are skipped during indexing.
+    ///
+    /// Unchanged files are served from `.state/vault-index.json` (validated by
+    /// size + mtime); deleting that file or corrupting it only forces a
+    /// re-parse. Cache write failures are ignored so read-only vaults still
+    /// work.
     pub fn load(root: &Path) -> Result<Self, NoteeError> {
         let root_abs = fs::canonicalize(root).map_err(|source| NoteeError::Io {
             path: root.display().to_string(),
             source,
         })?;
-        let mut notes = Vec::new();
-        walk(&root_abs, &root_abs, &mut notes)?;
-        notes.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+        let mut files = Vec::new();
+        collect_markdown_files(&root_abs, &root_abs, &mut files)?;
+        files.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+
+        let old_cache = load_index_cache(&root_abs);
+        let mut cache_dirty = old_cache.is_none();
+        let mut cached: HashMap<String, CachedNote> = old_cache
+            .unwrap_or(IndexCache {
+                version: INDEX_CACHE_VERSION,
+                notes: Vec::new(),
+            })
+            .notes
+            .into_iter()
+            .map(|entry| (entry.rel_path.clone(), entry))
+            .collect();
+
+        let mut notes = Vec::with_capacity(files.len());
+        let mut new_entries = Vec::with_capacity(files.len());
+        for file in files {
+            let stamp = file_stamp(&file.abs_path);
+            let cache_key = file.rel_path.to_str().map(str::to_owned);
+            if let (Some(key), Some(stamp)) = (cache_key.as_deref(), stamp.as_ref()) {
+                if let Some(entry) = cached.remove(key) {
+                    if entry.size == stamp.size && entry.mtime_ns == stamp.mtime_ns {
+                        let record = NoteRecord {
+                            abs_path: file.abs_path,
+                            rel_path: file.rel_path,
+                            title: entry.title.clone(),
+                            text: entry.text.clone(),
+                            collection: entry.collection.clone(),
+                            tags: entry.tags.clone(),
+                            mtime_ms: u128::from(stamp.mtime_ns / 1_000_000),
+                            triggers: entry.triggers.clone(),
+                            required_inputs: entry.required_inputs.clone(),
+                        };
+                        new_entries.push(CachedNote {
+                            rel_path: key.to_owned(),
+                            size: stamp.size,
+                            mtime_ns: stamp.mtime_ns,
+                            title: entry.title,
+                            text: entry.text,
+                            collection: entry.collection,
+                            tags: entry.tags,
+                            triggers: entry.triggers,
+                            required_inputs: entry.required_inputs,
+                        });
+                        notes.push(record);
+                        continue;
+                    }
+                }
+            }
+
+            cache_dirty = true;
+            let Ok(text) = fs::read_to_string(&file.abs_path) else {
+                continue;
+            };
+            let Ok(doc) = parse_note(&text) else {
+                continue;
+            };
+            let title = note_title(&doc, &file.abs_path);
+            let required_inputs = doc
+                .inputs
+                .iter()
+                .filter(|input| input.default.is_none())
+                .map(|input| input.name.clone())
+                .collect::<Vec<_>>();
+            let record = NoteRecord {
+                abs_path: file.abs_path,
+                rel_path: file.rel_path,
+                title,
+                text,
+                collection: doc.property.collection,
+                tags: doc.property.tags,
+                mtime_ms: stamp
+                    .as_ref()
+                    .map(|stamp| u128::from(stamp.mtime_ns / 1_000_000))
+                    .unwrap_or(0),
+                triggers: doc.triggers,
+                required_inputs,
+            };
+            if let (Some(key), Some(stamp)) = (cache_key, stamp) {
+                new_entries.push(CachedNote {
+                    rel_path: key,
+                    size: stamp.size,
+                    mtime_ns: stamp.mtime_ns,
+                    title: record.title.clone(),
+                    text: record.text.clone(),
+                    collection: record.collection.clone(),
+                    tags: record.tags.clone(),
+                    triggers: record.triggers.clone(),
+                    required_inputs: record.required_inputs.clone(),
+                });
+            }
+            notes.push(record);
+        }
+        if !cached.is_empty() {
+            cache_dirty = true;
+        }
+        if cache_dirty {
+            let cache = IndexCache {
+                version: INDEX_CACHE_VERSION,
+                notes: new_entries,
+            };
+            // The cache is an optimization only; never fail a vault load over it.
+            let _ = save_index_cache(&root_abs, &cache);
+        }
         Ok(Self {
             root: root_abs,
             notes,
@@ -118,6 +263,42 @@ impl Vault {
     }
 }
 
+fn index_cache_path(root: &Path) -> PathBuf {
+    root.join(".state").join(INDEX_CACHE_FILE)
+}
+
+fn load_index_cache(root: &Path) -> Option<IndexCache> {
+    let bytes = fs::read(index_cache_path(root)).ok()?;
+    let cache: IndexCache = serde_json::from_slice(&bytes).ok()?;
+    (cache.version == INDEX_CACHE_VERSION).then_some(cache)
+}
+
+fn save_index_cache(root: &Path, cache: &IndexCache) -> Result<(), NoteeError> {
+    let path = index_cache_path(root);
+    let mut bytes = serde_json::to_vec(cache).map_err(|error| {
+        NoteeError::Invalid(format!("failed to serialize vault index cache: {error}"))
+    })?;
+    bytes.push(b'\n');
+    crate::exec::atomic_write(&path, &bytes).map_err(|source| NoteeError::Io {
+        path: path.display().to_string(),
+        source,
+    })
+}
+
+fn file_stamp(path: &Path) -> Option<FileStamp> {
+    let metadata = fs::metadata(path).ok()?;
+    let mtime_ns = metadata
+        .modified()
+        .ok()
+        .and_then(|modified| modified.duration_since(UNIX_EPOCH).ok())
+        .map(|duration| u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX))
+        .unwrap_or(0);
+    Some(FileStamp {
+        size: metadata.len(),
+        mtime_ns,
+    })
+}
+
 fn compare_notes(a: &NoteRecord, b: &NoteRecord, sort: SortOrder) -> Ordering {
     let primary = match sort {
         SortOrder::MtimeDesc => b.mtime_ms.cmp(&a.mtime_ms),
@@ -130,7 +311,11 @@ fn compare_notes(a: &NoteRecord, b: &NoteRecord, sort: SortOrder) -> Ordering {
     primary.then_with(|| a.rel_path.cmp(&b.rel_path))
 }
 
-fn walk(root: &Path, dir: &Path, out: &mut Vec<NoteRecord>) -> Result<(), NoteeError> {
+fn collect_markdown_files(
+    root: &Path,
+    dir: &Path,
+    out: &mut Vec<MarkdownFile>,
+) -> Result<(), NoteeError> {
     let entries = fs::read_dir(dir).map_err(|source| NoteeError::Io {
         path: dir.display().to_string(),
         source,
@@ -154,7 +339,7 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<NoteRecord>) -> Result<(), NoteeE
             if name == "node_modules" || name == "target" {
                 continue;
             }
-            walk(root, &path, out)?;
+            collect_markdown_files(root, &path, out)?;
             continue;
         }
         if !file_type.is_file() {
@@ -168,49 +353,13 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<NoteRecord>) -> Result<(), NoteeE
         if !is_markdown {
             continue;
         }
-        let Ok(text) = fs::read_to_string(&path) else {
-            continue;
-        };
-        let Ok(doc) = parse_note(&text) else {
-            continue;
-        };
-        let mtime_ms = entry
-            .metadata()
-            .ok()
-            .and_then(|metadata| metadata.modified().ok())
-            .and_then(|modified| modified.duration_since(UNIX_EPOCH).ok())
-            .map(|duration| duration.as_millis())
-            .unwrap_or(0);
-        let title = doc
-            .title
-            .clone()
-            .filter(|title| !title.is_empty())
-            .unwrap_or_else(|| {
-                path.file_stem()
-                    .map(|stem| stem.to_string_lossy().into_owned())
-                    .unwrap_or_default()
-            });
         let rel_path = path
             .strip_prefix(root)
             .map(Path::to_path_buf)
             .unwrap_or_else(|_| path.clone());
-        let triggers = doc.triggers.clone();
-        let required_inputs = doc
-            .inputs
-            .iter()
-            .filter(|input| input.default.is_none())
-            .map(|input| input.name.clone())
-            .collect();
-        out.push(NoteRecord {
+        out.push(MarkdownFile {
             abs_path: path,
             rel_path,
-            title,
-            text,
-            collection: doc.property.collection.clone(),
-            tags: doc.property.tags.clone(),
-            mtime_ms,
-            triggers,
-            required_inputs,
         });
     }
     Ok(())

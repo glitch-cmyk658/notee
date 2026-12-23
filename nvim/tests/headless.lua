@@ -72,6 +72,42 @@ check(
     "vault root detected: " .. tostring(vim.b[buf].notee_root) .. " vs " .. vim.fs.normalize(root)
 )
 
+-- Keymaps are re-applied after scheduled LSP attach callbacks, not polled on
+-- every CursorMoved.
+local function buf_map_desc(bufnr, lhs)
+    for _, map in ipairs(vim.api.nvim_buf_get_keymap(bufnr, "n")) do
+        if map.lhs == lhs then
+            return map.desc
+        end
+    end
+    return nil
+end
+check(buf_map_desc(buf, "K") == "NoteE: 预览链接", "NoteE K mapping installed at attach")
+vim.keymap.set("n", "K", function() end, { buffer = buf, desc = "foreign mapping" })
+vim.api.nvim_exec_autocmds("CursorMoved", { buffer = buf })
+check(
+    buf_map_desc(buf, "K") == "foreign mapping",
+    "CursorMoved no longer re-applies NoteE keymaps"
+)
+local fake_lsp_group = vim.api.nvim_create_augroup("NoteeTestLsp", { clear = true })
+vim.api.nvim_create_autocmd("LspAttach", {
+    group = fake_lsp_group,
+    callback = function(args)
+        vim.schedule(function()
+            vim.keymap.set("n", "K", function() end, { buffer = args.buf, desc = "fake lsp hover" })
+        end)
+    end,
+})
+vim.api.nvim_exec_autocmds("LspAttach", { buffer = buf })
+local restored = vim.wait(1000, function()
+    return buf_map_desc(buf, "K") == "NoteE: 预览链接"
+end, 10)
+check(
+    restored,
+    "scheduled LSP keymaps are re-applied after LspAttach: " .. tostring(buf_map_desc(buf, "K"))
+)
+vim.api.nvim_del_augroup_by_name("NoteeTestLsp")
+
 set_cursor_on("[[Beta]]", 4)
 local info = links.link_at_cursor(buf)
 check(info and info.link.target == "Beta", "beta link target parsed")
