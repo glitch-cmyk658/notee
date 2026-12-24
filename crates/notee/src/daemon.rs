@@ -10,6 +10,7 @@ use notee_core::{
 };
 use serde_json::{json, Value};
 
+use crate::notify;
 use crate::tui::resolve_vault_root;
 
 pub fn run_daemon(
@@ -27,6 +28,9 @@ pub fn run_daemon(
 
     if once {
         let report = run_due(&root, now_ms(), &options)?;
+        for run in &report.fired {
+            notify::notify_fired(run);
+        }
         if json_mode {
             let fired: Vec<Value> = report.fired.iter().map(fired_payload).collect();
             println!(
@@ -93,6 +97,7 @@ pub fn run_daemon(
                         }
                     }
                     for run in &report.fired {
+                        notify::notify_fired(run);
                         if json_mode {
                             let mut payload = fired_payload(run);
                             payload["event"] = json!("run");

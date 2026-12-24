@@ -56,6 +56,7 @@ print("hello")
 @trigger every day 21:30
 @trigger cron="30 21 * * *"
 @output result.md
+@notify 今日复习清单已生成
 ```
 
 #### `@property`
@@ -105,6 +106,14 @@ for todo in todos:
 - 仅当本次运行成功时，把 `@py` 的 stdout 原始字节原子写入（临时文件 + rename）；运行失败/超时保持原文件不动。
 - 不允许指向笔记自身，避免覆盖源文件。
 - 不限制该文件同时是 `.md`；它是否进入笔记索引由扫描规则决定。
+
+#### `@notify`
+
+- 可选，最多一条；`@notify`（无文案）或 `@notify 自定义文案` / `@notify "带 空格 的 文案"`。
+- 只影响 `notee daemon` 的定时触发：该笔记触发并执行后调用 `notify-send --app-name=NoteE --icon=dialog-information <标题> <正文>`，标题是笔记标题。手动 `notee run` / nvim `:ce` 不发送通知。
+- 正文优先级：运行失败时固定为 `运行失败：<error>`（即使写了自定义文案）；成功时用自定义文案；裸 `@notify` 用 stdout 第一条非空行（去掉行首 `#` 与空白，截断到 200 字符），没有 stdout 时回退 `已写入 <@output 文件名>` 或 `定时任务已运行`。
+- 通知是尽力而为：`notify-send` 不存在或通知服务不可用时不报错、不阻塞 daemon（stdout/stderr 丢弃）。
+- `notee inspect --json` 的 `notify` 字段为 `null`（未写）/`""`（裸 `@notify`）/自定义文案。
 
 ## 3. 编译与执行链路
 
@@ -194,7 +203,7 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [--json] <command>
   - 执行前错误字段：`ok=false`、`command`、`error: {kind, message}`；`kind` 为 `parse` / `input` / `invalid` / `note` / `io` / `python_not_found`。
   - 退出码不因 `--json` 改变：失败仍为 1。
 - `--input` 重复同一 key 或缺少 `=` 报错；`--timeout` 必须为正数。
-- `inspect`：只解析笔记并输出元数据（不执行 Python、不查询库、不写状态），`--json` 字段：`ok`、`command`、`note`、`title`、`blocks`、`collection`、`tags`、`inputs`（`name`/`required`/`default`/`line`）、`queries`（`var`/`collections`/`tags`/`sort`/`line`）、`triggers`（规范化表达式）、`output`。nvim 插件用它读取必填 `@input`，避免在 Lua 里维护第二套解析器。
+- `inspect`：只解析笔记并输出元数据（不执行 Python、不查询库、不写状态），`--json` 字段：`ok`、`command`、`note`、`title`、`blocks`、`collection`、`tags`、`inputs`（`name`/`required`/`default`/`line`）、`queries`（`var`/`collections`/`tags`/`sort`/`line`）、`triggers`（规范化表达式）、`output`、`notify`。nvim 插件用它读取必填 `@input`，避免在 Lua 里维护第二套解析器。
 - `daemon`/`history`/`triggers` 的库根取 `--root` → `NOTEE_ROOT` → cwd 祖先里的 `.notee`；`daemon --once` 立即检查当前分钟并退出（便于调试与手动触发）；`daemon --json` 常驻时输出 JSON Lines 事件，`--once --json` 输出单个汇总对象；`history`/`triggers` 的 JSON 输出对应列表。`triggers` 人类输出每条为「下次运行时间 / 状态 / 标题 (相对路径) / [表达式]」，非 `armed` 用 `—`，并附提示信息；列表按下次运行时间升序（`fired`/`disabled`/`never` 排在后面）。`daemon` 中单篇笔记的解析/运行失败不会杀死 daemon，失败会记录在历史与日志里。
 - `links`：库根解析与 TUI/daemon 相同（`--root` → `NOTEE_ROOT` → cwd 祖先 `.notee`）；`--json` 顶层字段 `ok`、`command`、`root`、`notes`、`lookup`、`stats`。`notes` 每项：`path`、`rel_path`、`stem`、`title`、`collection`（可空）、`headings`（`line` 1-based、`text`）、`preview`（悬停用最多两行正文）、`links`、`backlinks`（`source`、`line`、`text`）。`links` 每项：`line`（1-based）、`start_col`/`end_col`（行内 0-based 字节偏移，结束为开区间）、`raw`/`target`/`anchor`/`display`/`label`、`status`（`ok`/`broken`/`ambiguous`）、`target_path`、`matches`（歧义候选路径）、`heading`、`heading_line`、`heading_missing`。`lookup` 为 `stems`/`titles`（小写键 → 路径数组，供补全按方案 A 查找）；`stats` 为 `root`/`notes`/`links`/`resolved`/`broken`/`ambiguous`/`missing_heading`/`orphans`/`collections`/`broken_links`。`--stdin-note NOTE` 仅配合编辑器 overlay 使用，路径可为绝对路径、相对 cwd 或相对库根；note 必须落在库根内。所有 `--json` 输出的键集合由 `crates/notee/tests/contract.rs` 固定为契约测试，改动需同步更新测试与本节。
 
@@ -265,6 +274,7 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [--json] <command>
 - `notee_core::history`：`.state/history.jsonl`（追加、跳过坏行、截断到最近 500 条；stdout/stderr 每条 16 KiB 上限）；`run_note` 在写状态文件后追加历史，状态文件与历史都记录 `trigger`（手动为 `null`）；解析/输入等执行前错误不写状态也不写历史。
 - CLI：`notee daemon [--once]`、`notee history [--limit N]`、`notee triggers`。daemon 连续模式启动即检查当前分钟，之后睡到整分钟边界并在分钟变化时检查（tick 跨过分钟边界时会立即补检查当前分钟，不补跑更早错过的分钟）；单篇笔记失败/IO 错误只记录日志不退出；`--json` 常驻输出 JSON Lines（`start`/`warning`/`run`/`error`），`daemon --once --json` 输出单个汇总对象。daemon/history/triggers 的库根取 `--root` → `NOTEE_ROOT` → cwd 祖先 `.notee`（TUI 找不到时改为工作区选择页，见 §7.6）。
 - 语义：`at HH:MM` 一次性（同内容指纹只触发一次，改内容重新武装）；`every day HH:MM` 每天；cron 按本地时间；一篇笔记多个 trigger 同分钟到期时合并成一次运行；被调度笔记要求所有 `@input` 有默认值，否则 `triggers` 标 `disabled`、daemon 告警跳过；同一分钟去重持久化在 `.state/triggers.json`；损坏的状态文件按空状态处理并告警。
+- 桌面通知：笔记写了 `@notify` 时，daemon 在触发执行后调用 `notify-send`（`--app-name=NoteE --icon=dialog-information`，标题=笔记标题，正文=自定义文案或 stdout 首行；失败显示 `运行失败：…`）；`--once` 和 `--json` 模式同样发送；手动运行不通知；`notify-send`/通知服务缺失时静默跳过。
 - systemd（可选）：模板 `packaging/notee-daemon.service`（`Type=simple`、`Restart=on-failure`、`RestartSec=5`、`ExecStart=/path/to/notee --root /path/to/vault daemon`）；把 `ExecStart` 改成你的 `notee` 路径和库根后 `systemctl --user enable --now notee-daemon.service`，日志进 journald（`journalctl --user -u notee-daemon.service`）。不使用 systemd 的系统/桌面直接自己托管前台 `notee daemon` 即可。
 - playground：新增 `trigger-demo.md`（`cron="* * * * *"` + `@input who="world"`，输出带时间戳），`welcome.md` 新增用例 9（`triggers`、`daemon --once`、`history`、手动 `:ce` 对比、常驻）并把重置用例改为 10；`README.md` / `guide.md` / `reference.md` 同步。
 - 不引入 SQLite：历史/触发器状态均为 JSON/JSONL 派生数据，当前数据量不需要缓存层。
@@ -307,7 +317,7 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [--json] <command>
 | v0.4（已完成） | `@trigger` daemon + systemd user service；`notee triggers` 下次运行/状态；执行历史 `.state/history.jsonl`（手动 + 定时，最多 500 条）；一次性 `at`、每天 `every day`、五字段 cron；定时笔记强制 `@input` 默认值；不引入 SQLite（按需后置） |
 | v0.4 维护修补（已完成，2026-12-23） | 临时文件捕获输出修掉孙进程持管道卡死/超时失效；`.state/vault-index.json` 解析缓存；`notee inspect --json` 统一元数据解析入口；nvim 插件去掉 CursorMoved 键位轮询、marksman 过滤可关闭且 fail-open、blink 缺失不占键位；补齐平台与依赖说明 |
 | v0.4 维护修补二（已完成，2026-12-24） | `notee links --json` 链接索引（notes/lookup/stats + `--stdin-note` overlay）与 `LinkIndex`/宽松解析；nvim 链接/补全/统计完全切到 Rust 索引；JSON 契约测试；`scripts/check.sh` 一键检查 |
-| 2026-12-24 增补（已完成） | 全局 TUI 工作区选择页与登记表（config/state JSON、home 浅扫、添加/移除/重扫）；库内 `w` 切工作区、`c` 合集跳转、`t` 触发器浮层；`notee triggers` 人类输出加标题并按下次运行排序；`notee tui` 任意目录可运行 |
+| 2026-12-24 增补（已完成） | 全局 TUI 工作区选择页与登记表（config/state JSON、home 浅扫、添加/移除/重扫）；库内 `w` 切工作区、`c` 合集跳转、`t` 触发器浮层；`notee triggers` 人类输出加标题并按下次运行排序；`notee tui` 任意目录可运行；`@notify` 定时触发桌面通知（`notify-send`），`inspect --json` 增加 `notify` |
 | 以后 | 模板系统、AI 会话协议、全文搜索、`@query` 函数式查询、Web/移动端、同步适配、插件安全元数据 |
 
 明确不做（至少现在）：行内计算、实时编译、单行运行、`:ce` 执行单块、内嵌 REPL、自研编辑器、云同步服务、账号体系、Notion 式块编辑器、TUI 图谱视图、一开始做插件市场。
@@ -316,9 +326,9 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [--json] <command>
 
 当前 `cargo test --workspace` 覆盖：
 
-- 解析器：块/元数据/标题/查询/输入/触发器/输出的解析，引号与空格值，围栏代码块和 `\@` 转义，未知指令/未闭合块/非法 cron/非法输出路径等的行号报错。
+- 解析器：块/元数据/标题/查询/输入/触发器/输出/通知（裸 `@notify`、文案、引号、重复报错）的解析，引号与空格值，围栏代码块和 `\@` 转义，未知指令/未闭合块/非法 cron/非法输出路径等的行号报错。
 - 执行：简单运行、多块共享上下文、traceback 行号映射、`@input` 默认值/覆盖/缺失/未知、`@query` 过滤排序与注入字段（含隐藏目录/`.state`/`node_modules` 排除）、语法错误阻止所有块执行（`check` 不执行）、`@output` 仅成功时原子写入、超时杀进程并记录状态、后台孙进程继承 stdout/stderr 时仍立即返回；Vault 缓存命中/失效/损坏重建/删除清理。
-- 调度与历史：cron 字段/列表/范围/步长/周日别名/日周 OR 语义与错误信息；`next_run_ms`（每分钟 cron、本地每天、不可能日期 9 年上限）；本地时间格式；触发器状态往返/损坏/空文件容错；内容指纹；`run_due` 同分钟去重、下分钟再次触发、默认 `@input` 注入、缺默认值跳过并告警、`at` 一次性且改内容重新武装、`every day`/`impossible cron` 列表状态；手动/定时/失败历史记录、执行前错误不记录、500 条截断、坏行跳过、输出截断。
+- 调度与历史：cron 字段/列表/范围/步长/周日别名/日周 OR 语义与错误信息；`next_run_ms`（每分钟 cron、本地每天、不可能日期 9 年上限）；本地时间格式；触发器状态往返/损坏/空文件容错；内容指纹；`run_due` 同分钟去重、下分钟再次触发、默认 `@input` 注入、缺默认值跳过并告警、`at` 一次性且改内容重新武装、`every day`/`impossible cron` 列表状态；手动/定时/失败历史记录、执行前错误不记录、500 条截断、坏行跳过、输出截断；`@notify` 通知正文（自定义/裸@notify 取 stdout 首行/输出文件回退/失败文案）与 daemon 只对带 `@notify` 的定时触发调用 `notify-send`（假命令记录参数、手动 run 不通知）。
 - 库根解析：`--root` 与 `.notee` 标记、越界拒绝。
 - CLI：`run --json --input`、`check` 静默成功/语法错误退出码与 stderr、运行失败转发 stdout/stderr、缺失输入的结构化错误、`inspect --json` 元数据字段与不执行保证/错误结构化；`daemon --once --json` 触发与同分钟不重复、`history --json` 含定时/手动来源、`triggers --json` 状态与下次运行、三者人类输出。
 - Rust 链接索引：`LinkIndex` 的方案 A 解析（文件名/标题兜底/歧义/本地标题/缺标题）、`lookup` 映射、backlinks 排序、统计与 collections 分组、overlay 覆盖（含不存在的 draft 路径、宽松解析、不写盘不污染缓存）、越界拒绝；`Vault` 哈希查询表；`notee links` JSON 契约与 human 错误；`scripts/check.sh` 串联全部检查。

@@ -118,6 +118,7 @@ fn parse_note_with(source: &str, strict: bool) -> Result<Document, ParseError> {
                 "property" => parse_property(&mut doc, rest, line_no),
                 "trigger" => parse_trigger(&mut doc, rest, line_no),
                 "output" => parse_output(&mut doc, rest, line_no),
+                "notify" => parse_notify(&mut doc, rest, line_no),
                 "" => Err(ParseError::new(
                     line_no,
                     "stray `@` at start of line (escape it as `\\@`)",
@@ -640,6 +641,20 @@ fn parse_trigger(doc: &mut Document, rest: &str, line: usize) -> Result<(), Pars
     };
 
     doc.triggers.push(trigger);
+    Ok(())
+}
+
+fn parse_notify(doc: &mut Document, rest: &str, line: usize) -> Result<(), ParseError> {
+    if doc.notify.is_some() {
+        return Err(ParseError::new(line, "duplicate `@notify` directive"));
+    }
+    let text = rest.trim();
+    let value = if text.is_empty() {
+        String::new()
+    } else {
+        unquote(text, line)?
+    };
+    doc.notify = Some(value);
     Ok(())
 }
 
