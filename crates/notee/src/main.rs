@@ -65,7 +65,7 @@ enum Command {
     },
     /// Open the interactive terminal UI (collection overview, reader, editor)
     Tui,
-    /// Open a floating quick-note editor, then file the draft into a collection
+    /// Write a quick note in the current terminal, then file it into a collection
     Quick,
     /// Internal: collection picker used by `notee quick`
     PickDraft,

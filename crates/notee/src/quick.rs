@@ -1,9 +1,9 @@
 use std::env;
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::fs;
-use std::io;
+use std::io::{self, IsTerminal};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::time::Duration;
 
 use crossterm::cursor::Show;
@@ -156,33 +156,13 @@ fn existing_collections(root: &Path) -> Vec<String> {
     collections
 }
 
-fn spawn_kitty(
-    app_id: &str,
-    title: &str,
-    args: &[OsString],
-    envs: &[(&str, &OsStr)],
-) -> io::Result<std::process::ExitStatus> {
-    let kitty = env::var_os("NOTEE_KITTY").unwrap_or_else(|| OsString::from("kitty"));
-    let mut command = Command::new(kitty);
-    command
-        .arg("--class")
-        .arg(app_id)
-        .arg("--title")
-        .arg(title)
-        .arg("-e")
-        .args(args);
-    for (key, value) in envs {
-        command.env(key, value);
-    }
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-}
-
 pub fn run_quick(root: Option<&Path>) -> Result<(), NoteeError> {
     let root = resolve_vault_root(root)?;
+    if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+        return Err(NoteeError::Invalid(
+            "`notee quick` must run in an interactive terminal; bind your desktop shortcut to your own terminal emulator (for example `<terminal> -e notee quick`)".to_string(),
+        ));
+    }
     let state_dir = root.join(".state");
     fs::create_dir_all(&state_dir).map_err(|source| NoteeError::Io {
         path: state_dir.display().to_string(),
@@ -201,40 +181,24 @@ pub fn run_quick(root: Option<&Path>) -> Result<(), NoteeError> {
         source,
     })?;
     let nvim = env::var_os("NOTEE_NVIM").unwrap_or_else(|| OsString::from("nvim"));
-    let editor_args = vec![
-        nvim,
-        OsString::from("-c"),
-        OsString::from("lua vim.cmd('luafile ' .. vim.fn.fnameescape(vim.env.NOTEE_QUICK_INIT))"),
-        draft.clone().into_os_string(),
-    ];
-    let editor_envs = [("NOTEE_QUICK_INIT", init.as_os_str())];
-    spawn_kitty("notee-quick", "NoteE · 随手记", &editor_args, &editor_envs).map_err(|source| {
-        NoteeError::Invalid(format!(
-            "cannot launch kitty for quick note: {source} (set NOTEE_KITTY to override)"
-        ))
-    })?;
+    Command::new(nvim)
+        .arg("-c")
+        .arg("lua vim.cmd('luafile ' .. vim.fn.fnameescape(vim.env.NOTEE_QUICK_INIT))")
+        .arg(&draft)
+        .env("NOTEE_QUICK_INIT", &init)
+        .status()
+        .map_err(|source| {
+            NoteeError::Invalid(format!(
+                "cannot launch nvim for quick note: {source} (set NOTEE_NVIM to override)"
+            ))
+        })?;
 
     let draft_text = fs::read_to_string(&draft).unwrap_or_default();
     if draft_text.trim().is_empty() {
         let _ = fs::remove_file(&draft);
         return Ok(());
     }
-    let exe = env::current_exe().map_err(|source| NoteeError::Io {
-        path: "notee".to_string(),
-        source,
-    })?;
-    let picker_args = vec![
-        exe.into_os_string(),
-        OsString::from("pick-draft"),
-        OsString::from("--root"),
-        root.clone().into_os_string(),
-    ];
-    spawn_kitty("notee-quick-pick", "NoteE · 收纳随手记", &picker_args, &[]).map_err(|source| {
-        NoteeError::Invalid(format!(
-            "cannot launch kitty for collection picker: {source}"
-        ))
-    })?;
-    Ok(())
+    run_pick_draft(Some(&root))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

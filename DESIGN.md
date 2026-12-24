@@ -1,6 +1,6 @@
 # NoteE 设计文档
 
-> 状态：v0.1（core + CLI）、v0.2 nvim 插件、v0.3 ratatui TUI / 随手记浮窗、v0.4 `@trigger` 调度 daemon / 执行历史已实现（见 §7.1、§7.2、§7.3），并包含 2026-12-23 的可靠性/可维护性修补（§7.4）与 2026-12-24 的链接索引统一/JSON 契约/一键检查（§7.5）。模板、SQLite 放在后续版本。
+> 状态：v0.1（core + CLI）、v0.2 nvim 插件、v0.3 ratatui TUI / 随手记、v0.4 `@trigger` 调度 daemon / 执行历史已实现（见 §7.1、§7.2、§7.3），并包含 2026-12-23 的可靠性/可维护性修补（§7.4）与 2026-12-24 的链接索引统一/JSON 契约/一键检查（§7.5）。模板、SQLite 放在后续版本。
 > 显示名 NoteE，命令与 crate 名 `notee`；本文件是开工前与需求方确认过的定稿。
 
 ## 1. 定位
@@ -211,10 +211,10 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [--json] <command>
 
 - **编辑和双链交互放在 nvim 插件里（v0.2）**；TUI 不自研编辑器，只负责浏览与随手记。
 - nvim 插件负责：`:ce` 编译并运行、检查、查看/清除输出；双链 `[[...]]` 高亮、光标所在链接状态栏预览、`K` 浮窗预览、`Enter`/`gd` 跳转、`Ctrl+O` 返回、反向链接与未解析链接新建。具体实现见 §7.1。
-- **TUI（v0.3，ratatui + crossterm）**：合集总览（顶部横排合集 tab，当前合集粗下划线、其他细下划线；下方笔记卡片显示标题和预览；进入编辑后返回保持滚动位置）；随手记浮窗（kitty 浮窗 + 极简 nvim，`Mod+Q` 关闭后由 wrapper 检测退出并弹合集选择；可新建合集；`Esc` 可跳过，草稿不丢）；外部 `$EDITOR` 挂起编辑；支持搜索和“未收纳/Inbox”。
+- **TUI（v0.3，ratatui + crossterm）**：合集总览（顶部横排合集 tab，当前合集粗下划线、其他细下划线；下方笔记卡片显示标题和预览；进入编辑后返回保持滚动位置）；随手记（当前终端内用你的 nvim 写草稿，退出编辑器后在同一终端弹合集选择；可新建合集；`Esc` 可跳过，草稿不丢）；外部 `$EDITOR` 挂起编辑；支持搜索和“未收纳/Inbox”。
 - **TUI 实现（v0.3，2026-12-23 已实现）**：见 §7.2。
 - **索引（v0.2/v0.3）**：v0.2 先用 Lua 内存索引；v0.3 起 Rust 核心 `Vault::load` 带 `.state/vault-index.json` 落盘解析缓存；2026-12-24 起 nvim 也改为消费 `notee links --json`（5 秒内存缓存、写盘/改名/删除失效，当前 buffer 用 `--stdin-note` overlay），Lua 侧不再维护第二套索引/解析器（见 §7.5）。SQLite 仍作为可丢弃缓存后置。
-- **触发器（v0.4）**：`notee daemon` 常驻调度，Linux 上挂 systemd user service；不生成 systemd timer；解析 `@trigger` 的既有三种形式；调度运行与手动运行共用执行链路与状态文件。
+- **触发器（v0.4）**：`notee daemon` 常驻调度（普通前台进程，不依赖特定 init/桌面环境；systemd user service 只是仓库提供的可选模板）；不生成 systemd timer；解析 `@trigger` 的既有三种形式；调度运行与手动运行共用执行链路与状态文件。
 - **模板系统**：留在后续版本，设计草稿见早先讨论（槽位/行范围抽取/向导/AI 分步会话）；不进入 v0.1 解析器，避免把核心语法撑大。
 - **AI 接口**：v0.1 已有 `--json` 与退出码；模板会话 JSON 协议等模板落地时再做。AI 只生成/修改文件，执行权留给用户。
 
@@ -255,8 +255,8 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [--json] <command>
 - 阅读器（只读链接浏览）：`j/k`、`PgUp/PgDn`、`g/G` 滚动；按显示宽度自动换行（中文宽度用 unicode-width）；`[[...]]` 高亮，`Tab`/`Shift+Tab` 在链接间循环并滚动到它，状态行显示解析结果（目标标题 / 多义 / 坏链 / 缺标题）；`Enter` 跟随链接（本地 `[[#标题]]` 滚动到标题，跨笔记跳转并定位标题行），`b` 返回历史，`q`/`Esc` 回列表；从跨合集链接返回列表时自动切到目标笔记所在合集并选中它。
 - 语法高亮（阅读器）：Markdown 标题（`#` 标记暗灰，1–6 级不同颜色加粗）、围栏代码块、行内代码、粗体/斜体/删除线、引用、列表与任务标记、指令；`@py ... @end` 及 python 围栏代码块用轻量词法高亮（关键字/字符串/跨行三引号/注释/数字，无额外依赖）。选中的链接样式优先于其它高亮；逐字符换行仍保留 `line_rows`/`link_rows`。
 - Rust 核心链接模块：`notee_core::links` 提供 `parse_wikilink` / `parse_line_links` / `parse_links` / `headings` / `find_heading`，以及 `Vault::resolve_link`（方案 A）、`Vault::backlinks`；`notee_core::link_index` 提供面向编辑器的 `LinkIndex`（标题/合集/标题锚点/解析/反链/统计/lookup 与 overlay）；带解析、多义、本地标题、索引与 overlay 单元测试。
-- 随手记：`notee quick` 在库根 `.state/quick-draft.md` 保存草稿，用用户**正常 nvim 配置**打开（`nvim -c "luafile $NOTEE_QUICK_INIT" draft`），编译内嵌的 `nvim/quick.lua` 只是叠加的附加配置：只加自动保存（`TextChanged*`/`Leave`/`FocusLost` + 250ms 定时器 + `VimLeavePre`，`noautocmd write`、不写 swapfile）和提示，不改配色/键位/插件；用 `kitty --class notee-quick` 打开；`nvim/kitty` 退出（如 niri `Mod+Q` 关闭窗口）后 wrapper 检测到并再开 `kitty --class notee-quick-pick -e notee pick-draft`。选择器 TUI 列出已有合集 + 新建合集（内联输入）+ 不归类；选择后草稿成为库根新笔记（文件名取首行标题清洗后唯一化，自动写 `@property collection="..."`，清空草稿）；`Esc` 跳过则草稿保留。环境变量 `NOTEE_KITTY` / `NOTEE_NVIM` 可覆盖可执行文件（测试用）。
-- niri/kitty 集成：`~/.config/niri/__custom__.kdl` 的 `Mod+Alt+N` 调 `notee quick --root ~/notes`，`Mod+Alt+T` 用 kitty `--class notee-tui` 调 `notee tui`；三条窗口规则分别处理 `notee-quick` / `notee-quick-pick` 浮窗和 `notee-tui` 最大化。配置同步到 `~/Projects/glitch/configs/niri/__custom__.kdl`。
+- 随手记：`notee quick` 在库根 `.state/quick-draft.md` 保存草稿，在**当前终端**里用用户**正常 nvim 配置**打开（`nvim -c "luafile $NOTEE_QUICK_INIT" draft`；要求 stdin/stdout 是交互式终端，非 TTY 直接报错并提示由调用方的终端模拟器包一层）。编译内嵌的 `nvim/quick.lua` 只是叠加的附加配置：只加自动保存（`TextChanged*`/`Leave`/`FocusLost` + 250ms 定时器 + `VimLeavePre`，`noautocmd write`、不写 swapfile）和提示，不改配色/键位/插件。退出 nvim 后 wrapper 直接在当前终端运行合集选择器（同一进程内调用 `run_pick_draft`，不 spawn 终端或新窗口）；选择器 TUI 列出已有合集 + 新建合集（内联输入）+ 不归类；选择后草稿成为库根新笔记（文件名取首行标题清洗后唯一化，自动写 `@property collection="..."`，清空草稿）；`Esc` 跳过则草稿保留。环境变量 `NOTEE_NVIM` 可覆盖 nvim 可执行文件。
+- 桌面/终端集成：NoteE 不依赖任何桌面环境、窗口管理器或特定终端模拟器，也不调用其接口或硬编码其可执行文件；`tui`/`quick` 只要求交互式终端（`quick` 需要 `nvim`）。快捷键、浮动窗口规则等由用户在自己的桌面环境/窗口管理器里配置，属于可选的个人集成，不是 NoteE 的运行前提。
 
 ### 7.3 定时触发 daemon 与执行历史（v0.4，2026-12-23 已实现）
 
@@ -265,7 +265,7 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [--json] <command>
 - `notee_core::history`：`.state/history.jsonl`（追加、跳过坏行、截断到最近 500 条；stdout/stderr 每条 16 KiB 上限）；`run_note` 在写状态文件后追加历史，状态文件与历史都记录 `trigger`（手动为 `null`）；解析/输入等执行前错误不写状态也不写历史。
 - CLI：`notee daemon [--once]`、`notee history [--limit N]`、`notee triggers`。daemon 连续模式启动即检查当前分钟，之后睡到整分钟边界并在分钟变化时检查（tick 跨过分钟边界时会立即补检查当前分钟，不补跑更早错过的分钟）；单篇笔记失败/IO 错误只记录日志不退出；`--json` 常驻输出 JSON Lines（`start`/`warning`/`run`/`error`），`daemon --once --json` 输出单个汇总对象。daemon/history/triggers 的库根与 TUI 共用 `--root` → `NOTEE_ROOT` → cwd 祖先 `.notee`。
 - 语义：`at HH:MM` 一次性（同内容指纹只触发一次，改内容重新武装）；`every day HH:MM` 每天；cron 按本地时间；一篇笔记多个 trigger 同分钟到期时合并成一次运行；被调度笔记要求所有 `@input` 有默认值，否则 `triggers` 标 `disabled`、daemon 告警跳过；同一分钟去重持久化在 `.state/triggers.json`；损坏的状态文件按空状态处理并告警。
-- systemd：模板 `packaging/notee-daemon.service`（`Type=simple`、`Restart=on-failure`、`RestartSec=5`、`ExecStart=/path/to/notee --root /path/to/vault daemon`）；本机 `~/.config/systemd/user/notee-daemon.service` 指向 `/home/steven/.local/bin/notee --root /home/steven/notes daemon`，`systemctl --user enable --now`。日志进 journald（`journalctl --user -u notee-daemon.service`）。
+- systemd（可选）：模板 `packaging/notee-daemon.service`（`Type=simple`、`Restart=on-failure`、`RestartSec=5`、`ExecStart=/path/to/notee --root /path/to/vault daemon`）；把 `ExecStart` 改成你的 `notee` 路径和库根后 `systemctl --user enable --now notee-daemon.service`，日志进 journald（`journalctl --user -u notee-daemon.service`）。不使用 systemd 的系统/桌面直接自己托管前台 `notee daemon` 即可。
 - playground：新增 `trigger-demo.md`（`cron="* * * * *"` + `@input who="world"`，输出带时间戳），`welcome.md` 新增用例 9（`triggers`、`daemon --once`、`history`、手动 `:ce` 对比、常驻）并把重置用例改为 10；`README.md` / `guide.md` / `reference.md` 同步。
 - 不引入 SQLite：历史/触发器状态均为 JSON/JSONL 派生数据，当前数据量不需要缓存层。
 
@@ -293,7 +293,7 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [--json] <command>
 |---|---|
 | v0.1（已完成） | Rust workspace；解析器；`@property` / `@input` / `@query` / `@trigger`（解析校验）/ `@output`；Python 整篇编译执行、共享上下文、行号映射、超时杀进程组；状态文件；`check` / `run` / `--json` / `--input`；测试与文档 |
 | v0.2（已完成） | nvim 插件：run/check/clear、输出分屏 + quickfix + 输入提示；双链高亮、状态栏悬停预览、`K` 浮窗、`<CR>`/`gd` 跳转、`<C-o>` 返回、`n` 新建（按合集归类）、`<C-b>` 反向链接浮窗；链接解析方案 A；Lua 内存索引；`<C-b>` 选引用跳转、`:links` 统计 |
-| v0.3（已完成） | ratatui TUI：合集总览、搜索/未收纳、只读链接浏览、外部 nvim 编辑；`notee quick` 随手记浮窗 + 合集收纳；kitty/niri 键位集成；Rust 核心链接解析模块 |
+| v0.3（已完成） | ratatui TUI：合集总览、搜索/未收纳、只读链接浏览、外部 nvim 编辑；`notee quick` 随手记 + 合集收纳；外部桌面/终端快捷键集成（可选）；Rust 核心链接解析模块 |
 | v0.4（已完成） | `@trigger` daemon + systemd user service；`notee triggers` 下次运行/状态；执行历史 `.state/history.jsonl`（手动 + 定时，最多 500 条）；一次性 `at`、每天 `every day`、五字段 cron；定时笔记强制 `@input` 默认值；不引入 SQLite（按需后置） |
 | v0.4 维护修补（已完成，2026-12-23） | 临时文件捕获输出修掉孙进程持管道卡死/超时失效；`.state/vault-index.json` 解析缓存；`notee inspect --json` 统一元数据解析入口；nvim 插件去掉 CursorMoved 键位轮询、marksman 过滤可关闭且 fail-open、blink 缺失不占键位；补齐平台与依赖说明 |
 | v0.4 维护修补二（已完成，2026-12-24） | `notee links --json` 链接索引（notes/lookup/stats + `--stdin-note` overlay）与 `LinkIndex`/宽松解析；nvim 链接/补全/统计完全切到 Rust 索引；JSON 契约测试；`scripts/check.sh` 一键检查 |
@@ -312,7 +312,7 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [--json] <command>
 - CLI：`run --json --input`、`check` 静默成功/语法错误退出码与 stderr、运行失败转发 stdout/stderr、缺失输入的结构化错误、`inspect --json` 元数据字段与不执行保证/错误结构化；`daemon --once --json` 触发与同分钟不重复、`history --json` 含定时/手动来源、`triggers --json` 状态与下次运行、三者人类输出。
 - Rust 链接索引：`LinkIndex` 的方案 A 解析（文件名/标题兜底/歧义/本地标题/缺标题）、`lookup` 映射、backlinks 排序、统计与 collections 分组、overlay 覆盖（含不存在的 draft 路径、宽松解析、不写盘不污染缓存）、越界拒绝；`Vault` 哈希查询表；`notee links` JSON 契约与 human 错误；`scripts/check.sh` 串联全部检查。
 - nvim 插件（`nvim/tests/headless.lua`、`nvim/tests/run_headless.lua`、`nvim/tests/complete_headless.lua`）：链接解析（经 Rust `notee links`：文件名优先/标题兜底/歧义/缺失/本地标题）、extmark 高亮、悬停文本、`K` 预览浮窗、跳转与标题锚点、`n` 新建（不归类/已有合集/新建合集、`@property` 写入与跳转行号）、反向链接浮窗与 `<CR>` 跳转；`link_stats` 统计与 `open_stats` 浮窗；未保存 buffer overlay 链接/本地标题/坏链与不污染磁盘索引；命令 `NoteeRun`/`NoteeCheck`/`NoteeClear`、输出分屏、语法错误 quickfix、`ce`/`ck`/`co`/`links` 缩写注册；补全上下文解析、文件名候选与重名目录提示、已有 `]]`/锚点保留、标题候选与当前笔记标题、空格归一化、自动补 `]]` 标记、blink adapter 返回值；`line_links` 与 marksman 诊断过滤（只过滤已解析链接的误报，坏链保留）；`required_inputs`/`inspect` 消费 CLI JSON、无 blink 时不安装插入键位、`LspAttach` 后两层 schedule 重挂且 `CursorMoved` 不再重挂键位。真实终端里的 `:ce`/`:ck`/`:co`、输入提示、补全菜单与 Tab 接受、↑/↓ 只选不写、marksman 误报消失、LazyVim 键位和 tmux 交互另做手动验证。
-- Rust TUI / quick（`cargo test --workspace`）：TUI 纯函数（宽度截断、预览提取、阅读器换行/链接行号/标题滚动、语法高亮分类与样式优先级）；quick 草稿标题与文件名清洗、`@property` 写入、同名唯一化、空草稿拒绝；tmux 手动验证合集切换、搜索、阅读器链接跟随/返回/坏链提示/跨合集回列表、语法高亮显示、外部编辑器挂起恢复、`pick-draft` 选合集/新建合集/Esc 留草稿、`quick` wrapper 与假 kitty 的流程、用户自身 nvim 配置加载与自动保存。playground `welcome.md` 为全部功能的「操作 / 预期」用例手册（含定时触发与历史用例）。
+- Rust TUI / quick（`cargo test --workspace`）：TUI 纯函数（宽度截断、预览提取、阅读器换行/链接行号/标题滚动、语法高亮分类与样式优先级）；quick 草稿标题与文件名清洗、`@property` 写入、同名唯一化、空草稿拒绝、非交互终端下 `quick` 明确报错且不改动草稿；tmux 手动验证合集切换、搜索、阅读器链接跟随/返回/坏链提示/跨合集回列表、语法高亮显示、外部编辑器挂起恢复、`pick-draft` 选合集/新建合集/Esc 留草稿、当前终端内的 `quick` 编辑/自动保存/退出后选集流程、用户自身 nvim 配置加载与自动保存。playground `welcome.md` 为全部功能的「操作 / 预期」用例手册（含定时触发与历史用例）。
 - v0.4 手动验证：playground 中实际运行 `notee triggers`、`notee daemon --once`、`notee history`；主库 systemd 用户服务 `notee-daemon.service` 启动并检查日志；`trigger-demo` 按分钟触发与历史追加。
 
 提交前检查：直接运行 `./scripts/check.sh`（依次执行 `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`、`cargo build --workspace` 以及下面的 headless 测试）。手动分步执行：
