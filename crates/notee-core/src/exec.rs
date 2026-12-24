@@ -89,6 +89,7 @@ pub struct NoteInfo {
     pub queries: Vec<QuerySpec>,
     pub triggers: Vec<String>,
     pub output: Option<String>,
+    pub notify: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -132,6 +133,7 @@ pub struct RunReport {
     pub state_path: PathBuf,
     pub output_path: Option<PathBuf>,
     pub output_written: bool,
+    pub notify: Option<String>,
     pub inputs: BTreeMap<String, String>,
 }
 
@@ -288,6 +290,7 @@ pub fn inspect_note(note: &Path) -> Result<NoteInfo, NoteeError> {
             .collect(),
         triggers: doc.triggers.iter().map(trigger_display).collect(),
         output: doc.output,
+        notify: doc.notify,
     })
 }
 
@@ -487,6 +490,7 @@ pub fn run_note(note: &Path, opts: &RunOptions) -> Result<RunReport, NoteeError>
         state_path,
         output_path: output_target,
         output_written,
+        notify: doc.notify,
         inputs,
     })
 }

@@ -30,4 +30,4 @@
 
 ## 定时触发与执行历史
 
-在库根运行 `notee triggers --root ~/notee-playground` 查看所有 `@trigger`、状态、下次运行时间和笔记标题（按下次运行时间排序）；`notee daemon --root ~/notee-playground --once` 执行当前分钟到期的笔记；`notee history --root ~/notee-playground` 查看最近的执行记录。示例见 [[trigger-demo]]。
+在库根运行 `notee triggers --root ~/notee-playground` 查看所有 `@trigger`、状态、下次运行时间和笔记标题（按下次运行时间排序）；`notee daemon --root ~/notee-playground --once` 执行当前分钟到期的笔记；`notee history --root ~/notee-playground` 查看最近的执行记录。笔记里写 `@notify 文案` 可以让定时触发弹一条桌面通知（`notify-send`，手动运行和没写 `@notify` 的笔记不弹）。示例见 [[trigger-demo]]。

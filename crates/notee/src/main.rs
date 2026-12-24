@@ -13,6 +13,7 @@ use serde_json::json;
 
 mod daemon;
 mod links;
+mod notify;
 mod quick;
 mod tui;
 mod workspace;
@@ -331,6 +332,13 @@ fn print_note_info(info: &NoteInfo) {
     }
     if let Some(output) = &info.output {
         println!("output: {output}");
+    }
+    if let Some(notify) = &info.notify {
+        if notify.is_empty() {
+            println!("notify: (default body from stdout first line)");
+        } else {
+            println!("notify: {notify}");
+        }
     }
 }
 

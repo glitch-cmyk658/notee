@@ -156,6 +156,7 @@
 
 - [ ] 终端运行 `notee triggers --root ~/notee-playground`，查看 [[trigger-demo]] 的 `cron="* * * * *"` 下次运行时间和状态。
 - [ ] 在 `notee tui` 里按 `t` 也能看到同样的触发器列表（按下次运行时间排序，带笔记标题和提示），`Enter` 直接打开对应笔记。
+- [ ] 复制 [[trigger-demo]] 或新建一篇笔记，写 `@notify 测试通知` + `@trigger cron="* * * * *"`，运行 `notee daemon --root ~/notee-playground --once`，观察桌面通知（或 `notee run` + `notee inspect` 确认手动运行不弹）。
 - [ ] 运行 `notee daemon --root ~/notee-playground --once`（只检查当前这一分钟并退出），紧接着再运行一次。
 - [ ] 运行 `notee history --root ~/notee-playground --limit 5`；也可以加 `--json` 看结构化结果。
 - [ ] 用 nvim 打开 [[trigger-demo]] 按 `:ce` 手动运行一次，再执行 `notee history --root ~/notee-playground --limit 5`。
@@ -168,6 +169,7 @@
 - `notee history` 里出现 `trigger-demo.md` 的记录：状态 `ok`、来源 `[cron="* * * * *"]`；手动 `:ce` 之后会多一条来源为 `[manual]` 的记录。
 - 常驻 `notee daemon` 每分钟检查一次到期的 `@trigger`：`at HH:MM` 是一次性（同一内容只触发一次，改笔记内容后重新武装），`every day HH:MM` 每天触发，`cron="..."` 按五字段 cron 的本地时间触发。
 - 被调度的笔记如果有 `@input`，必须带默认值（如 `@input who="world"`）；没有默认值时 `notee triggers` 会显示 `disabled` 并跳过，不会执行。
+- 写了 `@notify 文案` 的笔记在定时触发后弹出标题为笔记标题的桌面通知；裸 `@notify` 用 stdout 第一行（去掉 `#`）当正文；运行失败时正文为 `运行失败：…`；手动 `:ce` / `notee run` 不弹。
 - 历史保存在 `~/notee-playground/.state/history.jsonl`（被 git 忽略，最多保留最近 500 条）；长期常驻可交给你的系统自启动方式（Linux 上用 systemd 的话，仓库有可选模板 `packaging/notee-daemon.service`）。
 
 ## 重置用例

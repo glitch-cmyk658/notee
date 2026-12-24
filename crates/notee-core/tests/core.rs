@@ -57,6 +57,7 @@ print("hi")
 @trigger every day 08:05
 @trigger cron="30 21 * * *"
 @output out/report.md
+@notify 今日复习清单已生成
 "#;
     let doc = parse_note(src).unwrap();
     assert_eq!(doc.title.as_deref(), Some("周报"));
@@ -85,6 +86,19 @@ print("hi")
         ]
     );
     assert_eq!(doc.output.as_deref(), Some("out/report.md"));
+    assert_eq!(doc.notify.as_deref(), Some("今日复习清单已生成"));
+}
+
+#[test]
+fn parser_parses_bare_quoted_and_rejects_duplicate_notify() {
+    assert_eq!(parse_note("@notify\n").unwrap().notify.as_deref(), Some(""));
+    assert_eq!(
+        parse_note("@notify \"有 空格 的 文案\"\n").unwrap().notify,
+        Some("有 空格 的 文案".to_string())
+    );
+    let err = parse_note("@notify a\n@notify b\n").unwrap_err();
+    assert_eq!(err.line, 2);
+    assert!(err.message.contains("duplicate `@notify`"));
 }
 
 #[test]
