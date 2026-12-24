@@ -701,6 +701,17 @@ fn list_triggers_reports_armed_and_never_statuses() {
         .unwrap();
     assert_eq!(impossible.status, "never");
     assert!(impossible.next_run_ms.is_none());
+    // Armed triggers sort by next run, non-armed ones go last.
+    assert_eq!(list.triggers[0].note, "daily.md");
+    assert_eq!(list.triggers[1].note, "impossible.md");
+
+    write(
+        &root.join("earlier.md"),
+        "# Earlier\n@trigger every day 00:00\n@py\nprint(3)\n@end\n",
+    );
+    let list = list_triggers(root, now_ms()).unwrap();
+    assert_eq!(list.triggers[0].note, "earlier.md");
+    assert_eq!(list.triggers[2].note, "impossible.md");
 }
 
 #[test]
