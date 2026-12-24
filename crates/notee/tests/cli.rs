@@ -267,3 +267,15 @@ fn cli_daemon_once_history_and_triggers() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("cron=\"* * * * *\""), "stdout: {stdout}");
 }
+
+#[test]
+fn cli_quick_requires_interactive_terminal() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    write(&root.join(".notee"), "");
+    let output = run_notee(root, &["quick"]);
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("interactive terminal"), "stderr: {stderr}");
+    assert!(!root.join(".state").join("quick-draft.md").exists());
+}

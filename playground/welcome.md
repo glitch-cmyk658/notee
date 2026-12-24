@@ -107,7 +107,7 @@
 
 **操作**
 
-- [ ] 终端运行 `notee tui --root ~/notee-playground`（主库可用 niri 快捷键 `Mod+Alt+T`，root 是 `~/notes`）。
+- [ ] 终端运行 `notee tui --root ~/notee-playground`。
 - [ ] 顶部合集 tab：`学习` / `工作` / `未收纳`（当前 tab 粗体+下划线）。用 `h`/`l`、`←`/`→` 或 `Tab`/`Shift+Tab` 切换。
 - [ ] 卡片列表：用 `j`/`k` 或 `↑`/`↓` 选择，`g`/`G` 跳首/尾；卡片显示标题、标签、相对时间和正文预览。
 - [ ] 序列 A（`b` 返回）：切到 `学习` tab，选中 `学习示例` 按 `Enter` 进入只读阅读器；按 `Tab` 切换链接，选中 `welcome` 后按 `Enter` 跟随；按 `b` 返回 `学习示例`；按 `q` 回列表（应仍在 `学习` 并选中 `学习示例`）。
@@ -125,23 +125,23 @@
 - 阅读器里 Markdown 与 Python 代码块都有语法高亮，双链高亮优先；状态行显示目标/多义/坏链/缺标题；序列 B 回列表后会自动切到 `工作` tab 并选中 `工作示例`。
 - `e` 退出编辑器后 TUI 回到列表/阅读器的原位置并重载最新内容；搜索只在当前合集内生效，状态行显示匹配篇数，`Enter` 保留过滤，`Esc` 清空恢复全部。
 
-## 随手记浮窗用例
+## 随手记用例
 
 ### 用例 8：notee quick 随手记与合集收纳
 
 **操作**
 
-- [ ] 终端运行 `notee quick --root ~/notee-playground`（主库可用 niri 快捷键 `Mod+Alt+N`，root 是 `~/notes`）。
-- [ ] 浮窗里打开的是你平时的 nvim 配置（LazyVim/配色/键位都在），只额外加了自动保存和提示；写几行字，例如首行 `# 周末计划` 再写一条待办。
-- [ ] 按 `Mod+Q`（niri 全局关窗）关闭浮窗；wrapper 检测到退出后弹出合集选择浮窗，列出 `学习`、`工作`、`＋ 新建合集…`、`（不归类，放未收纳）`。
+- [ ] 终端运行 `notee quick --root ~/notee-playground`（在当前终端里打开 nvim）。
+- [ ] 编辑器里打开的是你平时的 nvim 配置（LazyVim/配色/键位都在），只额外加了自动保存和提示；写几行字，例如首行 `# 周末计划` 再写一条待办。
+- [ ] 退出 nvim（`:wq` 或 `:q`）；退出后同一终端里出现合集选择器，列出 `学习`、`工作`、`＋ 新建合集…`、`（不归类，放未收纳）`。
 - [ ] 用 `↑`/`↓`（或 `j`/`k`）选择后按 `Enter`：选 `学习` 或 `工作`；也可以试 `＋ 新建合集…` 内联输入名字，或选不归类。
-- [ ] 再运行一次 `notee quick --root ~/notee-playground`，写点内容后关窗，在合集选择器里按 `Esc` 或 `q` 跳过；随后重新运行 `notee quick --root ~/notee-playground`。
+- [ ] 再运行一次 `notee quick --root ~/notee-playground`，写点内容后退出 nvim，在合集选择器里按 `Esc` 或 `q` 跳过；随后重新运行 `notee quick --root ~/notee-playground`。
 
 **预期**
 
-- 写作时草稿自动保存到 `.state/quick-draft.md`，按 `Mod+Q` 直接关窗不会丢内容。
+- 写作时草稿自动保存到 `.state/quick-draft.md`，直接关掉终端窗口也不会丢内容。
 - 选合集收纳后：库根新增笔记，文件名取草稿首行标题（清洗非法字符，重名自动加 `-2`、`-3`），开头写 `@property collection="学习"`（所选合集；不归类则不写），草稿清空。
-- 选择器里按 `Esc` / `q` 跳过时草稿保留在 `.state/quick-draft.md`，下次 `notee quick` 继续编辑上次内容，可再次关窗重试收纳。
+- 选择器里按 `Esc` / `q` 跳过时草稿保留在 `.state/quick-draft.md`，下次 `notee quick` 继续编辑上次内容，可再次退出后重试收纳。
 
 ## 定时触发与执行历史用例
 
@@ -162,7 +162,7 @@
 - `notee history` 里出现 `trigger-demo.md` 的记录：状态 `ok`、来源 `[cron="* * * * *"]`；手动 `:ce` 之后会多一条来源为 `[manual]` 的记录。
 - 常驻 `notee daemon` 每分钟检查一次到期的 `@trigger`：`at HH:MM` 是一次性（同一内容只触发一次，改笔记内容后重新武装），`every day HH:MM` 每天触发，`cron="..."` 按五字段 cron 的本地时间触发。
 - 被调度的笔记如果有 `@input`，必须带默认值（如 `@input who="world"`）；没有默认值时 `notee triggers` 会显示 `disabled` 并跳过，不会执行。
-- 历史保存在 `~/notee-playground/.state/history.jsonl`（被 git 忽略，最多保留最近 500 条）；长期常驻可交给 systemd 用户服务，模板在仓库 `packaging/notee-daemon.service`。
+- 历史保存在 `~/notee-playground/.state/history.jsonl`（被 git 忽略，最多保留最近 500 条）；长期常驻可交给你的系统自启动方式（Linux 上用 systemd 的话，仓库有可选模板 `packaging/notee-daemon.service`）。
 
 ## 重置用例
 

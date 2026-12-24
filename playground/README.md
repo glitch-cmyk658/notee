@@ -7,7 +7,7 @@ cd ~/notee-playground
 nvim welcome.md
 ```
 
-`welcome.md` 是按「操作 / 预期」整理的用例手册，覆盖双链跳转、未解析链接新建、双链补全、反向链接、链接统计、代码笔记、TUI、随手记浮窗和定时触发/执行历史。
+`welcome.md` 是按「操作 / 预期」整理的用例手册，覆盖双链跳转、未解析链接新建、双链补全、反向链接、链接统计、代码笔记、TUI、随手记和定时触发/执行历史。
 
 想恢复初始内容：如果这个目录是 git 仓库，用 `git reset --hard HEAD && git clean -fd`（未提交的本地改动会丢失）；
 否则从 NoteE 仓库的 `playground/` 重新复制一份。想拿到仓库里最新的 playground 模板，也可以直接重拷。

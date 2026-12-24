@@ -1,7 +1,7 @@
 -- Extra config loaded on top of the user's normal nvim configuration when
 -- editing a NoteE quick-note draft (`notee quick`). It deliberately leaves
 -- appearance, plugins, keymaps and colorscheme to the user's config; it only
--- adds autosave so closing the floating kitty window (e.g. Mod+Q) never loses
+-- adds autosave so quitting nvim or closing the terminal window never loses
 -- the draft.
 local draft_buf = vim.api.nvim_get_current_buf()
 
@@ -44,4 +44,4 @@ vim.api.nvim_create_autocmd("VimLeavePre", {
   end,
 })
 
-vim.notify("NoteE 随手记：写完按 Mod+Q 关窗，随后选合集（Esc 跳过保留草稿）", vim.log.levels.INFO)
+vim.notify("NoteE 随手记：退出 nvim（:wq / :q）后选合集；直接关窗也会自动保存草稿", vim.log.levels.INFO)
