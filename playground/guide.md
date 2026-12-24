@@ -25,7 +25,7 @@
 
 ## TUI 与随手记
 
-在终端里运行 `notee tui --root ~/notee-playground`：顶部合集 tab、卡片列表、`/` 搜索、`Enter` 进入只读阅读器（Markdown/Python 语法高亮、`Tab` 选链接、`Enter` 跳转、`b` 返回）、`e` 用外部编辑器修改、`q` 退出。
+在终端里运行 `notee tui --root ~/notee-playground` 直接进本库；在任意目录直接运行 `notee tui` 会先到工作区选择页（`/` 筛选、`a` 添加、`d` 移除登记、`r` 重扫、`Enter` 打开并恢复上次合集）。库内顶部合集 tab、卡片列表、`c` 合集跳转浮层、`w` 切工作区、`/` 搜索、`Enter` 进入只读阅读器（Markdown/Python 语法高亮、`Tab` 选链接、`Enter` 跳转、`b` 返回）、`e` 用外部编辑器修改、`q` 退出。
 `notee quick --root ~/notee-playground` 会在当前终端里用 nvim 写随手记，退出后选合集收纳。
 
 ## 定时触发与执行历史
