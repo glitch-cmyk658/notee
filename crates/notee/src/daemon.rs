@@ -235,18 +235,10 @@ pub fn run_triggers(root: Option<&Path>, json_mode: bool) -> Result<(), NoteeErr
             println!("（暂无 @trigger）");
         } else {
             for info in &list.triggers {
-                let when = info
-                    .next_run
-                    .clone()
-                    .unwrap_or_else(|| match info.status.as_str() {
-                        "fired" => "已触发".to_string(),
-                        "disabled" => "未启用".to_string(),
-                        "never" => "永不触发".to_string(),
-                        _ => "-".to_string(),
-                    });
+                let when = format!("{:<16}", info.next_run.as_deref().unwrap_or("—"));
                 let mut line = format!(
-                    "{when}  {:<7}  {}  [{}]",
-                    info.status, info.note, info.trigger
+                    "{when}  {:<8}  {} ({})  [{}]",
+                    info.status, info.title, info.note, info.trigger
                 );
                 if let Some(message) = &info.message {
                     line.push_str(&format!("  — {message}"));

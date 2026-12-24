@@ -267,5 +267,8 @@ pub fn list_triggers(root: &Path, now_ms: u64) -> Result<TriggerList, NoteeError
         }
     }
 
+    // Soonest upcoming first; fired/disabled/never keep vault order after them.
+    triggers.sort_by_key(|info| info.next_run_ms.unwrap_or(u64::MAX));
+
     Ok(TriggerList { triggers, warnings })
 }

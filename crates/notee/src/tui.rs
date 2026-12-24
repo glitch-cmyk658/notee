@@ -13,7 +13,9 @@ use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
 };
 use notee_core::vault::NoteRecord;
-use notee_core::{parse_links, LinkOccurrence, NoteeError, ResolutionStatus, Vault};
+use notee_core::{
+    list_triggers, parse_links, LinkOccurrence, NoteeError, ResolutionStatus, TriggerInfo, Vault,
+};
 use ratatui::backend::CrosstermBackend;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -226,6 +228,21 @@ struct CollectionPicker {
     selected: usize,
 }
 
+#[derive(Debug)]
+struct TriggerPicker {
+    entries: Vec<TriggerInfo>,
+    selected: usize,
+}
+
+impl TriggerPicker {
+    fn new(entries: Vec<TriggerInfo>) -> Self {
+        Self {
+            entries,
+            selected: 0,
+        }
+    }
+}
+
 struct App {
     root: PathBuf,
     vault: Vault,
@@ -238,6 +255,7 @@ struct App {
     search_input: Option<String>,
     reader: Option<ReaderState>,
     collection_picker: Option<CollectionPicker>,
+    trigger_picker: Option<TriggerPicker>,
     status: String,
     status_kind: MessageKind,
     body_height: usize,
@@ -257,6 +275,7 @@ impl App {
             search_input: None,
             reader: None,
             collection_picker: None,
+            trigger_picker: None,
             status: String::new(),
             status_kind: MessageKind::Info,
             body_height: 20,
@@ -521,6 +540,9 @@ impl App {
         if key.modifiers.contains(KeyModifiers::CONTROL) && matches!(key.code, KeyCode::Char('c')) {
             return Action::Quit;
         }
+        if self.trigger_picker.is_some() {
+            return self.handle_trigger_picker_key(key);
+        }
         if self.collection_picker.is_some() {
             return self.handle_collection_picker_key(key);
         }
@@ -535,6 +557,10 @@ impl App {
                 KeyCode::Char('c') => {
                     self.collection_picker = Some(CollectionPicker::default());
                     self.clear_status();
+                    return Action::None;
+                }
+                KeyCode::Char('t') => {
+                    self.open_trigger_picker();
                     return Action::None;
                 }
                 _ => {}
@@ -587,6 +613,136 @@ impl App {
             }
             _ => Action::None,
         }
+    }
+
+    fn open_trigger_picker(&mut self) {
+        match list_triggers(&self.root, notee_core::now_ms()) {
+            Ok(list) => {
+                self.trigger_picker = Some(TriggerPicker::new(list.triggers));
+                self.show_trigger_warning(&list.warnings);
+            }
+            Err(error) => {
+                self.set_status(format!("读取触发器失败：{error}"), MessageKind::Error);
+            }
+        }
+    }
+
+    fn refresh_trigger_picker(&mut self) {
+        let previous = self
+            .trigger_picker
+            .as_ref()
+            .map(|picker| picker.selected)
+            .unwrap_or(0);
+        match list_triggers(&self.root, notee_core::now_ms()) {
+            Ok(list) => {
+                if let Some(picker) = &mut self.trigger_picker {
+                    let last = list.triggers.len().saturating_sub(1);
+                    picker.selected = previous.min(last);
+                    picker.entries = list.triggers;
+                }
+                self.show_trigger_warning(&list.warnings);
+            }
+            Err(error) => {
+                self.set_status(format!("读取触发器失败：{error}"), MessageKind::Error);
+            }
+        }
+    }
+
+    fn show_trigger_warning(&mut self, warnings: &[String]) {
+        if let Some(warning) = warnings.first() {
+            self.set_status(format!("触发器警告：{warning}"), MessageKind::Warn);
+        } else {
+            self.clear_status();
+        }
+    }
+
+    fn handle_trigger_picker_key(&mut self, key: KeyEvent) -> Action {
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') => {
+                self.trigger_picker = None;
+                self.clear_status();
+                Action::None
+            }
+            KeyCode::Char('j') | KeyCode::Down => {
+                if let Some(picker) = &mut self.trigger_picker {
+                    let last = picker.entries.len().saturating_sub(1);
+                    picker.selected = (picker.selected + 1).min(last);
+                }
+                Action::None
+            }
+            KeyCode::Char('k') | KeyCode::Up => {
+                if let Some(picker) = &mut self.trigger_picker {
+                    picker.selected = picker.selected.saturating_sub(1);
+                }
+                Action::None
+            }
+            KeyCode::Char('g') => {
+                if let Some(picker) = &mut self.trigger_picker {
+                    picker.selected = 0;
+                }
+                Action::None
+            }
+            KeyCode::Char('G') => {
+                if let Some(picker) = &mut self.trigger_picker {
+                    picker.selected = picker.entries.len().saturating_sub(1);
+                }
+                Action::None
+            }
+            KeyCode::Char('r') => {
+                self.refresh_trigger_picker();
+                Action::None
+            }
+            KeyCode::Enter => {
+                self.open_selected_trigger_note();
+                Action::None
+            }
+            _ => Action::None,
+        }
+    }
+
+    fn open_selected_trigger_note(&mut self) {
+        let Some(info) = self
+            .trigger_picker
+            .as_ref()
+            .and_then(|picker| picker.entries.get(picker.selected))
+            .cloned()
+        else {
+            return;
+        };
+        let mut target = self.note_by_rel_path(&info.note);
+        if target.is_none() {
+            // The picker reads the vault fresh; the TUI list may have missed a
+            // note created or renamed on disk since it was loaded.
+            if let Ok(vault) = Vault::load(&self.root) {
+                let selected_path = self.selected_note().map(|note| note.abs_path.clone());
+                self.vault = vault;
+                self.rebuild_tabs();
+                self.refresh_visible(selected_path.as_deref());
+                target = self.note_by_rel_path(&info.note);
+            }
+        }
+        self.trigger_picker = None;
+        match target {
+            Some(note) => {
+                self.reader = Some(ReaderState::new(
+                    note.abs_path.clone(),
+                    note.title.clone(),
+                    note.text.clone(),
+                ));
+                self.clear_status();
+            }
+            None => {
+                self.set_status(format!("笔记不存在：{}", info.note), MessageKind::Error);
+            }
+        }
+    }
+
+    fn note_by_rel_path(&self, rel: &str) -> Option<NoteRecord> {
+        self.vault
+            .notes()
+            .iter()
+            .find(|note| note.rel_path.to_string_lossy() == rel)
+            .cloned()
     }
 
     fn handle_search_key(&mut self, key: KeyEvent) -> Action {
@@ -971,6 +1127,9 @@ impl App {
         if self.collection_picker.is_some() {
             self.render_collection_picker(frame);
         }
+        if self.trigger_picker.is_some() {
+            self.render_trigger_picker(frame);
+        }
     }
 
     fn render_collection_picker(&self, frame: &mut Frame) {
@@ -1026,6 +1185,125 @@ impl App {
         }
         let block = Block::bordered()
             .title(" 合集跳转 · Enter 切换 · Esc 取消 ")
+            .style(Style::default().bg(POPUP_BG));
+        frame.render_widget(Paragraph::new(lines).block(block), popup);
+    }
+
+    fn render_trigger_picker(&self, frame: &mut Frame) {
+        let Some(picker) = &self.trigger_picker else {
+            return;
+        };
+        let area = frame.area();
+        let width = area.width.saturating_sub(6).clamp(48, 96).min(area.width);
+        let height = (picker.entries.len() as u16 + 3)
+            .clamp(5, 18)
+            .min(area.height);
+        let x = area.x + area.width.saturating_sub(width) / 2;
+        let y = area.y + area.height.saturating_sub(height) / 2;
+        let popup = Rect::new(x, y, width, height);
+        frame.render_widget(Clear, popup);
+
+        let inner_width = width.saturating_sub(2) as usize;
+        let max_rows = height.saturating_sub(3).max(1) as usize;
+        let selected = picker.selected.min(picker.entries.len().saturating_sub(1));
+        let start = if selected >= max_rows {
+            selected + 1 - max_rows
+        } else {
+            0
+        };
+        let mut lines: Vec<Line> = Vec::new();
+        if picker.entries.is_empty() {
+            lines.push(Line::from(Span::styled(
+                "  （暂无 @trigger）",
+                Style::default().fg(Color::DarkGray),
+            )));
+        }
+        for (position, info) in picker.entries.iter().enumerate().skip(start).take(max_rows) {
+            let active = position == selected;
+            let base = if active {
+                Style::default().bg(SELECTED_BG)
+            } else {
+                Style::default()
+            };
+            let with_bg = |style: Style| if active { style.bg(SELECTED_BG) } else { style };
+            let prefix = if active { "▶ " } else { "  " };
+            let when = format!(
+                "{:<16}",
+                fit_width(info.next_run.as_deref().unwrap_or("—"), 16)
+            );
+            let status = format!("{:<8}", info.status);
+            let fixed = 2 + 16 + 2 + 8 + 2;
+            let remaining = inner_width.saturating_sub(fixed);
+            let expr = format!("[{}]", info.trigger);
+            let expr_width = display_width(&expr);
+            let (title_max, expr_max) = if remaining > expr_width + 2 {
+                (remaining - expr_width - 2, expr_width)
+            } else {
+                let expr_max = (remaining / 2).min(expr_width);
+                (remaining.saturating_sub(expr_max + 2), expr_max)
+            };
+            let raw_title = if info.title.trim().is_empty() {
+                info.note.as_str()
+            } else {
+                info.title.as_str()
+            };
+            let title = fit_width(raw_title, title_max);
+            let expr_text = fit_width(&expr, expr_max);
+            let gap_after_title = title_max.saturating_sub(display_width(&title)) + 2;
+            let trailing = inner_width.saturating_sub(
+                fixed + display_width(&title) + gap_after_title + display_width(&expr_text),
+            );
+            let title_style = if active {
+                base.fg(Color::Cyan).add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().add_modifier(Modifier::BOLD)
+            };
+            let status_style = match info.status.as_str() {
+                "armed" => Style::default().fg(Color::Cyan),
+                "fired" => Style::default().fg(Color::Green),
+                "disabled" => Style::default().fg(Color::Yellow),
+                "never" => Style::default().fg(Color::Red),
+                _ => Style::default(),
+            };
+            lines.push(Line::from(vec![
+                Span::styled(
+                    prefix,
+                    if active {
+                        base.fg(Color::Cyan)
+                    } else {
+                        Style::default().fg(Color::DarkGray)
+                    },
+                ),
+                Span::styled(when, with_bg(Style::default().fg(Color::Gray))),
+                Span::styled("  ", base),
+                Span::styled(status, with_bg(status_style)),
+                Span::styled("  ", base),
+                Span::styled(title, title_style),
+                Span::styled(" ".repeat(gap_after_title), base),
+                Span::styled(expr_text, with_bg(Style::default().fg(Color::DarkGray))),
+                Span::styled(" ".repeat(trailing), base),
+            ]));
+        }
+        if let Some(info) = picker.entries.get(selected) {
+            let mut detail = format!(" 笔记：{}", info.note);
+            if let Some(message) = &info.message {
+                detail.push_str(" · ");
+                detail.push_str(message);
+            }
+            let style = if info.message.is_some() {
+                Style::default().fg(Color::Yellow)
+            } else {
+                Style::default().fg(Color::DarkGray)
+            };
+            lines.push(Line::from(Span::styled(
+                fit_width(&detail, inner_width),
+                style,
+            )));
+        } else {
+            lines.push(Line::from(""));
+        }
+        let block = Block::bordered()
+            .title(" 触发器 · j/k 选择 · Enter 打开 · r 刷新 · Esc 关闭 ")
             .style(Style::default().bg(POPUP_BG));
         frame.render_widget(Paragraph::new(lines).block(block), popup);
     }
@@ -1172,7 +1450,7 @@ impl App {
             );
         } else {
             let help =
-                "←/→ 合集  j/k 选择  Enter 阅读  e 编辑  / 搜索  c 合集跳转  w 切工作区  q 退出";
+                "←/→ 合集 j/k 选择 Enter 阅读 e 编辑 / 搜索 c 合集跳转 t 触发器 w 工作区 q 退出";
             frame.render_widget(
                 Paragraph::new(Line::from(Span::styled(
                     fit_width(&format!(" {help}"), width),
@@ -1279,7 +1557,7 @@ impl App {
             Paragraph::new(Line::from(Span::styled(status_text, status_style))),
             status_area,
         );
-        let help = "j/k 滚动  PgUp/PgDn 翻页  Tab 选链接  Enter 跳转  b 返回  e 编辑  q 列表";
+        let help = "j/k 滚动 PgUp/PgDn 翻页 Tab 选链接 Enter 跳转 t 触发器 b 返回 e 编辑 q 列表";
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 fit_width(&format!(" {help}"), width),
@@ -3722,6 +4000,96 @@ mod tests {
         app.handle_key(key(KeyCode::Char('w')));
         assert_eq!(app.search_input.as_deref(), Some("w"));
         assert!(matches!(app.handle_key(key(KeyCode::Esc)), Action::None));
+    }
+
+    #[test]
+    fn trigger_picker_lists_sorts_refreshes_and_opens_notes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("vault");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join(".notee"), "").unwrap();
+        fs::write(
+            root.join("a.md"),
+            "# Note A\n@trigger every day 08:00\n@py\nprint(1)\n@end\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("b.md"),
+            "# Note B\n@trigger at 23:59\n@py\nprint(2)\n@end\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("c.md"),
+            "# Note C\n@input who\n@trigger cron=\"* * * * *\"\n@py\nprint(who)\n@end\n",
+        )
+        .unwrap();
+        let vault = Vault::load(&root).unwrap();
+        let mut app = App::new(root.clone(), vault);
+
+        assert!(matches!(
+            app.handle_key(key(KeyCode::Char('t'))),
+            Action::None
+        ));
+        let entries = &app.trigger_picker.as_ref().unwrap().entries;
+        assert_eq!(entries.len(), 3);
+        assert_eq!(entries[2].note, "c.md");
+        assert_eq!(entries[2].status, "disabled");
+        assert_eq!(entries[2].title, "Note C");
+        assert_eq!(entries[2].trigger, "cron=\"* * * * *\"");
+        assert!(entries[2].message.is_some());
+        let armed: Vec<(u64, &str)> = entries
+            .iter()
+            .filter_map(|info| info.next_run_ms.map(|next| (next, info.note.as_str())))
+            .collect();
+        assert_eq!(armed.len(), 2);
+        assert!(armed[0].0 <= armed[1].0);
+
+        app.handle_key(key(KeyCode::Char('j')));
+        assert_eq!(app.trigger_picker.as_ref().unwrap().selected, 1);
+        app.handle_key(key(KeyCode::Char('G')));
+        assert_eq!(app.trigger_picker.as_ref().unwrap().selected, 2);
+        app.handle_key(key(KeyCode::Char('g')));
+        assert_eq!(app.trigger_picker.as_ref().unwrap().selected, 0);
+
+        fs::write(
+            root.join("d.md"),
+            "# Note D\n@trigger every day 12:00\n@py\nprint(4)\n@end\n",
+        )
+        .unwrap();
+        app.handle_key(key(KeyCode::Char('r')));
+        assert_eq!(app.trigger_picker.as_ref().unwrap().entries.len(), 4);
+        assert_eq!(app.trigger_picker.as_ref().unwrap().selected, 0);
+
+        app.handle_key(key(KeyCode::Char('G')));
+        app.handle_key(key(KeyCode::Char('k')));
+        let target = app.trigger_picker.as_ref().unwrap().entries[2].note.clone();
+        assert!(matches!(app.handle_key(key(KeyCode::Enter)), Action::None));
+        assert!(app.trigger_picker.is_none());
+        let reader = app.reader.as_ref().unwrap();
+        assert_eq!(relative_to(&app.root, &reader.path), target);
+
+        // t works from the reader too; closing the picker keeps the reader open.
+        app.handle_key(key(KeyCode::Char('t')));
+        assert!(app.trigger_picker.is_some());
+        assert!(matches!(
+            app.handle_key(key(KeyCode::Char('q'))),
+            Action::None
+        ));
+        assert!(app.trigger_picker.is_none());
+        assert!(app.reader.is_some());
+    }
+
+    #[test]
+    fn trigger_picker_handles_empty_vault() {
+        let (_dir, mut app) = make_app();
+        app.handle_key(key(KeyCode::Char('t')));
+        let picker = app.trigger_picker.as_ref().unwrap();
+        assert!(picker.entries.is_empty());
+        assert!(matches!(app.handle_key(key(KeyCode::Enter)), Action::None));
+        assert!(app.trigger_picker.is_some());
+        app.handle_key(key(KeyCode::Esc));
+        assert!(app.trigger_picker.is_none());
+        assert!(app.reader.is_none());
     }
 
     #[test]

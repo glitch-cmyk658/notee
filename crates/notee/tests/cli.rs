@@ -266,6 +266,9 @@ fn cli_daemon_once_history_and_triggers() {
     assert_eq!(output.status.code(), Some(0));
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("cron=\"* * * * *\""), "stdout: {stdout}");
+    assert!(stdout.contains("Minutely"), "stdout: {stdout}");
+    assert!(stdout.contains("minutely.md"), "stdout: {stdout}");
+    assert!(stdout.contains("armed"), "stdout: {stdout}");
 }
 
 #[test]
