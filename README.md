@@ -83,34 +83,35 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [--json] <check|run|inspect|t
   run         编译并执行整篇笔记；--input KEY=VALUE 可重复
   inspect     只解析笔记并输出元数据（@input 必填/默认值、@query、@trigger、@output）
   links       输出库级链接索引（标题/合集/标题锚点/方案 A 解析/反向链接/链接统计）
-  tui         打开合集总览 / 只读链接阅读 / 外部编辑器（默认取 cwd 祖先里的 .notee，或 --root / NOTEE_ROOT）
+  tui         打开工作区选择页 / 合集总览 / 只读链接阅读 / 外部编辑器（任意目录都能运行；--root / NOTEE_ROOT / 库内 cwd 直接进库）
   quick       在当前终端用 nvim 写随手记，退出后弹合集选择（内部另有 pick-draft）
   daemon      常驻调度 @trigger；--once 只检查当前这一分钟并退出
   history     查看最近的执行历史；--limit N 限制条数（默认 20）
   triggers    列出库里的 @trigger、状态与下次运行时间
 ```
 
-- `run`/`check`/`inspect` 的 `--root` 默认取笔记祖先里最近的 `.notee` 目录，否则取笔记所在目录；`run` 要求笔记在库内。`tui`/`quick`/`daemon`/`history`/`triggers` 的库根取 `--root` → `NOTEE_ROOT` → cwd 祖先里的 `.notee`。
+- `run`/`check`/`inspect` 的 `--root` 默认取笔记祖先里最近的 `.notee` 目录，否则取笔记所在目录；`run` 要求笔记在库内。`quick`/`daemon`/`history`/`triggers`/`links` 的库根取 `--root` → `NOTEE_ROOT` → cwd 祖先里的 `.notee`。`tui` 优先取 `--root` → `NOTEE_ROOT` → cwd 祖先里的 `.notee` 直接进库；三者都没有时不再报错，而是打开**工作区选择页**（登记表 `~/.config/notee/config.json`，最近使用/上次合集 `~/.local/state/notee/state.json`，遵循 `XDG_CONFIG_HOME`/`XDG_STATE_HOME`；首次启动扫描 `$HOME` 下带 `.notee` 的库，之后按 `r` 重扫）。
 - 超时默认 30 秒；Unix 上超时会杀掉整个子进程组，非 Unix 只杀直接子进程。`@py` 输出通过临时文件捕获，不会因孙进程持有 stdout/stderr 而挂起。
 - 退出码：0 成功；1 解析/输入/编译/运行失败；2 命令行用法错误。
 - `--json` 输出单行 JSON。`run`/`check` 包含 `ok`、`command`、`note`、`blocks`、`stdout`、`stderr`、`exit_code`、`duration_ms`、`state_path`、`output_path`、`output_written`、`inputs`、`error`；`inspect` 包含 `title`、`blocks`、`collection`、`tags`、`inputs`（`name`/`required`/`default`/`line`）、`queries`（`var`/`collections`/`tags`/`sort`/`line`）、`triggers`、`output`；`links` 包含 `root`、`notes`（`path`/`rel_path`/`stem`/`title`/`collection`/`headings`/`preview`/`links`/`backlinks`）、`lookup`（`stems`/`titles`）和 `stats`（`collections`/`broken_links` 等），详见 DESIGN §5；`history`/`triggers` 输出对应列表；`daemon --once` 输出 `fired`/`warnings`，常驻 `daemon --json` 输出 JSON Lines 事件。`links --stdin-note NOTE` 会从 stdin 读取当前笔记全文作为该笔记的 overlay（编辑器未保存 buffer），只影响本次输出，不写回文件或缓存。各命令的 JSON 键集合由 `crates/notee/tests/contract.rs` 契约测试固定。
 
 ## TUI 与随手记（v0.3）
 
-`notee tui`（或 `notee tui --root ~/notes`）：
+`notee tui`（任意目录直接运行先到工作区选择页；库内运行或 `notee tui --root ~/notes` 直接进库）：
 
+- **工作区选择页**：列出登记过的库（最近打开在前，显示路径、笔记数、合集数、上次打开时间和上次合集）；`j/k`（或方向键）选择，`Enter` 进入并恢复上次合集；`/` 筛选；`a` 添加库路径（支持 `~`，目录需含 `.notee`）；`d` 移除登记（只解除登记，不删文件）；`r` 重新扫描 `$HOME` 下的 NoteE 库；`q` 退出；从库内按 `w` 打开时 `Esc`/`q` 返回当前库。打开过的库会自动登记。
 - **合集总览**：顶部横排合集 tab（当前合集粗体+下划线，其他细下划线），最后是 `未收纳`（没有 `@property collection` 的笔记）；下方笔记卡片显示标题、标签、相对时间和正文预览。
-- 键位：`←/→` 或 `h/l`（`Tab`/`Shift+Tab`）切换合集；`j/k`（或方向键）选择；`g/G` 首尾；`Enter` 打开只读阅读器；`e` 用 `$VISUAL`/`$EDITOR` 挂起编辑，退出后回到原位置并重新加载；`/` 搜索（在当前合集内按标题/路径/正文过滤，`Enter` 确认，`Esc` 清除）；`q` 退出。
+- 键位：`←/→` 或 `h/l`（`Tab`/`Shift+Tab`）切换合集；`c` 打开合集跳转浮层（输入过滤，`↑/↓` 选择，`Enter` 切换，`Esc` 取消）；`j/k`（或方向键）选择；`g/G` 首尾；`Enter` 打开只读阅读器；`e` 用 `$VISUAL`/`$EDITOR` 挂起编辑，退出后回到原位置并重新加载；`/` 搜索（在当前合集内按标题/路径/正文过滤，`Enter` 确认，`Esc` 清除）；`w` 切换到工作区选择页（`Esc` 返回当前库）；`q` 退出。阅读器里 `c`/`w` 同样可用。
 - **只读链接浏览与语法高亮**：阅读器里 `j/k` 滚动、`PgUp/PgDn` 翻页、`g/G` 首尾；Markdown 语法高亮（标题分级配色、粗体/斜体/删除线、行内代码、引用、列表/任务、围栏代码块）和 `@py`/Python 代码块轻量高亮（关键字/字符串/注释/数字）；`[[...]]` 高亮优先，`Tab`/`Shift+Tab` 在各链接间切换并自动滚动到它，状态行显示解析结果（目标/多义/坏链/缺标题），`Enter` 跟随链接，`b` 返回上一页，`q`/`Esc` 回列表；从链接跳到另一个合集的笔记后，回列表会自动切到那个合集并选中它。
 - **随手记**：`notee quick` 在当前终端里用**你自己的 nvim 配置**写草稿（`nvim/quick.lua` 只是通过 `-c` 叠加上去的自动保存与提示，不改配色/键位/插件；草稿 `.state/quick-draft.md` 每 250ms 及离开/失焦时自动保存）。退出 nvim（`:wq` / `:q`）后在同一终端里弹合集选择器（可新建合集，也可放未收纳）；`Esc` 跳过时草稿保留，下次 `quick` 继续编辑；选完合集后草稿变成库根下的新笔记（`@property collection="..."`），草稿清空。直接关掉终端窗口不会丢草稿（自动保存），下次继续。
 - 桌面/终端集成（可选）：NoteE 不绑定任何桌面环境、窗口管理器或终端模拟器。想用快捷键或浮窗，在系统设置/窗口管理器的快捷键里用你惯用的终端模拟器运行 `notee quick` 或 `notee tui` 即可（不同终端传命令的参数不同，例如有的用 `-e`，有的把命令直接跟在后面）：
 
   ```text
   <你的终端> -e notee quick --root /path/to/vault
-  <你的终端> -e notee tui --root /path/to/vault
+  <你的终端> -e notee tui
   ```
 
-  想让随手记以浮窗出现，就在自己使用的窗口管理器里给对应的终端窗口加浮动规则；这些都属于可选的个人桌面配置，不是 NoteE 的运行依赖。`notee quick` 需要在交互式终端里运行，它不是桌面窗口启动器。
+  `notee tui` 不带 `--root` 时会先到工作区选择页，从桌面任何位置按快捷键都能进；想直接进某个库就加 `--root`。想让随手记以浮窗出现，就在自己使用的窗口管理器里给对应的终端窗口加浮动规则；这些都属于可选的个人桌面配置，不是 NoteE 的运行依赖。`notee quick` 需要在交互式终端里运行，它不是桌面窗口启动器，库根仍需要 `--root`/`NOTEE_ROOT`/库内 cwd 之一。
 
 ## 定时触发 daemon 与执行历史（v0.4）
 

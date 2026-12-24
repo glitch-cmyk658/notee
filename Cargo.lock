@@ -800,6 +800,7 @@ dependencies = [
  "crossterm",
  "notee-core",
  "ratatui",
+ "serde",
  "serde_json",
  "tempfile",
  "unicode-width",

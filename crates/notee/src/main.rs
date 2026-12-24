@@ -15,6 +15,7 @@ mod daemon;
 mod links;
 mod quick;
 mod tui;
+mod workspace;
 
 #[derive(Parser, Debug)]
 #[command(
