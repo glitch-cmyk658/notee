@@ -695,11 +695,37 @@ impl App {
     }
 
     fn scroll_reader(&mut self, delta: isize) {
-        if let Some(reader) = &mut self.reader {
-            let next = (reader.scroll as isize + delta).max(0) as usize;
-            reader.scroll = next;
-            self.clear_status();
+        let (rows, current) = match &self.reader {
+            Some(reader) => (
+                reader
+                    .layout
+                    .as_ref()
+                    .map(|layout| layout.rows.len())
+                    .unwrap_or(0),
+                reader.scroll,
+            ),
+            None => return,
+        };
+        let max_scroll = rows.saturating_sub(self.body_height);
+        if max_scroll == 0 {
+            self.set_status("整篇笔记已全部显示，无需滚动", MessageKind::Info);
+            return;
         }
+        let current = current.min(max_scroll);
+        let next = (current as isize + delta).clamp(0, max_scroll as isize) as usize;
+        if next == current {
+            let message = if delta > 0 {
+                "已到底部"
+            } else {
+                "已在顶部"
+            };
+            self.set_status(message, MessageKind::Info);
+            return;
+        }
+        if let Some(reader) = self.reader.as_mut() {
+            reader.scroll = next;
+        }
+        self.clear_status();
     }
 
     fn cycle_reader_link(&mut self, delta: isize) {
@@ -3696,6 +3722,31 @@ mod tests {
         app.handle_key(key(KeyCode::Char('w')));
         assert_eq!(app.search_input.as_deref(), Some("w"));
         assert!(matches!(app.handle_key(key(KeyCode::Esc)), Action::None));
+    }
+
+    #[test]
+    fn reader_reports_when_content_fits_and_at_scroll_edges() {
+        let (_dir, mut app) = make_app();
+        app.body_height = 10;
+        app.handle_key(key(KeyCode::Enter));
+        app.reader.as_mut().unwrap().ensure_layout(80);
+        app.handle_key(key(KeyCode::Char('j')));
+        assert!(app.status.contains("无需滚动"), "{}", app.status);
+        app.handle_key(key(KeyCode::PageDown));
+        assert!(app.status.contains("无需滚动"), "{}", app.status);
+
+        app.body_height = 2;
+        app.handle_key(key(KeyCode::Char('j')));
+        assert!(app.reader.as_ref().unwrap().scroll > 0);
+        app.handle_key(key(KeyCode::Char('G')));
+        let bottom = app.reader.as_ref().unwrap().scroll;
+        app.handle_key(key(KeyCode::Char('j')));
+        assert_eq!(app.reader.as_ref().unwrap().scroll, bottom);
+        assert!(app.status.contains("到底部"), "{}", app.status);
+        app.handle_key(key(KeyCode::Char('g')));
+        app.handle_key(key(KeyCode::Char('k')));
+        assert_eq!(app.reader.as_ref().unwrap().scroll, 0);
+        assert!(app.status.contains("顶部"), "{}", app.status);
     }
 
     fn picker_entry(path: &str, valid: bool) -> WorkspaceEntry {
