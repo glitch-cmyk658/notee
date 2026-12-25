@@ -9,13 +9,16 @@ use notee_core::{
     check_note, inspect_note, resolve_root, run_note, CheckOptions, NoteInfo, NoteeError,
     RunOptions,
 };
+use serde::Serialize;
 use serde_json::json;
 
 mod daemon;
+mod highlight;
 mod links;
 mod notify;
 mod quick;
 mod tui;
+mod ui;
 mod workspace;
 
 #[derive(Parser, Debug)]
@@ -93,6 +96,7 @@ enum Command {
     },
 }
 
+#[derive(Serialize)]
 struct Outcome {
     ok: bool,
     command: &'static str,
@@ -109,78 +113,65 @@ struct Outcome {
     error: Option<String>,
 }
 
+fn fail(command: &str, error: &NoteeError, json_mode: bool) -> ExitCode {
+    if json_mode {
+        let payload = json!({
+            "ok": false,
+            "command": command,
+            "error": {"kind": error.kind(), "message": error.to_string()},
+        });
+        println!(
+            "{}",
+            serde_json::to_string(&payload).unwrap_or_else(|_| "{\"ok\":false}".into())
+        );
+    } else {
+        eprintln!("notee: {error}");
+    }
+    ExitCode::from(1)
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    let root = cli.root.as_deref();
     let direct = match &cli.command {
-        Command::Tui => Some(("tui", tui::run(cli.root.as_deref()))),
-        Command::Quick => Some(("quick", quick::run_quick(cli.root.as_deref()))),
-        Command::PickDraft => Some(("pick-draft", quick::run_pick_draft(cli.root.as_deref()))),
+        Command::Tui => Some(("tui", tui::run(root))),
+        Command::Quick => Some(("quick", quick::run_quick(root))),
+        Command::PickDraft => Some(("pick-draft", quick::run_pick_draft(root))),
         Command::Daemon { once } => Some((
             "daemon",
             timeout_duration(&cli).and_then(|timeout| {
-                daemon::run_daemon(cli.root.as_deref(), *once, cli.json, &cli.python, timeout)
+                daemon::run_daemon(root, *once, cli.json, &cli.python, timeout)
             }),
         )),
-        Command::Inspect { note } => {
-            Some(("inspect", run_inspect(cli.root.as_deref(), note, cli.json)))
+        Command::Inspect { note } => Some(("inspect", run_inspect(root, note, cli.json))),
+        Command::History { limit } => {
+            Some(("history", daemon::run_history(root, *limit, cli.json)))
         }
-        Command::History { limit } => Some((
-            "history",
-            daemon::run_history(cli.root.as_deref(), *limit, cli.json),
-        )),
-        Command::Triggers => Some((
-            "triggers",
-            daemon::run_triggers(cli.root.as_deref(), cli.json),
-        )),
+        Command::Triggers => Some(("triggers", daemon::run_triggers(root, cli.json))),
         Command::Links { stdin_note } => Some((
             "links",
-            links::run_links(cli.root.as_deref(), stdin_note.as_deref(), cli.json),
+            links::run_links(root, stdin_note.as_deref(), cli.json),
         )),
         _ => None,
     };
-    if let Some((command_name, result)) = direct {
+    if let Some((name, result)) = direct {
         return match result {
             Ok(()) => ExitCode::SUCCESS,
-            Err(error) => {
-                if cli.json {
-                    let payload = json!({
-                        "ok": false,
-                        "command": command_name,
-                        "error": {
-                            "kind": error.kind(),
-                            "message": error.to_string(),
-                        },
-                    });
-                    println!(
-                        "{}",
-                        serde_json::to_string(&payload)
-                            .unwrap_or_else(|_| "{\"ok\":false}".to_string())
-                    );
-                } else {
-                    eprintln!("notee: {error}");
-                }
-                ExitCode::from(1)
-            }
+            Err(error) => fail(name, &error, cli.json),
         };
     }
-    let json_mode = cli.json;
-    let command_name = match &cli.command {
+    let name = match &cli.command {
         Command::Check { .. } => "check",
         Command::Run { .. } => "run",
-        Command::Tui
-        | Command::Quick
-        | Command::PickDraft
-        | Command::Inspect { .. }
-        | Command::Daemon { .. }
-        | Command::History { .. }
-        | Command::Triggers
-        | Command::Links { .. } => unreachable!(),
+        _ => unreachable!("direct commands are handled before execute"),
     };
-
     match execute(&cli) {
         Ok(outcome) => {
-            if json_mode {
-                print_json(&outcome);
+            if cli.json {
+                println!(
+                    "{}",
+                    serde_json::to_string(&outcome).unwrap_or_else(|_| "{}".into())
+                );
             } else {
                 print_human(&outcome);
             }
@@ -190,26 +181,7 @@ fn main() -> ExitCode {
                 ExitCode::from(1)
             }
         }
-        Err(error) => {
-            if json_mode {
-                let payload = json!({
-                    "ok": false,
-                    "command": command_name,
-                    "error": {
-                        "kind": error.kind(),
-                        "message": error.to_string(),
-                    },
-                });
-                println!(
-                    "{}",
-                    serde_json::to_string(&payload)
-                        .unwrap_or_else(|_| "{\"ok\":false}".to_string())
-                );
-            } else {
-                eprintln!("notee: {error}");
-            }
-            ExitCode::from(1)
-        }
+        Err(error) => fail(name, &error, cli.json),
     }
 }
 
@@ -333,13 +305,6 @@ fn print_note_info(info: &NoteInfo) {
     if let Some(output) = &info.output {
         println!("output: {output}");
     }
-    if let Some(notify) = &info.notify {
-        if notify.is_empty() {
-            println!("notify: (default body from stdout first line)");
-        } else {
-            println!("notify: {notify}");
-        }
-    }
 }
 
 fn timeout_duration(cli: &Cli) -> Result<Duration, NoteeError> {
@@ -385,26 +350,4 @@ fn print_human(outcome: &Outcome) {
             eprintln!("notee: {error}");
         }
     }
-}
-
-fn print_json(outcome: &Outcome) {
-    let payload = json!({
-        "ok": outcome.ok,
-        "command": outcome.command,
-        "note": outcome.note,
-        "blocks": outcome.blocks,
-        "stdout": outcome.stdout,
-        "stderr": outcome.stderr,
-        "exit_code": outcome.exit_code,
-        "duration_ms": outcome.duration_ms,
-        "state_path": outcome.state_path,
-        "output_path": outcome.output_path,
-        "output_written": outcome.output_written,
-        "inputs": outcome.inputs,
-        "error": outcome.error,
-    });
-    println!(
-        "{}",
-        serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string())
-    );
 }

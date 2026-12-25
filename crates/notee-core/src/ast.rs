@@ -8,8 +8,6 @@ pub struct Document {
     pub property: NoteProperty,
     pub triggers: Vec<Trigger>,
     pub output: Option<String>,
-    /// `@notify` body; `Some("")` for a bare `@notify` (derive from stdout).
-    pub notify: Option<String>,
     pub title: Option<String>,
 }
 

@@ -27,40 +27,34 @@ impl std::error::Error for ParseError {}
 
 struct BlockBuilder {
     lang: String,
-    opener_line: usize,
     start_line: usize,
     lines: Vec<String>,
 }
 
-/// Parse an notee Markdown note.
-///
-/// Directives must start at column 0. Lines inside Markdown fenced code blocks
-/// (``` or ~~~) are ignored by the directive parser. A line starting with `\@`
-/// is treated as ordinary prose (the backslash escapes the directive).
+/// Parse an NoteE Markdown note. Directives start at column 0; lines inside
+/// Markdown fences are ignored, and `\@` escapes a literal directive line.
 pub fn parse_note(source: &str) -> Result<Document, ParseError> {
     parse_note_with(source, true)
 }
 
-/// Best-effort parse used by the editor link index. Recoverable directive
-/// errors are ignored so a note that is halfway through an edit still
-/// contributes its title, collection, headings and wikilinks.
+/// Best-effort parse for the editor link index: recoverable directive errors
+/// are ignored so a half-edited note still has a title, collection and links.
 pub fn parse_note_lenient(source: &str) -> Document {
     parse_note_with(source, false).unwrap_or_default()
 }
 
 fn parse_note_with(source: &str, strict: bool) -> Result<Document, ParseError> {
-    let lines: Vec<&str> = source.lines().collect();
     let mut doc = Document::default();
     let mut title: Option<String> = None;
     let mut fence: Option<(char, usize)> = None;
     let mut code: Option<BlockBuilder> = None;
 
-    for (idx, raw_line) in lines.iter().enumerate() {
+    for (idx, raw_line) in source.lines().enumerate() {
         let line_no = idx + 1;
         let line = if idx == 0 {
             raw_line.strip_prefix('\u{feff}').unwrap_or(raw_line)
         } else {
-            *raw_line
+            raw_line
         };
 
         if let Some(builder) = code.as_mut() {
@@ -77,38 +71,35 @@ fn parse_note_with(source: &str, strict: bool) -> Result<Document, ParseError> {
             }
             continue;
         }
-
         if let Some((ch, len)) = fence {
             if is_fence_close(line, ch, len) {
                 fence = None;
             }
             continue;
         }
-
-        if let Some((ch, len)) = detect_fence_open(line) {
-            fence = Some((ch, len));
+        if let Some(open) = detect_fence_open(line) {
+            fence = Some(open);
             continue;
         }
 
-        if let Some(directive_body) = line.strip_prefix('@') {
-            let (keyword, rest) = split_directive(directive_body);
+        if let Some(body) = line.strip_prefix('@') {
+            let (keyword, rest) = match body.find(char::is_whitespace) {
+                Some(i) => (&body[..i], &body[i..]),
+                None => (body, ""),
+            };
             let result = match keyword {
-                "py" => {
-                    if !rest.trim().is_empty() {
-                        Err(ParseError::new(
-                            line_no,
-                            "`@py` takes no arguments in v0.1; write a bare `@py` line",
-                        ))
-                    } else {
-                        code = Some(BlockBuilder {
-                            lang: "py".to_string(),
-                            opener_line: line_no,
-                            start_line: line_no + 1,
-                            lines: Vec::new(),
-                        });
-                        Ok(())
-                    }
+                "py" if rest.trim().is_empty() => {
+                    code = Some(BlockBuilder {
+                        lang: "py".to_string(),
+                        start_line: line_no + 1,
+                        lines: Vec::new(),
+                    });
+                    Ok(())
                 }
+                "py" => Err(ParseError::new(
+                    line_no,
+                    "`@py` takes no arguments in v0.1; write a bare `@py` line",
+                )),
                 "end" => Err(ParseError::new(
                     line_no,
                     "unexpected `@end` outside a code block",
@@ -118,7 +109,6 @@ fn parse_note_with(source: &str, strict: bool) -> Result<Document, ParseError> {
                 "property" => parse_property(&mut doc, rest, line_no),
                 "trigger" => parse_trigger(&mut doc, rest, line_no),
                 "output" => parse_output(&mut doc, rest, line_no),
-                "notify" => parse_notify(&mut doc, rest, line_no),
                 "" => Err(ParseError::new(
                     line_no,
                     "stray `@` at start of line (escape it as `\\@`)",
@@ -137,7 +127,6 @@ fn parse_note_with(source: &str, strict: bool) -> Result<Document, ParseError> {
             }
             continue;
         }
-
         if title.is_none() {
             title = title_from_line(line);
         }
@@ -145,19 +134,18 @@ fn parse_note_with(source: &str, strict: bool) -> Result<Document, ParseError> {
 
     if let Some(builder) = code {
         let error = ParseError::new(
-            builder.opener_line,
+            builder.start_line.saturating_sub(1),
             format!("unclosed `@{}` code block (missing `@end`)", builder.lang),
         );
         if strict {
             return Err(error);
         }
     }
-
     doc.title = title;
     Ok(doc)
 }
 
-/// Note title with the file stem as fallback (shared by index, execution, and inspect).
+/// Note title with the file stem as fallback (shared by index, execution, inspect).
 pub fn note_title(doc: &Document, path: &Path) -> String {
     doc.title
         .clone()
@@ -169,13 +157,6 @@ pub fn note_title(doc: &Document, path: &Path) -> String {
         })
 }
 
-fn split_directive(body: &str) -> (&str, &str) {
-    match body.find(char::is_whitespace) {
-        Some(idx) => (&body[..idx], &body[idx..]),
-        None => (body, ""),
-    }
-}
-
 fn detect_fence_open(line: &str) -> Option<(char, usize)> {
     let trimmed = line.trim_start();
     let ch = trimmed.chars().next()?;
@@ -183,11 +164,7 @@ fn detect_fence_open(line: &str) -> Option<(char, usize)> {
         return None;
     }
     let count = trimmed.chars().take_while(|&c| c == ch).count();
-    if count >= 3 {
-        Some((ch, count))
-    } else {
-        None
-    }
+    (count >= 3).then_some((ch, count))
 }
 
 fn is_fence_close(line: &str, ch: char, len: usize) -> bool {
@@ -201,10 +178,9 @@ fn title_from_line(line: &str) -> Option<String> {
     if trimmed.is_empty() {
         return None;
     }
-    let unescaped = match trimmed.strip_prefix("\\@") {
-        Some(rest) => format!("@{rest}"),
-        None => trimmed.to_string(),
-    };
+    let unescaped = trimmed
+        .strip_prefix("\\@")
+        .map_or_else(|| trimmed.to_string(), |rest| format!("@{rest}"));
     let text = unescaped.trim();
     let hashes = text.chars().take_while(|&c| c == '#').count();
     let candidate = if hashes > 0
@@ -212,123 +188,23 @@ fn title_from_line(line: &str) -> Option<String> {
         && text
             .chars()
             .nth(hashes)
-            .map(|c| c.is_whitespace())
+            .map(char::is_whitespace)
             .unwrap_or(false)
     {
         text[hashes..].trim()
     } else {
         text
     };
-    if candidate.is_empty() {
-        None
-    } else {
-        Some(candidate.to_string())
-    }
+    (!candidate.is_empty()).then(|| candidate.to_string())
 }
 
-/// Split directive arguments on whitespace, keeping quoted strings (and any
-/// whitespace inside them) as part of the current token. Quotes are preserved
-/// in the raw tokens and removed later by `unquote`.
+/// Split directive arguments on whitespace, preserving quoted strings and
+/// allowing natural spaces after list commas (`tag="a", "b"`).
 fn tokenize_args(input: &str, line: usize) -> Result<Vec<String>, ParseError> {
     let mut tokens = Vec::new();
     let mut current = String::new();
     let mut in_quotes = false;
-    let mut has_content = false;
     let mut chars = input.chars();
-
-    while let Some(c) = chars.next() {
-        if c == '"' {
-            in_quotes = !in_quotes;
-            current.push(c);
-            has_content = true;
-        } else if c == '\\' && in_quotes {
-            current.push(c);
-            match chars.next() {
-                Some(next) => current.push(next),
-                None => {
-                    return Err(ParseError::new(
-                        line,
-                        "trailing backslash inside quoted string",
-                    ))
-                }
-            }
-            has_content = true;
-        } else if c.is_whitespace() && !in_quotes {
-            if has_content || !current.is_empty() {
-                tokens.push(std::mem::take(&mut current));
-                has_content = false;
-            }
-        } else {
-            current.push(c);
-            has_content = true;
-        }
-    }
-
-    if in_quotes {
-        return Err(ParseError::new(line, "unterminated quoted string"));
-    }
-    if has_content || !current.is_empty() {
-        tokens.push(current);
-    }
-    Ok(tokens)
-}
-
-/// Remove surrounding double quotes and process simple backslash escapes.
-/// Bare values are returned as-is.
-fn unquote(raw: &str, line: usize) -> Result<String, ParseError> {
-    let s = raw.trim();
-    if s.starts_with('"') {
-        if s.len() < 2 || !s.ends_with('"') {
-            return Err(ParseError::new(line, "unterminated quoted string"));
-        }
-        let inner = &s[1..s.len() - 1];
-        let mut out = String::new();
-        let mut chars = inner.chars();
-        while let Some(c) = chars.next() {
-            if c == '\\' {
-                match chars.next() {
-                    Some('"') => out.push('"'),
-                    Some('\\') => out.push('\\'),
-                    Some('n') => out.push('\n'),
-                    Some('t') => out.push('\t'),
-                    Some(other) => {
-                        out.push('\\');
-                        out.push(other);
-                    }
-                    None => {
-                        return Err(ParseError::new(
-                            line,
-                            "trailing backslash inside quoted string",
-                        ))
-                    }
-                }
-            } else if c == '"' {
-                return Err(ParseError::new(
-                    line,
-                    "unexpected `\"` inside quoted string (escape it as `\\\"`)",
-                ));
-            } else {
-                out.push(c);
-            }
-        }
-        Ok(out)
-    } else if s.ends_with('"') {
-        Err(ParseError::new(line, "stray `\"` at end of value"))
-    } else {
-        Ok(s.to_string())
-    }
-}
-
-fn split_list(raw: &str, line: usize) -> Result<Vec<String>, ParseError> {
-    let s = raw.trim();
-    if s.is_empty() {
-        return Err(ParseError::new(line, "empty value list"));
-    }
-    let mut parts = Vec::new();
-    let mut current = String::new();
-    let mut in_quotes = false;
-    let mut chars = s.chars();
-
     while let Some(c) = chars.next() {
         match c {
             '"' => {
@@ -336,16 +212,88 @@ fn split_list(raw: &str, line: usize) -> Result<Vec<String>, ParseError> {
                 current.push(c);
             }
             '\\' if in_quotes => {
-                current.push('\\');
-                match chars.next() {
-                    Some(next) => current.push(next),
-                    None => {
-                        return Err(ParseError::new(
-                            line,
-                            "trailing backslash inside quoted string",
-                        ))
+                current.push(c);
+                let next = chars.next().ok_or_else(|| {
+                    ParseError::new(line, "trailing backslash inside quoted string")
+                })?;
+                current.push(next);
+            }
+            c if c.is_whitespace() && !in_quotes => {
+                if !current.ends_with(',') && !current.is_empty() {
+                    tokens.push(std::mem::take(&mut current));
+                }
+            }
+            c => current.push(c),
+        }
+    }
+    if in_quotes {
+        return Err(ParseError::new(line, "unterminated quoted string"));
+    }
+    if !current.is_empty() {
+        tokens.push(current);
+    }
+    Ok(tokens)
+}
+
+fn unquote(raw: &str, line: usize) -> Result<String, ParseError> {
+    let s = raw.trim();
+    if !s.starts_with('"') {
+        return if s.ends_with('"') {
+            Err(ParseError::new(line, "stray `\"` at end of value"))
+        } else {
+            Ok(s.to_string())
+        };
+    }
+    if s.len() < 2 || !s.ends_with('"') {
+        return Err(ParseError::new(line, "unterminated quoted string"));
+    }
+    let mut out = String::new();
+    let mut chars = s[1..s.len() - 1].chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                let next = chars.next().ok_or_else(|| {
+                    ParseError::new(line, "trailing backslash inside quoted string")
+                })?;
+                match next {
+                    'n' => out.push('\n'),
+                    't' => out.push('\t'),
+                    '\\' => out.push('\\'),
+                    other => {
+                        out.push('\\');
+                        out.push(other);
                     }
                 }
+            }
+            '"' => {
+                return Err(ParseError::new(
+                    line,
+                    "unexpected `\"` inside quoted string (escape it as `\\\"`)",
+                ))
+            }
+            c => out.push(c),
+        }
+    }
+    Ok(out)
+}
+
+fn split_list(raw: &str, line: usize) -> Result<Vec<String>, ParseError> {
+    let mut parts = Vec::new();
+    let mut current = String::new();
+    let mut in_quotes = false;
+    let mut chars = raw.trim().chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => {
+                in_quotes = !in_quotes;
+                current.push(c);
+            }
+            '\\' if in_quotes => {
+                current.push(c);
+                let next = chars.next().ok_or_else(|| {
+                    ParseError::new(line, "trailing backslash inside quoted string")
+                })?;
+                current.push(next);
             }
             ',' if !in_quotes => {
                 let piece = current.trim();
@@ -358,7 +306,6 @@ fn split_list(raw: &str, line: usize) -> Result<Vec<String>, ParseError> {
             _ => current.push(c),
         }
     }
-
     if in_quotes {
         return Err(ParseError::new(line, "unterminated quoted string"));
     }
@@ -375,7 +322,7 @@ fn parse_kv<'a>(
     line: usize,
     directive: &str,
 ) -> Result<(&'a str, &'a str), ParseError> {
-    let (key, raw_value) = token.split_once('=').ok_or_else(|| {
+    let (key, value) = token.split_once('=').ok_or_else(|| {
         ParseError::new(
             line,
             format!("`{directive}` expects key=value arguments, got `{token}`"),
@@ -388,32 +335,33 @@ fn parse_kv<'a>(
             format!("`{directive}` has an empty key in `{token}`"),
         ));
     }
-    Ok((key, raw_value.trim()))
+    Ok((key, value.trim()))
 }
 
 fn validate_ident(name: &str, line: usize, what: &str) -> Result<(), ParseError> {
     let mut chars = name.chars();
-    let valid_first = matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_');
-    if !valid_first || !chars.all(|c| c.is_ascii_alphanumeric() || c == '_') {
-        return Err(ParseError::new(
+    let ok = matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if ok {
+        Ok(())
+    } else {
+        Err(ParseError::new(
             line,
             format!(
                 "invalid {what} `{name}` (use an ASCII identifier: letter or _ first, then letters/digits/_)"
             ),
-        ));
+        ))
     }
-    Ok(())
 }
 
 fn parse_input(doc: &mut Document, rest: &str, line: usize) -> Result<(), ParseError> {
     let tokens = tokenize_args(rest, line)?;
-    if tokens.len() != 1 {
+    let [raw] = tokens.as_slice() else {
         return Err(ParseError::new(
             line,
             "`@input` expects one name, optionally `name=\"default\"`",
         ));
-    }
-    let raw = &tokens[0];
+    };
     let (name, default) = match raw.split_once('=') {
         Some((name, raw_default)) => (name.trim(), Some(unquote(raw_default, line)?)),
         None => (raw.trim(), None),
@@ -462,7 +410,7 @@ fn parse_property(doc: &mut Document, rest: &str, line: usize) -> Result<(), Par
                 return Err(ParseError::new(
                     line,
                     format!("unknown `@property` key `{other}` (supported: collection, tag)"),
-                ));
+                ))
             }
         }
     }
@@ -479,56 +427,54 @@ fn parse_query(doc: &mut Document, rest: &str, line: usize) -> Result<(), ParseE
     if doc.queries.iter().any(|query| query.var == var) {
         return Err(ParseError::new(line, format!("duplicate `@query {var}`")));
     }
-
-    let tokens = tokenize_args(conditions.trim(), line)?;
     let mut filter = QueryFilter::default();
-    let mut seen_collection = false;
-    let mut seen_tag = false;
-    let mut seen_sort = false;
-
-    for token in tokens {
+    let (mut seen_col, mut seen_tag, mut seen_sort) = (false, false, false);
+    for token in tokenize_args(conditions.trim(), line)? {
         let (key, raw) = parse_kv(&token, line, "@query")?;
+        let duplicate = |seen: &mut bool, name: &str| -> Result<(), ParseError> {
+            if std::mem::replace(seen, true) {
+                Err(ParseError::new(
+                    line,
+                    format!("duplicate `{name}` condition in `@query`"),
+                ))
+            } else {
+                Ok(())
+            }
+        };
         match key {
             "collection" => {
-                if seen_collection {
-                    return Err(ParseError::new(
-                        line,
-                        "duplicate `collection` condition in `@query`",
-                    ));
-                }
-                seen_collection = true;
+                duplicate(&mut seen_col, "collection")?;
                 filter.collections = split_list(raw, line)?;
             }
             "tag" => {
-                if seen_tag {
-                    return Err(ParseError::new(
-                        line,
-                        "duplicate `tag` condition in `@query`",
-                    ));
-                }
-                seen_tag = true;
+                duplicate(&mut seen_tag, "tag")?;
                 filter.tags = split_list(raw, line)?;
             }
             "sort" => {
-                if seen_sort {
-                    return Err(ParseError::new(
-                        line,
-                        "duplicate `sort` condition in `@query`",
-                    ));
-                }
-                seen_sort = true;
-                let value = unquote(raw, line)?;
-                filter.sort = parse_sort(&value, line)?;
+                duplicate(&mut seen_sort, "sort")?;
+                filter.sort = match unquote(raw, line)?.as_str() {
+                    "-mtime" => SortOrder::MtimeDesc,
+                    "mtime" => SortOrder::MtimeAsc,
+                    "title" => SortOrder::TitleAsc,
+                    "-title" => SortOrder::TitleDesc,
+                    "path" => SortOrder::PathAsc,
+                    "-path" => SortOrder::PathDesc,
+                    other => {
+                        return Err(ParseError::new(
+                            line,
+                            format!("unknown sort `{other}` (supported: -mtime, mtime, title, -title, path, -path)"),
+                        ))
+                    }
+                };
             }
             other => {
                 return Err(ParseError::new(
                     line,
                     format!("unknown `@query` key `{other}` (supported: collection, tag, sort)"),
-                ));
+                ))
             }
         }
     }
-
     doc.queries.push(QueryDecl {
         var: var.to_string(),
         filter,
@@ -537,40 +483,23 @@ fn parse_query(doc: &mut Document, rest: &str, line: usize) -> Result<(), ParseE
     Ok(())
 }
 
-fn parse_sort(value: &str, line: usize) -> Result<SortOrder, ParseError> {
-    match value {
-        "-mtime" => Ok(SortOrder::MtimeDesc),
-        "mtime" => Ok(SortOrder::MtimeAsc),
-        "title" => Ok(SortOrder::TitleAsc),
-        "-title" => Ok(SortOrder::TitleDesc),
-        "path" => Ok(SortOrder::PathAsc),
-        "-path" => Ok(SortOrder::PathDesc),
-        other => Err(ParseError::new(
-            line,
-            format!(
-                "unknown sort `{other}` (supported: -mtime, mtime, title, -title, path, -path)"
-            ),
-        )),
-    }
-}
-
 fn parse_output(doc: &mut Document, rest: &str, line: usize) -> Result<(), ParseError> {
     let tokens = tokenize_args(rest, line)?;
-    if tokens.len() != 1 {
+    let [token] = tokens.as_slice() else {
         return Err(ParseError::new(
             line,
             "`@output` expects one relative path (quote it if it contains spaces)",
         ));
-    }
-    let value = unquote(&tokens[0], line)?;
+    };
+    let value = unquote(token, line)?;
     if value.is_empty() {
         return Err(ParseError::new(line, "`@output` path cannot be empty"));
     }
-    let path = std::path::Path::new(&value);
+    let path = Path::new(&value);
     if path.is_absolute()
-        || path.components().any(|component| {
+        || path.components().any(|c| {
             matches!(
-                component,
+                c,
                 std::path::Component::ParentDir
                     | std::path::Component::RootDir
                     | std::path::Component::Prefix(_)
@@ -591,96 +520,49 @@ fn parse_output(doc: &mut Document, rest: &str, line: usize) -> Result<(), Parse
 
 fn parse_trigger(doc: &mut Document, rest: &str, line: usize) -> Result<(), ParseError> {
     let tokens = tokenize_args(rest, line)?;
-    if tokens.is_empty() {
-        return Err(ParseError::new(
-            line,
-            "`@trigger` expects `at HH:MM`, `every day HH:MM`, or `cron=\"...\"`",
-        ));
-    }
-
-    let trigger = if tokens[0] == "at" {
-        if tokens.len() != 2 {
+    let trigger = match tokens.as_slice() {
+        [cmd, time] if cmd == "at" => {
+            let time = unquote(time, line)?;
+            validate_time(&time, line)?;
+            Trigger::At(time)
+        }
+        [cmd, day, time] if cmd == "every" && day == "day" => {
+            let time = unquote(time, line)?;
+            validate_time(&time, line)?;
+            Trigger::EveryDay(time)
+        }
+        [one] if one.starts_with("cron=") => {
+            let expr = unquote(&one["cron=".len()..], line)?;
+            validate_cron(&expr, line)?;
+            Trigger::Cron(expr)
+        }
+        [cmd, expr] if cmd == "cron" => {
+            let expr = unquote(expr, line)?;
+            validate_cron(&expr, line)?;
+            Trigger::Cron(expr)
+        }
+        [] => {
             return Err(ParseError::new(
                 line,
-                "`@trigger at` expects exactly one HH:MM time",
-            ));
+                "`@trigger` expects `at HH:MM`, `every day HH:MM`, or `cron=\"...\"`",
+            ))
         }
-        let time = unquote(&tokens[1], line)?;
-        validate_time(&time, line)?;
-        Trigger::At(time)
-    } else if tokens[0] == "every" {
-        if tokens.len() != 3 || tokens[1] != "day" {
-            return Err(ParseError::new(
-                line,
-                "`@trigger every` expects `every day HH:MM`",
-            ));
-        }
-        let time = unquote(&tokens[2], line)?;
-        validate_time(&time, line)?;
-        Trigger::EveryDay(time)
-    } else if tokens.len() == 1 && tokens[0].starts_with("cron=") {
-        let raw = &tokens[0]["cron=".len()..];
-        let expr = unquote(raw, line)?;
-        validate_cron(&expr, line)?;
-        Trigger::Cron(expr)
-    } else if tokens[0] == "cron" {
-        if tokens.len() != 2 {
-            return Err(ParseError::new(
-                line,
-                "`@trigger cron` expects one quoted cron expression",
-            ));
-        }
-        let expr = unquote(&tokens[1], line)?;
-        validate_cron(&expr, line)?;
-        Trigger::Cron(expr)
-    } else {
-        return Err(ParseError::new(
+        _ => return Err(ParseError::new(
             line,
             "unsupported `@trigger` form (use `at HH:MM`, `every day HH:MM`, or `cron=\"...\"`)",
-        ));
+        )),
     };
-
     doc.triggers.push(trigger);
     Ok(())
 }
 
-fn parse_notify(doc: &mut Document, rest: &str, line: usize) -> Result<(), ParseError> {
-    if doc.notify.is_some() {
-        return Err(ParseError::new(line, "duplicate `@notify` directive"));
-    }
-    let text = rest.trim();
-    let value = if text.is_empty() {
-        String::new()
-    } else {
-        unquote(text, line)?
-    };
-    doc.notify = Some(value);
-    Ok(())
-}
-
 fn validate_time(time: &str, line: usize) -> Result<(), ParseError> {
-    let (hour, minute) = time
-        .split_once(':')
-        .ok_or_else(|| ParseError::new(line, format!("invalid time `{time}` (expected HH:MM)")))?;
-    if minute.contains(':') {
-        return Err(ParseError::new(
-            line,
-            format!("invalid time `{time}` (expected HH:MM)"),
-        ));
-    }
-    let hour: u32 = hour
-        .parse()
-        .map_err(|_| ParseError::new(line, format!("invalid hour in time `{time}`")))?;
-    let minute: u32 = minute
-        .parse()
-        .map_err(|_| ParseError::new(line, format!("invalid minute in time `{time}`")))?;
-    if hour > 23 || minute > 59 {
-        return Err(ParseError::new(
-            line,
-            format!("time `{time}` is out of range (HH 0-23, MM 0-59)"),
-        ));
-    }
-    Ok(())
+    let parsed = time.split_once(':').and_then(|(h, m)| {
+        let hour: u32 = h.parse().ok()?;
+        let minute: u32 = m.parse().ok()?;
+        (hour <= 23 && minute <= 59 && !m.contains(':')).then_some(())
+    });
+    parsed.ok_or_else(|| ParseError::new(line, format!("invalid time `{time}` (expected HH:MM)")))
 }
 
 fn validate_cron(expr: &str, line: usize) -> Result<(), ParseError> {

@@ -1,14 +1,10 @@
 local M = {}
 
 local ns = vim.api.nvim_create_namespace("notee_output")
-local output = { buf = nil, win = nil }
+local output = {}
 
 local function cfg()
   return require("notee").config
-end
-
-local function echo(msg, hl, history)
-  vim.api.nvim_echo({ { msg, hl or "Comment" } }, history or false, {})
 end
 
 local function error_msg(msg)
@@ -16,15 +12,16 @@ local function error_msg(msg)
 end
 
 local function error_text(data)
-  if type(data) == "table" then
-    local err = data.error
-    if type(err) == "table" then
-      return err.message or tostring(err)
-    elseif type(err) == "string" then
-      return err
-    end
+  local err = type(data) == "table" and data.error or nil
+  if type(err) == "table" then
+    return err.message or tostring(err)
   end
-  return nil
+  return type(err) == "string" and err or nil
+end
+
+local function decode(stdout)
+  local ok, data = pcall(vim.json.decode, stdout or "")
+  return ok and type(data) == "table" and data or nil
 end
 
 --- Ask the Rust CLI to parse a note (single source of truth for metadata).
@@ -33,22 +30,18 @@ function M.inspect(note_path, root)
   if vim.fn.executable(bin) ~= 1 then
     return nil, ("找不到可执行文件 `%s`（检查 PATH）"):format(bin)
   end
-  local args = { bin }
-  if root and root ~= "" then
-    vim.list_extend(args, { "--root", root })
-  end
-  vim.list_extend(args, { "--json", "inspect", note_path })
+  local args = root and root ~= "" and { bin, "--root", root, "--json", "inspect", note_path }
+    or { bin, "--json", "inspect", note_path }
   local ok, result = pcall(function()
     return vim.system(args, { text = true }):wait()
   end)
   if not ok then
     return nil, "无法启动 notee: " .. tostring(result)
   end
-  local decode_ok, data = pcall(vim.json.decode, result.stdout or "")
-  if not decode_ok or type(data) ~= "table" then
-    local detail = (result.stderr and result.stderr ~= "") and result.stderr
-      or ("exit " .. tostring(result.code))
-    return nil, "inspect 输出无法解析: " .. detail
+  local data = decode(result.stdout)
+  if not data then
+    return nil, "inspect 输出无法解析: "
+      .. ((result.stderr and result.stderr ~= "") and result.stderr or ("exit " .. tostring(result.code)))
   end
   if data.ok ~= true then
     return nil, error_text(data) or result.stderr or ("exit " .. tostring(result.code))
@@ -56,7 +49,6 @@ function M.inspect(note_path, root)
   return data
 end
 
---- Required `@input` names, parsed by `notee inspect --json`.
 function M.required_inputs(note_path, root)
   local data, err = M.inspect(note_path, root)
   if not data then
@@ -66,79 +58,73 @@ function M.required_inputs(note_path, root)
   for _, input in ipairs(data.inputs or {}) do
     if input.required == true and type(input.name) == "string" and not seen[input.name] then
       seen[input.name] = true
-      table.insert(names, input.name)
+      names[#names + 1] = input.name
     end
   end
   return names
 end
 
-local function ensure_output_buf()
+local function output_buf()
   if output.buf and vim.api.nvim_buf_is_valid(output.buf) then
     return output.buf
   end
   local buf = vim.api.nvim_create_buf(false, true)
-  vim.bo[buf].buftype = "nofile"
-  vim.bo[buf].bufhidden = "hide"
-  vim.bo[buf].swapfile = false
-  vim.bo[buf].modifiable = false
-  vim.bo[buf].buflisted = false
-  vim.bo[buf].filetype = "notee-output"
-  vim.keymap.set("n", "q", function()
-    M.clear()
-  end, { buffer = buf, nowait = true, desc = "NoteE: 关闭输出" })
-  vim.keymap.set("n", "<Esc>", function()
-    M.clear()
-  end, { buffer = buf, nowait = true, desc = "NoteE: 关闭输出" })
+  vim.bo[buf].buftype, vim.bo[buf].bufhidden, vim.bo[buf].swapfile = "nofile", "hide", false
+  vim.bo[buf].modifiable, vim.bo[buf].buflisted, vim.bo[buf].filetype = false, false, "notee-output"
+  for _, key in ipairs({ "q", "<Esc>" }) do
+    vim.keymap.set("n", key, function()
+      M.clear()
+    end, { buffer = buf, nowait = true, desc = "NoteE: 关闭输出" })
+  end
   output.buf = buf
   return buf
 end
 
 local function show_output(lines, header_hl)
-  local outbuf = ensure_output_buf()
-  vim.bo[outbuf].modifiable = true
-  vim.api.nvim_buf_set_lines(outbuf, 0, -1, false, lines)
-  vim.bo[outbuf].modifiable = false
-  vim.api.nvim_buf_clear_namespace(outbuf, ns, 0, -1)
-  if #lines > 0 and #lines[1] > 0 then
-    vim.api.nvim_buf_set_extmark(outbuf, ns, 0, 0, {
+  local buf = output_buf()
+  vim.bo[buf].modifiable = true
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+  vim.bo[buf].modifiable = false
+  vim.api.nvim_buf_clear_namespace(buf, ns, 0, -1)
+  if #lines[1] > 0 then
+    vim.api.nvim_buf_set_extmark(buf, ns, 0, 0, {
       end_row = 0,
       end_col = #lines[1],
       hl_group = header_hl,
       priority = 10,
     })
   end
-
   local src_win = vim.api.nvim_get_current_win()
   local win = output.win
-  if not (win and vim.api.nvim_win_is_valid(win) and vim.api.nvim_win_get_buf(win) == outbuf) then
-    local wins = vim.fn.win_findbuf(outbuf)
-    if #wins > 0 then
-      win = wins[1]
-    else
+  if not (win and vim.api.nvim_win_is_valid(win) and vim.api.nvim_win_get_buf(win) == buf) then
+    win = vim.fn.win_findbuf(buf)[1]
+    if not win then
       vim.cmd("botright " .. tostring(cfg().output_height or 12) .. "split")
       win = vim.api.nvim_get_current_win()
-      vim.api.nvim_win_set_buf(win, outbuf)
+      vim.api.nvim_win_set_buf(win, buf)
       if vim.api.nvim_win_is_valid(src_win) then
         vim.api.nvim_set_current_win(src_win)
       end
     end
     output.win = win
   end
-
-  vim.wo[win].number = false
-  vim.wo[win].relativenumber = false
-  vim.wo[win].signcolumn = "no"
-  vim.wo[win].foldcolumn = "0"
-  vim.wo[win].wrap = true
-  vim.wo[win].linebreak = true
-  vim.wo[win].spell = false
-  vim.wo[win].list = false
-  vim.wo[win].cursorline = false
-  local max_height = math.max(3, vim.o.lines - 3)
+  for opt, value in pairs({
+    number = false,
+    relativenumber = false,
+    signcolumn = "no",
+    foldcolumn = "0",
+    wrap = true,
+    linebreak = true,
+    spell = false,
+    list = false,
+    cursorline = false,
+  }) do
+    vim.wo[win][opt] = value
+  end
   pcall(
     vim.api.nvim_win_set_height,
     win,
-    math.max(3, math.min(cfg().output_height or 12, max_height))
+    math.max(3, math.min(cfg().output_height or 12, math.max(3, vim.o.lines - 3)))
   )
 end
 
@@ -149,9 +135,8 @@ local function quickfix_items(note_path, stderr)
   local lines = vim.split(stderr, "\n", { plain = true })
   local summary = ""
   for i = #lines, 1, -1 do
-    local line = lines[i]:match("^%s*(.-)%s*$")
-    if line ~= "" then
-      summary = line
+    summary = lines[i]:match("^%s*(.-)%s*$")
+    if summary ~= "" then
       break
     end
   end
@@ -159,39 +144,23 @@ local function quickfix_items(note_path, stderr)
     return {}
   end
   local real_note = vim.uv.fs_realpath(note_path) or vim.fs.normalize(note_path)
-  local items = {}
-  local seen = {}
+  local items, seen = {}, {}
   for _, line in ipairs(lines) do
     local path, lnum = line:match('File "([^"]+)", line (%d+)')
-    if path then
-      local real_path = vim.uv.fs_realpath(path) or vim.fs.normalize(path)
-      if real_path == real_note and not seen[lnum] then
-        seen[lnum] = true
-        table.insert(items, {
-          filename = note_path,
-          lnum = tonumber(lnum),
-          col = 1,
-          text = summary,
-          type = "E",
-        })
-      end
+    if path and (vim.uv.fs_realpath(path) or vim.fs.normalize(path)) == real_note and not seen[lnum] then
+      seen[lnum] = true
+      items[#items + 1] = { filename = note_path, lnum = tonumber(lnum), col = 1, text = summary, type = "E" }
     end
   end
   if #items == 0 then
-    table.insert(items, {
-      filename = note_path,
-      lnum = 1,
-      col = 1,
-      text = summary,
-      type = "E",
-    })
+    items[1] = { filename = note_path, lnum = 1, col = 1, text = summary, type = "E" }
   end
   return items
 end
 
 local function handle_result(ctx, command, result)
-  local ok_json, data = pcall(vim.json.decode, result.stdout or "")
-  if not ok_json or type(data) ~= "table" then
+  local data = decode(result.stdout)
+  if not data then
     local lines = {
       ("NoteE %s · FAILED · exit %s · %s"):format(
         command,
@@ -199,66 +168,49 @@ local function handle_result(ctx, command, result)
         vim.fn.fnamemodify(ctx.note_path, ":t")
       ),
     }
-    if result.stdout and result.stdout ~= "" then
-      vim.list_extend(lines, vim.split(result.stdout, "\n", { plain = true }))
-    end
-    if result.stderr and result.stderr ~= "" then
-      vim.list_extend(lines, vim.split(result.stderr, "\n", { plain = true }))
+    for _, text in ipairs({ result.stdout, result.stderr }) do
+      if text and text ~= "" then
+        vim.list_extend(lines, vim.split(text, "\n", { plain = true }))
+      end
     end
     show_output(lines, "NoteeOutputErr")
     error_msg(("NoteE: %s failed (exit %s)"):format(command, tostring(result.code)))
     return
   end
 
-  local ok = data.ok == true
-  local err = data.error
-  if type(err) == "table" then
-    err = err.message
-  end
-  local name = vim.fn.fnamemodify(ctx.note_path, ":t")
-  local parts = { "NoteE " .. command }
-  if ok then
-    table.insert(parts, "ok")
-  else
-    table.insert(parts, "FAILED")
-  end
+  local ok, err = data.ok == true, error_text(data)
+  local parts = { "NoteE " .. command, ok and "ok" or "FAILED" }
   if data.blocks ~= nil then
-    table.insert(parts, tostring(data.blocks) .. " block(s)")
+    parts[#parts + 1] = tostring(data.blocks) .. " block(s)"
   end
   if data.duration_ms ~= nil then
-    table.insert(parts, tostring(data.duration_ms) .. " ms")
+    parts[#parts + 1] = tostring(data.duration_ms) .. " ms"
   end
   if ok and command == "run" and data.output_written and data.output_path then
-    table.insert(parts, "→ " .. vim.fn.fnamemodify(data.output_path, ":~:."))
+    parts[#parts + 1] = "→ " .. vim.fn.fnamemodify(data.output_path, ":~:.")
   end
-  table.insert(parts, name)
-  local header = table.concat(parts, " · ")
-
-  local lines = { header, "" }
-  local body_added = false
-  local function add_section(label, text)
+  parts[#parts + 1] = vim.fn.fnamemodify(ctx.note_path, ":t")
+  local lines, body_added = { table.concat(parts, " · "), "" }, false
+  local function add(label, text)
     if text and text ~= "" then
       if body_added then
-        table.insert(lines, "")
+        lines[#lines + 1] = ""
       end
       if label then
-        table.insert(lines, label)
+        lines[#lines + 1] = label
       end
       vim.list_extend(lines, vim.split(text, "\n", { plain = true }))
       body_added = true
     end
   end
-
-  add_section(nil, data.stdout)
-  add_section("-- stderr --", data.stderr)
+  add(nil, data.stdout)
+  add("-- stderr --", data.stderr)
   if not ok and err and err ~= "" then
-    add_section(nil, "notee: " .. err)
+    add(nil, "notee: " .. err)
   end
   if not body_added and ok then
-    body_added = true
-    table.insert(lines, "(no output)")
+    lines[#lines + 1] = "(no output)"
   end
-
   if not ok then
     local items = quickfix_items(ctx.note_path, data.stderr)
     if #items > 0 then
@@ -266,16 +218,13 @@ local function handle_result(ctx, command, result)
         title = "NoteE: " .. vim.fn.fnamemodify(ctx.note_path, ":~:."),
         items = items,
       })
-      table.insert(lines, "")
-      table.insert(lines, ("-- quickfix: %d error(s) · :copen --"):format(#items))
+      lines[#lines + 1] = ""
+      lines[#lines + 1] = ("-- quickfix: %d error(s) · :copen --"):format(#items)
     end
   end
-
   show_output(lines, ok and "NoteeOutputOk" or "NoteeOutputErr")
   if not ok then
-    error_msg(
-      ("NoteE: %s failed%s"):format(command, err and err ~= "" and (" · " .. err) or "")
-    )
+    error_msg(("NoteE: %s failed%s"):format(command, err and err ~= "" and (" · " .. err) or ""))
   end
 end
 
@@ -298,14 +247,10 @@ local function prepare(buf)
       return nil
     end
   end
-  return {
-    buf = buf,
-    root = vim.b[buf].notee_root,
-    note_path = path,
-  }
+  return { buf = buf, root = vim.b[buf].notee_root, note_path = path }
 end
 
-local function run_command(ctx, command, extra_args)
+local function run_command(ctx, command, extra)
   local bin = cfg().bin or "notee"
   if vim.fn.executable(bin) ~= 1 then
     error_msg(("NoteE: 找不到可执行文件 `%s`（检查 PATH）"):format(bin))
@@ -321,10 +266,10 @@ local function run_command(ctx, command, extra_args)
     command,
     ctx.note_path,
   }
-  if extra_args then
-    vim.list_extend(args, extra_args)
+  if extra then
+    vim.list_extend(args, extra)
   end
-  echo(("NoteE: %s…"):format(command), "Comment", false)
+  vim.api.nvim_echo({ { ("NoteE: %s…"):format(command), "Comment" } }, false, {})
   local ok, err = pcall(vim.system, args, { text = true }, function(result)
     vim.schedule(function()
       handle_result(ctx, command, result)
@@ -336,8 +281,7 @@ local function run_command(ctx, command, extra_args)
 end
 
 function M.run_current()
-  local buf = vim.api.nvim_get_current_buf()
-  local ctx = prepare(buf)
+  local ctx = prepare(vim.api.nvim_get_current_buf())
   if not ctx then
     return
   end
@@ -348,29 +292,24 @@ function M.run_current()
   end
   local extra = {}
   for _, name in ipairs(names) do
-    local value = vim.fn.input(name .. ": ")
-    table.insert(extra, "--input")
-    table.insert(extra, name .. "=" .. value)
+    vim.list_extend(extra, { "--input", name .. "=" .. vim.fn.input(name .. ": ") })
   end
   run_command(ctx, "run", extra)
 end
 
 function M.check_current()
   local ctx = prepare(vim.api.nvim_get_current_buf())
-  if not ctx then
-    return
+  if ctx then
+    run_command(ctx, "check", nil)
   end
-  run_command(ctx, "check", nil)
 end
 
 function M.clear()
-  local win = output.win
-  local buf = output.buf
-  if win and vim.api.nvim_win_is_valid(win) then
-    pcall(vim.api.nvim_win_close, win, true)
+  if output.win and vim.api.nvim_win_is_valid(output.win) then
+    pcall(vim.api.nvim_win_close, output.win, true)
   end
-  if buf and vim.api.nvim_buf_is_valid(buf) then
-    pcall(vim.api.nvim_buf_delete, buf, { force = true })
+  if output.buf and vim.api.nvim_buf_is_valid(output.buf) then
+    pcall(vim.api.nvim_buf_delete, output.buf, { force = true })
   end
   output.win, output.buf = nil, nil
   local qf = vim.fn.getqflist({ title = 1 })

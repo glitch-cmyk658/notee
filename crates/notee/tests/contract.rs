@@ -387,7 +387,6 @@ const INSPECT_KEYS: &[&str] = &[
     "queries",
     "triggers",
     "output",
-    "notify",
 ];
 
 #[test]
@@ -398,7 +397,7 @@ fn contract_inspect_run_check_and_error_shapes() {
     let note = root.join("note.md");
     write(
         &note,
-        "# Contract\n@property collection=\"测试\" tag=\"t\"\n@input who\n@input date=\"2026-12-23\"\n@query work = collection=\"测试\" sort=title\n@trigger every day 08:00\n@output out/report.md\n@notify 测试通知\n@py\nprint(f\"hello {who}\")\n@end\n",
+        "# Contract\n@property collection=\"测试\" tag=\"t\"\n@input who\n@input date=\"2026-12-23\"\n@query work = collection=\"测试\" sort=title\n@trigger every day 08:00\n@output out/report.md\n@py\nprint(f\"hello {who}\")\n@end\n",
     );
 
     let output = run_notee(root, &["--json", "inspect", note.to_str().unwrap()]);
@@ -421,7 +420,6 @@ fn contract_inspect_run_check_and_error_shapes() {
     );
     assert!(inspect_obj["triggers"].is_array());
     assert!(inspect_obj["output"].is_string());
-    assert_eq!(inspect_obj["notify"], "测试通知");
 
     let output = run_notee(
         root,

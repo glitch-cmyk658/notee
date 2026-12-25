@@ -89,11 +89,11 @@ local function buf_map_desc(bufnr, lhs)
     end
     return nil
 end
-check(buf_map_desc(buf, "K") == "NoteE: 预览链接", "NoteE K mapping installed at attach")
-vim.keymap.set("n", "K", function() end, { buffer = buf, desc = "foreign mapping" })
+check(buf_map_desc(buf, "<CR>") == "NoteE: 打开链接", "NoteE K mapping installed at attach")
+vim.keymap.set("n", "<CR>", function() end, { buffer = buf, desc = "foreign mapping" })
 vim.api.nvim_exec_autocmds("CursorMoved", { buffer = buf })
 check(
-    buf_map_desc(buf, "K") == "foreign mapping",
+    buf_map_desc(buf, "<CR>") == "foreign mapping",
     "CursorMoved no longer re-applies NoteE keymaps"
 )
 local fake_lsp_group = vim.api.nvim_create_augroup("NoteeTestLsp", { clear = true })
@@ -101,17 +101,17 @@ vim.api.nvim_create_autocmd("LspAttach", {
     group = fake_lsp_group,
     callback = function(args)
         vim.schedule(function()
-            vim.keymap.set("n", "K", function() end, { buffer = args.buf, desc = "fake lsp hover" })
+            vim.keymap.set("n", "<CR>", function() end, { buffer = args.buf, desc = "fake lsp hover" })
         end)
     end,
 })
 vim.api.nvim_exec_autocmds("LspAttach", { buffer = buf })
 local restored = vim.wait(1000, function()
-    return buf_map_desc(buf, "K") == "NoteE: 预览链接"
+    return buf_map_desc(buf, "<CR>") == "NoteE: 打开链接"
 end, 10)
 check(
     restored,
-    "scheduled LSP keymaps are re-applied after LspAttach: " .. tostring(buf_map_desc(buf, "K"))
+    "scheduled LSP keymaps are re-applied after LspAttach: " .. tostring(buf_map_desc(buf, "<CR>"))
 )
 vim.api.nvim_del_augroup_by_name("NoteeTestLsp")
 
@@ -157,22 +157,6 @@ local kept = links.filter_marksman_diagnostics(buf, fake_diags)
 check(#kept == 1 and kept[1].message:find("'missing'", 1, true) ~= nil, "marksman filter drops resolved link diagnostics only")
 
 set_cursor_on("[[Beta]]", 4)
-links.update_hover(buf)
-check(
-    type(vim.b[buf].notee_hover) == "string" and vim.b[buf].notee_hover:find("Beta Note", 1, true),
-    "hover shows target title: " .. tostring(vim.b[buf].notee_hover)
-)
-
-check(links.preview_at_cursor(buf) == true, "preview_at_cursor returns true")
-local preview_win = nil
-for _, win in ipairs(vim.api.nvim_list_wins()) do
-    if vim.api.nvim_win_get_config(win).relative ~= "" then
-        preview_win = win
-    end
-end
-check(preview_win ~= nil, "preview floating window opened")
-links.close_floats()
-
 check(links.jump_at_cursor(buf) == true, "jump_at_cursor returns true")
 check(
     vim.fn.fnamemodify(vim.api.nvim_buf_get_name(0), ":t") == "beta.md",

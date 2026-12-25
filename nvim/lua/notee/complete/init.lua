@@ -1,27 +1,12 @@
 local M = {}
 
-local suppress_until = 0
-local suppress_keys = false
-local setup_done = false
-local show_pending = false
+local suppress_until, suppress_keys, setup_done, show_pending = 0, false, false, false
 
 local function trim(s)
   return (s:gsub("^%s+", ""):gsub("%s+$", ""))
 end
 
-local function first_after(line, from, needles)
-  local best = nil
-  for _, needle in ipairs(needles) do
-    local s = line:find(needle, from, true)
-    if s and (not best or s < best) then
-      best = s
-    end
-  end
-  return best
-end
-
---- Parse the wikilink being edited before the cursor.
---- `row` is 1-based (Neovim cursor row), `col` is a 0-based byte offset.
+--- Parse the wikilink being edited before byte column `col` (0-based, `row` 1-based).
 function M.context(buf, row, col)
   buf = buf or vim.api.nvim_get_current_buf()
   if not vim.api.nvim_buf_is_valid(buf) then
@@ -31,65 +16,43 @@ function M.context(buf, row, col)
     if vim.api.nvim_get_current_buf() ~= buf then
       return nil
     end
-    local cursor = vim.api.nvim_win_get_cursor(0)
-    row, col = cursor[1], cursor[2]
+    row, col = unpack(vim.api.nvim_win_get_cursor(0))
   end
   local line = vim.api.nvim_buf_get_lines(buf, row - 1, row, false)[1]
   if not line then
     return nil
   end
-  local prefix = line:sub(1, col)
-  local start = nil
-  local init = 1
+  local start, init = nil, 1
   while true do
-    local s = prefix:find("[[", init, true)
+    local s = line:sub(1, col):find("[[", init, true)
     if not s then
       break
     end
-    start = s
-    init = s + 1
+    start, init = s, s + 1
   end
   if not start then
     return nil
   end
   local inner = line:sub(start + 2, col)
-  if inner:find("]]", 1, true) or inner:find("[[", 1, true) then
+  if inner:find("]]", 1, true) or inner:find("[[", 1, true) or inner:find("|", 1, true) then
     return nil
   end
-  if inner:find("|", 1, true) then
-    return nil
-  end
-
   local has_close = line:find("]]", col + 1, true) ~= nil
   local hash = inner:find("#", 1, true)
-  if hash then
-    local target = trim(inner:sub(1, hash - 1))
-    local boundary = first_after(line, col + 1, { "|", "]]" })
-    local end_col = boundary and (boundary - 1) or col
-    return {
-      kind = "heading",
-      target = target,
-      prefix = inner:sub(hash + 1),
-      -- Replace from right after `[[` so whitespace around `#` is normalized.
-      start_col = start + 1,
-      end_col = end_col,
-      add_closing = (not has_close) and boundary == nil,
-      link_start = start,
-      line = line,
-      row = row,
-      col = col,
-    }
+  local boundary = nil
+  for _, needle in ipairs(hash and { "|", "]]" } or { "#", "|", "]]" }) do
+    local s = line:find(needle, col + 1, true)
+    if s and (not boundary or s < boundary) then
+      boundary = s
+    end
   end
-
-  local boundary = first_after(line, col + 1, { "#", "|", "]]" })
-  local end_col = boundary and (boundary - 1) or col
   return {
-    kind = "file",
-    target = nil,
-    prefix = inner,
+    kind = hash and "heading" or "file",
+    target = hash and trim(inner:sub(1, hash - 1)) or nil,
+    prefix = hash and inner:sub(hash + 1) or inner,
     start_col = start + 1,
-    end_col = end_col,
-    add_closing = (not has_close) and boundary == nil,
+    end_col = boundary and boundary - 1 or col,
+    add_closing = not has_close and boundary == nil,
     link_start = start,
     line = line,
     row = row,
@@ -97,20 +60,10 @@ function M.context(buf, row, col)
   }
 end
 
-local function make_item(ctx, text, label_details)
-  local new_text = text
-  if ctx.kind == "heading" then
-    if ctx.target and ctx.target ~= "" then
-      new_text = ctx.target .. "#" .. text
-    else
-      new_text = "#" .. text
-    end
-  end
-  local data = nil
-  if ctx.add_closing then
-    new_text = new_text .. "]]"
-    data = { notee_auto_close = 2 }
-  end
+local function make_item(ctx, text, details)
+  local new_text = ctx.kind == "heading"
+      and ((ctx.target and ctx.target ~= "") and (ctx.target .. "#" .. text) or ("#" .. text))
+    or text
   local item = {
     label = text,
     filterText = text,
@@ -118,52 +71,43 @@ local function make_item(ctx, text, label_details)
     kind = vim.lsp.protocol.CompletionItemKind.Text,
     insertTextFormat = vim.lsp.protocol.InsertTextFormat.PlainText,
     textEdit = {
-      newText = new_text,
+      newText = ctx.add_closing and (new_text .. "]]") or new_text,
       range = {
         start = { line = ctx.row - 1, character = ctx.start_col },
         ["end"] = { line = ctx.row - 1, character = ctx.end_col },
       },
     },
+    labelDetails = details,
+    data = ctx.add_closing and { notee_auto_close = 2 } or nil,
   }
-  if label_details then
-    item.labelDetails = label_details
-  end
-  if data then
-    item.data = data
-  end
   return item
 end
 
 local function file_items(buf, ctx)
   local root = vim.b[buf].notee_root
-  if not root then
-    return {}
-  end
-  local links = require("notee.links")
-  local index = links.index_for(root)
+  local index = root and require("notee.links").index_for(root)
   if not index then
     return {}
   end
-  local counts = {}
-  for _, entry in ipairs(index.notes or {}) do
-    local key = entry.stem:lower()
-    counts[key] = (counts[key] or 0) + 1
-  end
   local current_name = vim.api.nvim_buf_get_name(buf)
   local current = current_name ~= "" and vim.fs.normalize(vim.fn.fnamemodify(current_name, ":p")) or nil
-  local root_norm = vim.fs.normalize(root)
+  local counts, root_norm = {}, vim.fs.normalize(root)
+  for _, e in ipairs(index.notes or {}) do
+    local k = e.stem:lower()
+    counts[k] = (counts[k] or 0) + 1
+  end
   local items, seen = {}, {}
-  for _, entry in ipairs(index.notes or {}) do
-    local path = vim.fs.normalize(entry.path)
+  for _, e in ipairs(index.notes or {}) do
+    local path = vim.fs.normalize(e.path)
     if path ~= current and not seen[path] then
       seen[path] = true
       local details = nil
-      if (counts[entry.stem:lower()] or 0) > 1 then
-        local rel = entry.rel_path or path:sub(#root_norm + 2)
+      if (counts[e.stem:lower()] or 0) > 1 then
+        local rel = e.rel_path or path:sub(#root_norm + 2)
         local dir = vim.fs.dirname(rel)
         details = { description = dir ~= "." and dir or rel }
       end
-      table.insert(items, make_item(ctx, entry.stem, details))
+      items[#items + 1] = make_item(ctx, e.stem, details)
     end
   end
   table.sort(items, function(a, b)
@@ -177,57 +121,64 @@ local function heading_items(buf, ctx)
   if not root then
     return {}
   end
-  local links = require("notee.links")
-  local headings = links.headings_for(root, trim(ctx.target or ""), buf)
   local items, seen = {}, {}
-  for _, heading in ipairs(headings) do
-    local text = type(heading) == "table" and heading.text or heading
+  for _, h in ipairs(require("notee.links").headings_for(root, trim(ctx.target or ""), buf)) do
+    local text = type(h) == "table" and h.text or h
     if text and text ~= "" and not seen[text] then
       seen[text] = true
-      table.insert(items, make_item(ctx, text))
+      items[#items + 1] = make_item(ctx, text)
     end
   end
   return items
 end
 
---- Completion items for the wikilink under/around the cursor.
 function M.items(buf, row, col)
   buf = buf or vim.api.nvim_get_current_buf()
-  if not vim.b[buf].notee_attached then
-    return {}
-  end
-  local ctx = M.context(buf, row, col)
+  local ctx = vim.b[buf].notee_attached and M.context(buf, row, col) or nil
   if not ctx then
     return {}
   end
-  if ctx.kind == "heading" then
-    return heading_items(buf, ctx)
-  end
-  return file_items(buf, ctx)
+  return ctx.kind == "heading" and heading_items(buf, ctx) or file_items(buf, ctx)
 end
 
---- True when the given position is inside an open wikilink in a NoteE note buffer.
 function M.active_at(buf, row, col)
   buf = buf or vim.api.nvim_get_current_buf()
-  if not vim.api.nvim_buf_is_valid(buf) or not vim.b[buf].notee_attached then
-    return false
-  end
-  if not vim.bo[buf].filetype:match("^markdown") then
-    return false
-  end
-  return M.context(buf, row, col) ~= nil
+  return vim.api.nvim_buf_is_valid(buf)
+    and vim.b[buf].notee_attached
+    and vim.bo[buf].filetype:match("^markdown")
+    and M.context(buf, row, col) ~= nil
 end
 
---- True when the cursor is inside an open wikilink in a NoteE note buffer.
 function M.active(buf)
   return M.active_at(buf)
 end
 
---- Avoid re-opening the menu during/right after accepting an item.
 function M.suppress(ms)
-  local now = (vim.uv or vim.loop).now()
-  suppress_until = math.max(suppress_until, now + (ms or 150))
+  suppress_until = math.max(suppress_until, (vim.uv or vim.loop).now() + (ms or 150))
   suppress_keys = true
+end
+
+local function maybe_show()
+  local now = (vim.uv or vim.loop).now()
+  if show_pending or vim.fn.mode() ~= "i" or suppress_keys or now < suppress_until or not M.active() then
+    return
+  end
+  show_pending = true
+  vim.schedule(function()
+    show_pending = false
+    local now2 = (vim.uv or vim.loop).now()
+    if vim.fn.mode() ~= "i" or suppress_keys or now2 < suppress_until or not M.active() then
+      return
+    end
+    local ok, blink = pcall(require, "blink.cmp")
+    if not ok then
+      return
+    end
+    local vis_ok, visible = pcall(blink.is_menu_visible)
+    if not (vis_ok and visible) then
+      pcall(blink.show, { providers = { "notee" } })
+    end
+  end)
 end
 
 function M.setup()
@@ -236,57 +187,13 @@ function M.setup()
   end
   setup_done = true
   local group = vim.api.nvim_create_augroup("NoteeComplete", { clear = true })
-  -- 接受补全之后，直到用户真的再敲下一个字符/重新进入插入模式前，都不自动弹回菜单。
-  -- （有些插件/Neovim 会在接受后补发一次 TextChangedI。）
   vim.api.nvim_create_autocmd({ "InsertCharPre", "InsertEnter", "InsertLeave" }, {
     group = group,
     callback = function()
-      suppress_keys = false
-      suppress_until = 0
+      suppress_keys, suppress_until = false, 0
     end,
   })
-  vim.api.nvim_create_autocmd({ "TextChangedI", "CursorMovedI" }, {
-    group = group,
-    callback = function()
-      if vim.fn.mode() ~= "i" then
-        return
-      end
-      local now = (vim.uv or vim.loop).now()
-      if suppress_keys or now < suppress_until then
-        return
-      end
-      local buf = vim.api.nvim_get_current_buf()
-      if not M.active(buf) then
-        return
-      end
-      if show_pending then
-        return
-      end
-      show_pending = true
-      vim.schedule(function()
-        show_pending = false
-        if vim.fn.mode() ~= "i" then
-          return
-        end
-        if suppress_keys or (vim.uv or vim.loop).now() < suppress_until then
-          return
-        end
-        local cur = vim.api.nvim_get_current_buf()
-        if not M.active(cur) then
-          return
-        end
-        local ok, blink = pcall(require, "blink.cmp")
-        if not ok then
-          return
-        end
-        local vis_ok, visible = pcall(blink.is_menu_visible)
-        if vis_ok and visible then
-          return
-        end
-        pcall(blink.show, { providers = { "notee" } })
-      end)
-    end,
-  })
+  vim.api.nvim_create_autocmd({ "TextChangedI", "CursorMovedI" }, { group = group, callback = maybe_show })
 end
 
 local function feed(keys)
@@ -299,95 +206,43 @@ local function visible_blink()
     return nil
   end
   local vis_ok, visible = pcall(blink.is_menu_visible)
-  if vis_ok and visible then
-    return blink
-  end
-  return nil
+  return vis_ok and visible and blink or nil
 end
 
---- Insert-mode keys for accepting the link menu even though blink's own
---- keymaps are not installed in markdown buffers (blink is disabled there).
 function M.apply_keymaps(buf)
-  if not vim.api.nvim_buf_is_valid(buf) then
+  if not vim.api.nvim_buf_is_valid(buf) or not pcall(require, "blink.cmp") then
     return
   end
-  -- blink.cmp is an optional dependency. Without it there is no menu to
-  -- accept, so don't shadow the user's insert-mode keys at all.
-  if not pcall(require, "blink.cmp") then
-    return
+  local function map(lhs, accept, desc)
+    vim.keymap.set("i", lhs, function()
+      local b = visible_blink()
+      if b and accept(b) then
+        return
+      end
+      feed(lhs)
+    end, { buffer = buf, desc = "NoteE: " .. desc })
   end
-  vim.keymap.set("i", "<Tab>", function()
-    local blink = visible_blink()
-    if blink and blink.select_and_accept() then
-      return
+  map("<Tab>", function(b) return b.select_and_accept() end, "接受补全 / Tab")
+  map("<S-Tab>", function(b) return b.select_prev() end, "上一个补全项")
+  map("<C-n>", function(b) return b.select_next() end, "下一个补全项")
+  map("<C-p>", function(b) return b.select_prev() end, "上一个补全项")
+  local function nav(fn)
+    return function(b)
+      fn(b)
+      return true
     end
-    feed("<Tab>")
-  end, { buffer = buf, desc = "NoteE: 接受补全 / Tab" })
-  vim.keymap.set("i", "<S-Tab>", function()
-    local blink = visible_blink()
-    if blink and blink.select_prev() then
-      return
-    end
-    feed("<S-Tab>")
-  end, { buffer = buf, desc = "NoteE: 上一个补全项" })
-  vim.keymap.set("i", "<C-n>", function()
-    local blink = visible_blink()
-    if blink and blink.select_next() then
-      return
-    end
-    feed("<C-n>")
-  end, { buffer = buf, desc = "NoteE: 下一个补全项" })
-  vim.keymap.set("i", "<C-p>", function()
-    local blink = visible_blink()
-    if blink and blink.select_prev() then
-      return
-    end
-    feed("<C-p>")
-  end, { buffer = buf, desc = "NoteE: 上一个补全项" })
-  vim.keymap.set("i", "<Down>", function()
-    local blink = visible_blink()
-    if blink then
-      blink.select_next()
-      return
-    end
-    feed("<Down>")
-  end, { buffer = buf, desc = "NoteE: 下一个补全项" })
-  vim.keymap.set("i", "<Up>", function()
-    local blink = visible_blink()
-    if blink then
-      blink.select_prev()
-      return
-    end
-    feed("<Up>")
-  end, { buffer = buf, desc = "NoteE: 上一个补全项" })
-  vim.keymap.set("i", "<C-y>", function()
-    local blink = visible_blink()
-    if blink and blink.select_and_accept() then
-      return
-    end
-    feed("<C-y>")
-  end, { buffer = buf, desc = "NoteE: 接受补全" })
-  vim.keymap.set("i", "<CR>", function()
-    local blink = visible_blink()
-    if blink and blink.get_selected_item() ~= nil and blink.accept() then
-      return
-    end
-    feed("<CR>")
-  end, { buffer = buf, desc = "NoteE: 换行 / 接受选中补全" })
-  vim.keymap.set("i", "<C-e>", function()
-    local blink = visible_blink()
-    if blink and blink.hide() then
-      return
-    end
-    feed("<C-e>")
-  end, { buffer = buf, desc = "NoteE: 关闭补全" })
+  end
+  map("<Down>", nav(function(b) b.select_next() end), "下一个补全项")
+  map("<Up>", nav(function(b) b.select_prev() end), "上一个补全项")
+  map("<C-y>", function(b) return b.select_and_accept() end, "接受补全")
+  map("<CR>", function(b) return b.get_selected_item() ~= nil and b.accept() end, "换行 / 接受选中补全")
+  map("<C-e>", function(b) return b.hide() end, "关闭补全")
   vim.keymap.set("i", "<C-space>", function()
-    if not M.active(buf) then
-      return
-    end
-    local ok, blink = pcall(require, "blink.cmp")
-    if ok then
-      pcall(blink.show, { providers = { "notee" } })
+    if M.active(buf) then
+      local ok, blink = pcall(require, "blink.cmp")
+      if ok then
+        pcall(blink.show, { providers = { "notee" } })
+      end
     end
   end, { buffer = buf, desc = "NoteE: 打开链接补全" })
 end

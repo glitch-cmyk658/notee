@@ -65,10 +65,7 @@ fn load_state(root: &Path, warnings: &mut Vec<String>) -> TriggerState {
 }
 
 fn canonical_root(root: &Path) -> Result<std::path::PathBuf, NoteeError> {
-    fs::canonicalize(root).map_err(|source| NoteeError::Io {
-        path: root.display().to_string(),
-        source,
-    })
+    fs::canonicalize(root).map_err(|source| NoteeError::io(root.display().to_string(), source))
 }
 
 fn missing_inputs_message(note: &str, required_inputs: &[String]) -> String {

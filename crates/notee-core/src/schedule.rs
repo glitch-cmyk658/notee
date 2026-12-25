@@ -27,13 +27,11 @@ pub struct LocalTime {
 }
 
 /// Current wall-clock time in the machine's local timezone.
-#[cfg(unix)]
 #[allow(clippy::unnecessary_cast)]
 fn local_time_from_epoch(epoch_secs: i64) -> LocalTime {
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
     let time = epoch_secs as libc::time_t;
-    // SAFETY: `tm` is a valid pointer for the duration of the call and
-    // `localtime_r` only writes to it.
+    // SAFETY: `tm` is a valid pointer for the call; `localtime_r` only writes to it.
     let result = unsafe { libc::localtime_r(&time, &mut tm) };
     if result.is_null() {
         return LocalTime {
@@ -55,38 +53,6 @@ fn local_time_from_epoch(epoch_secs: i64) -> LocalTime {
         second: tm.tm_sec as u32,
         weekday: tm.tm_wday as u32,
     }
-}
-
-/// Fallback for non-Unix platforms: use UTC as the local timezone.
-#[cfg(not(unix))]
-fn local_time_from_epoch(epoch_secs: i64) -> LocalTime {
-    let days = epoch_secs.div_euclid(86_400);
-    let secs = epoch_secs.rem_euclid(86_400);
-    let (year, month, day) = civil_from_days(days);
-    LocalTime {
-        year,
-        month,
-        day,
-        hour: (secs / 3600) as u32,
-        minute: ((secs % 3600) / 60) as u32,
-        second: (secs % 60) as u32,
-        weekday: (days + 4).rem_euclid(7) as u32,
-    }
-}
-
-#[cfg(not(unix))]
-fn civil_from_days(days_since_1970: i64) -> (i32, u32, u32) {
-    let z = days_since_1970 + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = if m <= 2 { y + 1 } else { y };
-    (y as i32, m as u32, d as u32)
 }
 
 pub fn local_time(epoch_secs: i64) -> LocalTime {
@@ -207,71 +173,49 @@ impl Cron {
     }
 }
 
+fn digits(s: &str) -> Option<u32> {
+    (!s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| s.parse().ok())
+        .flatten()
+}
+
 fn parse_cron_field(field: &str, min: u32, max: u32) -> Result<u64, String> {
     let mut bits: u64 = 0;
     for part in field.split(',') {
         if part.is_empty() {
             return Err(format!("empty item in cron field `{field}`"));
         }
-        let (base, step) = match part.split_once('/') {
-            Some((base, step)) => (base, Some(step)),
-            None => (part, None),
-        };
-        let step = match step {
-            Some(step) => {
-                if step.is_empty() || !step.chars().all(|character| character.is_ascii_digit()) {
-                    return Err(format!("invalid cron step `{step}` in field `{field}`"));
-                }
-                let step: u32 = step
-                    .parse()
-                    .map_err(|_| format!("invalid cron step `{step}` in field `{field}`"))?;
-                if step == 0 {
-                    return Err(format!("cron step must be > 0 in field `{field}`"));
-                }
-                step
-            }
+        let (base, raw_step) = part
+            .split_once('/')
+            .map_or((part, None), |(b, s)| (b, Some(s)));
+        let step = match raw_step {
             None => 1,
+            Some("0") => return Err(format!("cron step must be > 0 in field `{field}`")),
+            Some(step) => digits(step)
+                .ok_or_else(|| format!("invalid cron step `{step}` in field `{field}`"))?,
         };
-
         let (start, end) = if base == "*" {
             (min, max)
-        } else if let Some((start, end)) = base.split_once('-') {
-            if start.is_empty()
-                || !start.chars().all(|character| character.is_ascii_digit())
-                || end.is_empty()
-                || !end.chars().all(|character| character.is_ascii_digit())
-            {
+        } else if let Some((a, b)) = base.split_once('-') {
+            let (Some(a), Some(b)) = (digits(a), digits(b)) else {
                 return Err(format!("invalid cron range `{base}` in field `{field}`"));
-            }
-            let start: u32 = start
-                .parse()
-                .map_err(|_| format!("invalid cron range `{base}` in field `{field}`"))?;
-            let end: u32 = end
-                .parse()
-                .map_err(|_| format!("invalid cron range `{base}` in field `{field}`"))?;
-            if start < min || end > max || start > end {
+            };
+            if a < min || b > max || a > b {
                 return Err(format!(
                     "cron range `{base}` out of bounds for field `{field}` ({min}-{max})"
                 ));
             }
-            (start, end)
+            (a, b)
         } else {
-            if base.is_empty() || !base.chars().all(|c| c.is_ascii_digit()) {
-                return Err(format!("invalid cron value `{base}` in field `{field}`"));
-            }
-            let value: u32 = base
-                .parse()
-                .map_err(|_| format!("invalid cron value `{base}` in field `{field}`"))?;
+            let value = digits(base)
+                .ok_or_else(|| format!("invalid cron value `{base}` in field `{field}`"))?;
             if value < min || value > max {
                 return Err(format!(
                     "cron value `{base}` out of bounds for field `{field}` ({min}-{max})"
                 ));
             }
-            // `5/15` means starting at 5 and stepping to the end of the range.
-            let end = if step > 1 { max } else { value };
-            (value, end)
+            (value, if step > 1 { max } else { value })
         };
-
         let mut value = start;
         while value <= end {
             bits |= 1 << value;
@@ -352,25 +296,10 @@ pub struct FiredRecord {
     pub fingerprint: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TriggerState {
-    #[serde(default = "state_version")]
-    pub version: u32,
     #[serde(default)]
     pub entries: BTreeMap<String, BTreeMap<String, FiredRecord>>,
-}
-
-fn state_version() -> u32 {
-    1
-}
-
-impl Default for TriggerState {
-    fn default() -> Self {
-        Self {
-            version: state_version(),
-            entries: BTreeMap::new(),
-        }
-    }
 }
 
 impl TriggerState {
@@ -385,12 +314,7 @@ impl TriggerState {
             Err(source) if source.kind() == std::io::ErrorKind::NotFound => {
                 return Ok(Self::default())
             }
-            Err(source) => {
-                return Err(NoteeError::Io {
-                    path: path.display().to_string(),
-                    source,
-                })
-            }
+            Err(source) => return Err(NoteeError::io(path.display().to_string(), source)),
         };
         if text.trim().is_empty() {
             return Ok(Self::default());
@@ -405,16 +329,12 @@ impl TriggerState {
 
     pub fn save(&self, root: &Path) -> Result<(), NoteeError> {
         let path = Self::path(root);
-        let mut state = self.clone();
-        state.version = state_version();
-        let mut bytes = serde_json::to_vec_pretty(&state).map_err(|error| {
+        let mut bytes = serde_json::to_vec_pretty(self).map_err(|error| {
             NoteeError::Invalid(format!("failed to serialize trigger state: {error}"))
         })?;
         bytes.push(b'\n');
-        crate::exec::atomic_write(&path, &bytes).map_err(|source| NoteeError::Io {
-            path: path.display().to_string(),
-            source,
-        })
+        crate::exec::atomic_write(&path, &bytes)
+            .map_err(|source| NoteeError::io(path.display(), source))
     }
 
     pub fn get(&self, note: &str, trigger: &str) -> Option<&FiredRecord> {

@@ -27,6 +27,13 @@ pub enum NoteeError {
 }
 
 impl NoteeError {
+    pub fn io(path: impl std::fmt::Display, source: std::io::Error) -> Self {
+        Self::Io {
+            path: path.to_string(),
+            source,
+        }
+    }
+
     /// Stable machine-readable error kind for `--json` output.
     pub fn kind(&self) -> &'static str {
         match self {

@@ -21,18 +21,17 @@ end
 -- is killed abruptly.
 vim.bo[draft_buf].swapfile = false
 
-vim.api.nvim_create_autocmd(
-  { "TextChanged", "TextChangedI", "TextChangedP", "InsertLeave", "FocusLost", "BufLeave", "VimLeavePre" },
-  { buffer = draft_buf, callback = save_draft }
-)
-vim.api.nvim_create_autocmd("VimLeavePre", { callback = save_draft })
-
--- Belt and suspenders: some events (especially TextChangedI) can be deferred,
--- so also flush periodically while the buffer is dirty.
+-- Never write synchronously on every keystroke (that stutters in a full
+-- LazyVim config). Save on the events that matter and flush on a slow timer
+-- as a safety net for a killed terminal.
+vim.api.nvim_create_autocmd({ "InsertLeave", "FocusLost", "BufLeave", "VimLeavePre" }, {
+  buffer = draft_buf,
+  callback = save_draft,
+})
 local timer = vim.uv.new_timer()
 timer:start(
-  250,
-  250,
+  1000,
+  1000,
   vim.schedule_wrap(function()
     save_draft()
   end)
