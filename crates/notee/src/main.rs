@@ -68,7 +68,7 @@ enum Command {
         /// Path to the note (.md)
         note: PathBuf,
     },
-    /// Open the interactive terminal UI (collection overview, reader, editor)
+    /// Open the interactive terminal UI (workspace picker, collection overview, reader)
     Tui,
     /// Write a quick note in the current terminal, then file it into a collection
     Quick,
