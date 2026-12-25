@@ -63,10 +63,8 @@ pub fn truncate_history_output(text: &str) -> String {
 pub fn append_history(root: &Path, entry: &HistoryEntry) -> Result<(), NoteeError> {
     let path = history_path(root);
     let parent = path.parent().unwrap_or(root);
-    fs::create_dir_all(parent).map_err(|source| NoteeError::Io {
-        path: parent.display().to_string(),
-        source,
-    })?;
+    fs::create_dir_all(parent)
+        .map_err(|source| NoteeError::io(parent.display().to_string(), source))?;
     let mut line = serde_json::to_string(entry).map_err(|error| {
         NoteeError::Invalid(format!("failed to serialize history entry: {error}"))
     })?;
@@ -78,16 +76,12 @@ pub fn append_history(root: &Path, entry: &HistoryEntry) -> Result<(), NoteeErro
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let mut file = options.open(&path).map_err(|source| NoteeError::Io {
-        path: path.display().to_string(),
-        source,
-    })?;
+    let mut file = options
+        .open(&path)
+        .map_err(|source| NoteeError::io(path.display().to_string(), source))?;
     file.write_all(line.as_bytes())
         .and_then(|_| file.flush())
-        .map_err(|source| NoteeError::Io {
-            path: path.display().to_string(),
-            source,
-        })?;
+        .map_err(|source| NoteeError::io(path.display().to_string(), source))?;
     trim_history(&path)
 }
 
@@ -98,12 +92,7 @@ pub fn read_history(root: &Path) -> Result<Vec<HistoryEntry>, NoteeError> {
     let text = match fs::read_to_string(&path) {
         Ok(text) => text,
         Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(source) => {
-            return Err(NoteeError::Io {
-                path: path.display().to_string(),
-                source,
-            })
-        }
+        Err(source) => return Err(NoteeError::io(path.display().to_string(), source)),
     };
     let entries = text
         .lines()
@@ -114,10 +103,8 @@ pub fn read_history(root: &Path) -> Result<Vec<HistoryEntry>, NoteeError> {
 }
 
 fn trim_history(path: &Path) -> Result<(), NoteeError> {
-    let text = fs::read_to_string(path).map_err(|source| NoteeError::Io {
-        path: path.display().to_string(),
-        source,
-    })?;
+    let text = fs::read_to_string(path)
+        .map_err(|source| NoteeError::io(path.display().to_string(), source))?;
     let valid: Vec<&str> = text
         .lines()
         .filter(|line| !line.trim().is_empty())
@@ -129,10 +116,8 @@ fn trim_history(path: &Path) -> Result<(), NoteeError> {
     let keep = &valid[valid.len() - HISTORY_MAX_ENTRIES..];
     let mut body = keep.join("\n");
     body.push('\n');
-    crate::exec::atomic_write(path, body.as_bytes()).map_err(|source| NoteeError::Io {
-        path: path.display().to_string(),
-        source,
-    })
+    crate::exec::atomic_write(path, body.as_bytes())
+        .map_err(|source| NoteeError::io(path.display().to_string(), source))
 }
 
 #[cfg(test)]

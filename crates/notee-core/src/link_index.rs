@@ -334,9 +334,9 @@ fn preview_lines(text: &str, title: &str) -> Vec<String> {
             continue;
         }
         let clean = if clean.chars().count() > 60 {
-            let mut shortened: String = clean.chars().take(59).collect();
-            shortened.push('…');
-            shortened
+            let mut short: String = clean.chars().take(59).collect();
+            short.push('…');
+            short
         } else {
             clean.to_string()
         };
@@ -349,38 +349,24 @@ fn preview_lines(text: &str, title: &str) -> Vec<String> {
 }
 
 fn resolve_overlay_path(root: &Path, note: &Path) -> Result<PathBuf, NoteeError> {
-    let candidates = if note.is_absolute() {
-        vec![note.to_path_buf()]
+    let mut candidates = Vec::new();
+    if note.is_absolute() {
+        candidates.push(note.to_path_buf());
     } else {
-        let mut out = Vec::new();
         if let Ok(cwd) = std::env::current_dir() {
-            out.push(cwd.join(note));
+            candidates.push(cwd.join(note));
         }
-        out.push(root.join(note));
-        out
-    };
-    for candidate in candidates {
-        let abs = match fs::canonicalize(&candidate) {
-            Ok(path) => path,
-            Err(_) => {
-                let Some(parent) = candidate.parent() else {
-                    continue;
-                };
-                let Ok(parent) = fs::canonicalize(parent) else {
-                    continue;
-                };
-                let Some(name) = candidate.file_name() else {
-                    continue;
-                };
-                parent.join(name)
-            }
-        };
-        if abs.starts_with(root) {
-            return Ok(abs);
-        }
+        candidates.push(root.join(note));
     }
-    Err(NoteeError::Note {
+    let found = candidates.into_iter().find_map(|candidate| {
+        let abs = fs::canonicalize(&candidate).ok().or_else(|| {
+            let parent = fs::canonicalize(candidate.parent()?).ok()?;
+            Some(parent.join(candidate.file_name()?))
+        })?;
+        abs.starts_with(root).then_some(abs)
+    });
+    found.ok_or_else(|| NoteeError::Note {
         path: note.display().to_string(),
-        message: "overlay note is outside vault root".to_string(),
+        message: "overlay note is outside vault root".into(),
     })
 }

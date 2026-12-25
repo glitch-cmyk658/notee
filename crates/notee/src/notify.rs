@@ -1,12 +1,15 @@
 use std::process::{Command, Stdio};
 
-use notee_core::{RunReport, TriggerRun};
+use notee_core::TriggerRun;
 
-/// Send a desktop notification for a triggered run when the note has `@notify`.
+/// Send a desktop notification for every fired trigger.
+///
+/// A plain reminder note just needs `@trigger at 20:00` + a title line; the
+/// title becomes the notification summary and no `@notify`/`@py` boilerplate
+/// is required. If `@py` prints something, its first non-empty line is used as
+/// the body instead.
 pub fn notify_fired(run: &TriggerRun) {
-    let Some((summary, body)) = notification_for(run) else {
-        return;
-    };
+    let (summary, body) = notification_for(run);
     let _ = Command::new("notify-send")
         .arg("--app-name=NoteE")
         .arg("--icon=dialog-information")
@@ -17,18 +20,15 @@ pub fn notify_fired(run: &TriggerRun) {
         .status();
 }
 
-/// Build the notification `(summary, body)` for a fired trigger.
-///
-/// Returns `None` when the note has no `@notify`. A bare `@notify` uses the
-/// first non-empty stdout line (with leading Markdown `#` stripped) as the
-/// body; failed runs report the failure instead of the configured text.
-pub fn notification_for(run: &TriggerRun) -> Option<(String, String)> {
-    let report = run.report.as_ref()?;
-    let custom = report.notify.as_deref()?;
+fn notification_for(run: &TriggerRun) -> (String, String) {
     let summary = if run.title.trim().is_empty() {
         run.note.clone()
     } else {
         run.title.clone()
+    };
+    let Some(report) = run.report.as_ref() else {
+        let reason = run.error.as_deref().unwrap_or("执行失败");
+        return (summary, format!("运行失败：{reason}"));
     };
     let body = if !report.ok {
         let reason = report
@@ -36,34 +36,23 @@ pub fn notification_for(run: &TriggerRun) -> Option<(String, String)> {
             .clone()
             .unwrap_or_else(|| format!("状态：{}", report.status.as_str()));
         format!("运行失败：{reason}")
-    } else if !custom.trim().is_empty() {
-        truncate_chars(custom.trim(), 200)
-    } else {
-        default_body(report)
-    };
-    Some((summary, body))
-}
-
-fn default_body(report: &RunReport) -> String {
-    if let Some(line) = report
+    } else if let Some(line) = report
         .stdout
         .lines()
-        .map(str::trim)
+        .map(|line| line.trim().trim_start_matches('#').trim())
         .find(|line| !line.is_empty())
     {
-        let line = line.trim_start_matches('#').trim();
-        if !line.is_empty() {
-            return truncate_chars(line, 200);
-        }
-    }
-    if let Some(name) = report
+        truncate_chars(line, 200)
+    } else if let Some(name) = report
         .output_path
         .as_ref()
         .and_then(|path| path.file_name())
     {
-        return format!("已写入 {}", name.to_string_lossy());
-    }
-    "定时任务已运行".to_string()
+        format!("已写入 {}", name.to_string_lossy())
+    } else {
+        format!("定时提醒 · {}", run.trigger)
+    };
+    (summary, body)
 }
 
 fn truncate_chars(text: &str, max: usize) -> String {
@@ -78,10 +67,10 @@ fn truncate_chars(text: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use notee_core::RunStatus;
+    use notee_core::{RunReport, RunStatus};
     use std::path::PathBuf;
 
-    fn run_with(stdout: &str, notify: Option<&str>, ok: bool) -> TriggerRun {
+    fn run_with(stdout: &str, ok: bool) -> TriggerRun {
         let report = RunReport {
             ok,
             status: if ok { RunStatus::Ok } else { RunStatus::Error },
@@ -98,7 +87,6 @@ mod tests {
             state_path: PathBuf::from(".state/note.md.json"),
             output_path: Some(PathBuf::from("/tmp/out/今日复习.md")),
             output_written: ok,
-            notify: notify.map(str::to_string),
             inputs: Default::default(),
         };
         TriggerRun {
@@ -111,23 +99,45 @@ mod tests {
     }
 
     #[test]
-    fn notify_requires_directive_and_uses_custom_or_stdout_body() {
-        assert!(notification_for(&run_with("hi", None, true)).is_none());
-        let custom = notification_for(&run_with("hi", Some("今日复习清单已生成"), true)).unwrap();
-        assert_eq!(custom, ("期末复习看板".into(), "今日复习清单已生成".into()));
-        let bare = notification_for(&run_with(
-            "\n# 今日复习 · 2026-12-24\n- item",
-            Some(""),
-            true,
-        ))
-        .unwrap();
+    fn notify_uses_stdout_output_or_trigger_fallback() {
+        let first_line = notification_for(&run_with("\n# 今日复习 · 2026-12-24\n- item", true));
         assert_eq!(
-            bare,
+            first_line,
             ("期末复习看板".into(), "今日复习 · 2026-12-24".into())
         );
-        let output_only = notification_for(&run_with("", Some(""), true)).unwrap();
+        let output_only = notification_for(&run_with("", true));
         assert_eq!(output_only.1, "已写入 今日复习.md");
-        let failed = notification_for(&run_with("hi", Some("今日复习清单已生成"), false)).unwrap();
+        let failed = notification_for(&run_with("hi", false));
         assert_eq!(failed.1, "运行失败：python exited with status 1");
+        let plain = TriggerRun {
+            note: "复习.md".into(),
+            title: "去看一下电路实验吧".into(),
+            trigger: "at 20:00".into(),
+            report: Some(RunReport {
+                stdout: String::new(),
+                output_path: None,
+                ..run_with("", true).report.unwrap()
+            }),
+            error: None,
+        };
+        assert_eq!(
+            notification_for(&plain),
+            ("去看一下电路实验吧".into(), "定时提醒 · at 20:00".into())
+        );
+    }
+
+    #[test]
+    fn notify_reports_pre_execution_errors() {
+        let run = TriggerRun {
+            note: "bad.md".into(),
+            title: "坏笔记".into(),
+            trigger: "at 20:00".into(),
+            report: None,
+            error: Some("line 1: unknown directive".into()),
+        };
+        assert_eq!(
+            notification_for(&run).1,
+            "运行失败：line 1: unknown directive"
+        );
     }
 }

@@ -6,13 +6,13 @@ use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
 
-use crate::ast::{QueryFilter, SortOrder, Trigger};
+use crate::ast::{Document, QueryFilter, SortOrder, Trigger};
 use crate::error::NoteeError;
 use crate::parser::{note_title, parse_note, parse_note_lenient};
 
 /// Derived, disposable cache of parsed Markdown metadata and text. Markdown is
-/// still the single source of truth; every entry is validated against the
-/// file's size and mtime before reuse.
+/// still the single source of truth; every entry is validated against size and
+/// mtime before reuse.
 pub const INDEX_CACHE_FILE: &str = "vault-index.json";
 const INDEX_CACHE_VERSION: u32 = 1;
 
@@ -36,8 +36,6 @@ pub struct NoteRecord {
     pub tags: Vec<String>,
     pub mtime_ms: u128,
     pub triggers: Vec<Trigger>,
-    /// `@input` names that have no default and therefore cannot be filled by
-    /// the scheduler.
     pub required_inputs: Vec<String>,
 }
 
@@ -69,115 +67,110 @@ struct CachedNote {
     required_inputs: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+impl CachedNote {
+    fn record(&self, abs_path: PathBuf) -> NoteRecord {
+        NoteRecord {
+            abs_path,
+            rel_path: PathBuf::from(&self.rel_path),
+            title: self.title.clone(),
+            text: self.text.clone(),
+            collection: self.collection.clone(),
+            tags: self.tags.clone(),
+            mtime_ms: u128::from(self.mtime_ns / 1_000_000),
+            triggers: self.triggers.clone(),
+            required_inputs: self.required_inputs.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct IndexCache {
     version: u32,
     notes: Vec<CachedNote>,
 }
 
-struct MarkdownFile {
+fn record_from_doc(
     abs_path: PathBuf,
     rel_path: PathBuf,
+    text: String,
+    doc: Document,
+    mtime_ms: u128,
+) -> NoteRecord {
+    let title = note_title(&doc, &abs_path);
+    let required_inputs = doc
+        .inputs
+        .iter()
+        .filter(|input| input.default.is_none())
+        .map(|input| input.name.clone())
+        .collect();
+    NoteRecord {
+        abs_path,
+        rel_path,
+        title,
+        text,
+        collection: doc.property.collection,
+        tags: doc.property.tags,
+        mtime_ms,
+        triggers: doc.triggers,
+        required_inputs,
+    }
 }
 
 impl Vault {
-    /// Load every Markdown note under `root`.
-    ///
-    /// Hidden directories/files (those starting with `.`, including `.state/`
-    /// and `.notee`), `node_modules/` and `target/` are skipped. Files that
-    /// are not valid UTF-8 or fail to parse are skipped during indexing.
-    ///
-    /// Unchanged files are served from `.state/vault-index.json` (validated by
-    /// size + mtime); deleting that file or corrupting it only forces a
-    /// re-parse. Cache write failures are ignored so read-only vaults still
-    /// work.
+    /// Load every Markdown note under `root`, skipping hidden paths,
+    /// `node_modules/` and `target/`. Unchanged files come from
+    /// `.state/vault-index.json` (validated by size + mtime); the cache is
+    /// disposable and write failures are ignored.
     pub fn load(root: &Path) -> Result<Self, NoteeError> {
-        let root_abs = fs::canonicalize(root).map_err(|source| NoteeError::Io {
-            path: root.display().to_string(),
-            source,
-        })?;
+        let root_abs = fs::canonicalize(root)
+            .map_err(|source| NoteeError::io(root.display().to_string(), source))?;
         let mut files = Vec::new();
         collect_markdown_files(&root_abs, &root_abs, &mut files)?;
         files.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
 
-        let old_cache = load_index_cache(&root_abs);
-        let mut cache_dirty = old_cache.is_none();
-        let mut cached: HashMap<String, CachedNote> = old_cache
-            .unwrap_or(IndexCache {
-                version: INDEX_CACHE_VERSION,
-                notes: Vec::new(),
+        let old = load_index_cache(&root_abs);
+        let mut cache: HashMap<String, CachedNote> = old
+            .as_ref()
+            .map(|cache| {
+                cache
+                    .notes
+                    .iter()
+                    .cloned()
+                    .map(|entry| (entry.rel_path.clone(), entry))
+                    .collect()
             })
-            .notes
-            .into_iter()
-            .map(|entry| (entry.rel_path.clone(), entry))
-            .collect();
-
+            .unwrap_or_default();
+        let mut dirty = old.is_none();
         let mut notes = Vec::with_capacity(files.len());
-        let mut new_entries = Vec::with_capacity(files.len());
+        let mut fresh = Vec::with_capacity(files.len());
+
         for file in files {
             let stamp = file_stamp(&file.abs_path);
-            let cache_key = file.rel_path.to_str().map(str::to_owned);
-            if let (Some(key), Some(stamp)) = (cache_key.as_deref(), stamp.as_ref()) {
-                if let Some(entry) = cached.remove(key) {
-                    if entry.size == stamp.size && entry.mtime_ns == stamp.mtime_ns {
-                        let record = NoteRecord {
-                            abs_path: file.abs_path,
-                            rel_path: file.rel_path,
-                            title: entry.title.clone(),
-                            text: entry.text.clone(),
-                            collection: entry.collection.clone(),
-                            tags: entry.tags.clone(),
-                            mtime_ms: u128::from(stamp.mtime_ns / 1_000_000),
-                            triggers: entry.triggers.clone(),
-                            required_inputs: entry.required_inputs.clone(),
-                        };
-                        new_entries.push(CachedNote {
-                            rel_path: key.to_owned(),
-                            size: stamp.size,
-                            mtime_ns: stamp.mtime_ns,
-                            title: entry.title,
-                            text: entry.text,
-                            collection: entry.collection,
-                            tags: entry.tags,
-                            triggers: entry.triggers,
-                            required_inputs: entry.required_inputs,
-                        });
-                        notes.push(record);
-                        continue;
-                    }
-                }
+            let key = file.rel_path.to_str().map(str::to_owned);
+            let cached = match (&key, &stamp) {
+                (Some(key), Some(stamp)) => cache
+                    .remove(key)
+                    .filter(|entry| entry.size == stamp.size && entry.mtime_ns == stamp.mtime_ns),
+                _ => None,
+            };
+            if let Some(entry) = cached {
+                notes.push(entry.record(file.abs_path));
+                fresh.push(entry);
+                continue;
             }
-
-            cache_dirty = true;
+            dirty = true;
             let Ok(text) = fs::read_to_string(&file.abs_path) else {
                 continue;
             };
             let Ok(doc) = parse_note(&text) else {
                 continue;
             };
-            let title = note_title(&doc, &file.abs_path);
-            let required_inputs = doc
-                .inputs
-                .iter()
-                .filter(|input| input.default.is_none())
-                .map(|input| input.name.clone())
-                .collect::<Vec<_>>();
-            let record = NoteRecord {
-                abs_path: file.abs_path,
-                rel_path: file.rel_path,
-                title,
-                text,
-                collection: doc.property.collection,
-                tags: doc.property.tags,
-                mtime_ms: stamp
-                    .as_ref()
-                    .map(|stamp| u128::from(stamp.mtime_ns / 1_000_000))
-                    .unwrap_or(0),
-                triggers: doc.triggers,
-                required_inputs,
-            };
-            if let (Some(key), Some(stamp)) = (cache_key, stamp) {
-                new_entries.push(CachedNote {
+            let mtime = stamp
+                .as_ref()
+                .map_or(0, |stamp| u128::from(stamp.mtime_ns / 1_000_000));
+            let record = record_from_doc(file.abs_path.clone(), file.rel_path, text, doc, mtime);
+            if let (Some(key), Some(stamp)) = (key, stamp) {
+                fresh.push(CachedNote {
                     rel_path: key,
                     size: stamp.size,
                     mtime_ns: stamp.mtime_ns,
@@ -191,15 +184,14 @@ impl Vault {
             }
             notes.push(record);
         }
-        if !cached.is_empty() {
-            cache_dirty = true;
+        if !cache.is_empty() {
+            dirty = true;
         }
-        if cache_dirty {
+        if dirty {
             let cache = IndexCache {
                 version: INDEX_CACHE_VERSION,
-                notes: new_entries,
+                notes: fresh,
             };
-            // The cache is an optimization only; never fail a vault load over it.
             let _ = save_index_cache(&root_abs, &cache);
         }
         Ok(Self::from_notes(root_abs, notes))
@@ -235,33 +227,25 @@ impl Vault {
     /// cache. Used for live nvim buffers that contain unsaved changes.
     pub(crate) fn with_overlay(&self, abs_path: &Path, text: &str) -> Self {
         let doc = parse_note_lenient(text);
-        let required_inputs = doc
-            .inputs
-            .iter()
-            .filter(|input| input.default.is_none())
-            .map(|input| input.name.clone())
-            .collect::<Vec<_>>();
         let rel_path = abs_path
             .strip_prefix(&self.root)
             .map(Path::to_path_buf)
             .unwrap_or_else(|_| abs_path.to_path_buf());
-        let record = NoteRecord {
-            abs_path: abs_path.to_path_buf(),
-            rel_path,
-            title: note_title(&doc, abs_path),
-            text: text.to_string(),
-            collection: doc.property.collection,
-            tags: doc.property.tags,
-            mtime_ms: self.note(abs_path).map(|note| note.mtime_ms).unwrap_or(0),
-            triggers: doc.triggers,
-            required_inputs,
-        };
         let mut notes = self.notes.clone();
-        if let Some(existing) = notes.iter_mut().find(|note| note.abs_path == abs_path) {
-            *existing = record;
-        } else {
-            notes.push(record);
-            notes.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+        let mtime = self.note(abs_path).map_or(0, |note| note.mtime_ms);
+        let record = record_from_doc(
+            abs_path.to_path_buf(),
+            rel_path,
+            text.to_string(),
+            doc,
+            mtime,
+        );
+        match notes.iter_mut().find(|note| note.abs_path == abs_path) {
+            Some(existing) => *existing = record,
+            None => {
+                notes.push(record);
+                notes.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+            }
         }
         Self::from_notes(self.root.clone(), notes)
     }
@@ -279,20 +263,15 @@ impl Vault {
     }
 
     pub(crate) fn stem_matches(&self, target: &str) -> Vec<&Path> {
-        self.by_stem
-            .get(target)
-            .map(|indices| {
-                indices
-                    .iter()
-                    .map(|&idx| self.notes[idx].abs_path.as_path())
-                    .collect()
-            })
-            .unwrap_or_default()
+        self.match_paths(&self.by_stem, target)
     }
 
     pub(crate) fn title_matches(&self, target: &str) -> Vec<&Path> {
-        self.by_title
-            .get(target)
+        self.match_paths(&self.by_title, target)
+    }
+
+    fn match_paths<'a>(&'a self, map: &HashMap<String, Vec<usize>>, target: &str) -> Vec<&'a Path> {
+        map.get(target)
             .map(|indices| {
                 indices
                     .iter()
@@ -305,44 +284,25 @@ impl Vault {
     /// Apply a `@query` filter. Conditions are ANDed across fields; multiple
     /// values inside one field are ORed.
     pub fn query(&self, filter: &QueryFilter, exclude: Option<&Path>) -> Vec<QueryResultNote> {
-        let exclude_abs =
+        let exclude =
             exclude.map(|path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()));
         let mut matched: Vec<&NoteRecord> = self
             .notes
             .iter()
             .filter(|note| {
-                if let Some(exclude) = &exclude_abs {
-                    if note.abs_path == *exclude {
-                        return false;
-                    }
-                }
-                if !filter.collections.is_empty() {
-                    let collection_matches = note
-                        .collection
-                        .as_ref()
-                        .map(|collection| {
-                            filter.collections.iter().any(|wanted| wanted == collection)
-                        })
-                        .unwrap_or(false);
-                    if !collection_matches {
-                        return false;
-                    }
-                }
-                if !filter.tags.is_empty() {
-                    let tag_matches = filter
-                        .tags
-                        .iter()
-                        .any(|wanted| note.tags.iter().any(|tag| tag == wanted));
-                    if !tag_matches {
-                        return false;
-                    }
-                }
-                true
+                exclude
+                    .as_ref()
+                    .is_none_or(|excluded| note.abs_path != *excluded)
+                    && (filter.collections.is_empty()
+                        || note
+                            .collection
+                            .as_ref()
+                            .is_some_and(|c| filter.collections.contains(c)))
+                    && (filter.tags.is_empty()
+                        || filter.tags.iter().any(|tag| note.tags.contains(tag)))
             })
             .collect();
-
         matched.sort_by(|a, b| compare_notes(a, b, filter.sort));
-
         matched
             .into_iter()
             .map(|note| QueryResultNote {
@@ -368,14 +328,11 @@ fn load_index_cache(root: &Path) -> Option<IndexCache> {
 
 fn save_index_cache(root: &Path, cache: &IndexCache) -> Result<(), NoteeError> {
     let path = index_cache_path(root);
-    let mut bytes = serde_json::to_vec(cache).map_err(|error| {
-        NoteeError::Invalid(format!("failed to serialize vault index cache: {error}"))
-    })?;
+    let mut bytes = serde_json::to_vec(cache)
+        .map_err(|e| NoteeError::Invalid(format!("failed to serialize vault index: {e}")))?;
     bytes.push(b'\n');
-    crate::exec::atomic_write(&path, &bytes).map_err(|source| NoteeError::Io {
-        path: path.display().to_string(),
-        source,
-    })
+    crate::exec::atomic_write(&path, &bytes)
+        .map_err(|source| NoteeError::io(path.display(), source))
 }
 
 fn file_stamp(path: &Path) -> Option<FileStamp> {
@@ -384,7 +341,7 @@ fn file_stamp(path: &Path) -> Option<FileStamp> {
         .modified()
         .ok()
         .and_then(|modified| modified.duration_since(UNIX_EPOCH).ok())
-        .map(|duration| u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX))
+        .and_then(|duration| u64::try_from(duration.as_nanos()).ok())
         .unwrap_or(0);
     Some(FileStamp {
         size: metadata.len(),
@@ -404,56 +361,47 @@ fn compare_notes(a: &NoteRecord, b: &NoteRecord, sort: SortOrder) -> Ordering {
     primary.then_with(|| a.rel_path.cmp(&b.rel_path))
 }
 
+struct MarkdownFile {
+    abs_path: PathBuf,
+    rel_path: PathBuf,
+}
+
 fn collect_markdown_files(
     root: &Path,
     dir: &Path,
     out: &mut Vec<MarkdownFile>,
 ) -> Result<(), NoteeError> {
-    let entries = fs::read_dir(dir).map_err(|source| NoteeError::Io {
-        path: dir.display().to_string(),
-        source,
-    })?;
+    let entries = fs::read_dir(dir).map_err(|source| NoteeError::io(dir.display(), source))?;
     for entry in entries {
-        let entry = entry.map_err(|source| NoteeError::Io {
-            path: dir.display().to_string(),
-            source,
-        })?;
-        let path = entry.path();
-        let file_type = entry.file_type().map_err(|source| NoteeError::Io {
-            path: path.display().to_string(),
-            source,
-        })?;
+        let entry = entry.map_err(|source| NoteeError::io(dir.display(), source))?;
+        let file_type = entry
+            .file_type()
+            .map_err(|source| NoteeError::io(entry.path().display(), source))?;
         let name = entry.file_name();
         let name = name.to_string_lossy();
         if name.starts_with('.') {
             continue;
         }
+        let path = entry.path();
         if file_type.is_dir() {
-            if name == "node_modules" || name == "target" {
-                continue;
+            if name != "node_modules" && name != "target" {
+                collect_markdown_files(root, &path, out)?;
             }
-            collect_markdown_files(root, &path, out)?;
-            continue;
-        }
-        if !file_type.is_file() {
             continue;
         }
         let is_markdown = path
             .extension()
-            .and_then(|extension| extension.to_str())
-            .map(|extension| extension.eq_ignore_ascii_case("md"))
-            .unwrap_or(false);
-        if !is_markdown {
-            continue;
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("md"));
+        if file_type.is_file() && is_markdown {
+            let rel_path = path
+                .strip_prefix(root)
+                .map_or_else(|_| path.clone(), Path::to_path_buf);
+            out.push(MarkdownFile {
+                abs_path: path,
+                rel_path,
+            });
         }
-        let rel_path = path
-            .strip_prefix(root)
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|_| path.clone());
-        out.push(MarkdownFile {
-            abs_path: path,
-            rel_path,
-        });
     }
     Ok(())
 }

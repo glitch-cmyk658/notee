@@ -89,7 +89,6 @@ pub struct NoteInfo {
     pub queries: Vec<QuerySpec>,
     pub triggers: Vec<String>,
     pub output: Option<String>,
-    pub notify: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -113,9 +112,9 @@ pub enum RunStatus {
 impl RunStatus {
     pub fn as_str(self) -> &'static str {
         match self {
-            RunStatus::Ok => "ok",
-            RunStatus::Error => "error",
-            RunStatus::Timeout => "timeout",
+            Self::Ok => "ok",
+            Self::Error => "error",
+            Self::Timeout => "timeout",
         }
     }
 }
@@ -133,7 +132,6 @@ pub struct RunReport {
     pub state_path: PathBuf,
     pub output_path: Option<PathBuf>,
     pub output_written: bool,
-    pub notify: Option<String>,
     pub inputs: BTreeMap<String, String>,
 }
 
@@ -146,17 +144,7 @@ pub fn resolve_root(
     note: &Path,
     explicit_root: Option<&Path>,
 ) -> Result<(PathBuf, PathBuf), NoteeError> {
-    let note_abs = fs::canonicalize(note).map_err(|source| NoteeError::Note {
-        path: note.display().to_string(),
-        message: format!("cannot open note: {source}"),
-    })?;
-    if !note_abs.is_file() {
-        return Err(NoteeError::Note {
-            path: note_abs.display().to_string(),
-            message: "not a regular file".to_string(),
-        });
-    }
-
+    let note_abs = canonical_note(note)?;
     let root = if let Some(root) = explicit_root {
         let root_abs = fs::canonicalize(root).map_err(|source| NoteeError::Note {
             path: root.display().to_string(),
@@ -196,8 +184,7 @@ pub fn resolve_root(
     Ok((root, note_abs))
 }
 
-/// Canonicalize and parse a note.
-pub fn read_note(note: &Path) -> Result<(PathBuf, String, Document), NoteeError> {
+fn canonical_note(note: &Path) -> Result<PathBuf, NoteeError> {
     let note_abs = fs::canonicalize(note).map_err(|source| NoteeError::Note {
         path: note.display().to_string(),
         message: format!("cannot open note: {source}"),
@@ -208,10 +195,14 @@ pub fn read_note(note: &Path) -> Result<(PathBuf, String, Document), NoteeError>
             message: "not a regular file".to_string(),
         });
     }
-    let source = fs::read_to_string(&note_abs).map_err(|source| NoteeError::Io {
-        path: note_abs.display().to_string(),
-        source,
-    })?;
+    Ok(note_abs)
+}
+
+/// Canonicalize and parse a note.
+pub fn read_note(note: &Path) -> Result<(PathBuf, String, Document), NoteeError> {
+    let note_abs = canonical_note(note)?;
+    let source = fs::read_to_string(&note_abs)
+        .map_err(|source| NoteeError::io(note_abs.display().to_string(), source))?;
     let document = parse_note(&source).map_err(|error| NoteeError::Parse {
         path: note_abs.display().to_string(),
         line: error.line,
@@ -223,6 +214,17 @@ pub fn read_note(note: &Path) -> Result<(PathBuf, String, Document), NoteeError>
 /// Parse a note and syntax-check all `@py` blocks without executing code.
 pub fn check_note(note: &Path, opts: &CheckOptions) -> Result<CheckReport, NoteeError> {
     let (note_abs, _source, doc) = read_note(note)?;
+    if doc.blocks.is_empty() {
+        return Ok(CheckReport {
+            ok: true,
+            blocks: 0,
+            exit_code: Some(0),
+            stdout: String::new(),
+            stderr: String::new(),
+            error: None,
+            duration_ms: 0,
+        });
+    }
     let note_dir = note_abs.parent().unwrap_or_else(|| Path::new("."));
     let payload = json!({
         "mode": "check",
@@ -233,19 +235,18 @@ pub fn check_note(note: &Path, opts: &CheckOptions) -> Result<CheckReport, Notee
     });
     let python = run_python(note_dir, &payload, &opts.python, opts.timeout)?;
     let ok = !python.timed_out && python.exit_code == Some(0);
-    let error = if ok {
-        None
-    } else if python.timed_out {
-        Some(format!(
-            "compile check timed out after {}",
-            format_timeout(opts.timeout)
-        ))
-    } else {
-        Some(match python.exit_code {
-            Some(code) => format!("python compile check failed (exit code {code})"),
-            None => "python compile check terminated by signal".to_string(),
-        })
-    };
+    let error = (!ok).then(|| {
+        if python.timed_out {
+            format!(
+                "compile check timed out after {}",
+                format_timeout(opts.timeout)
+            )
+        } else if let Some(code) = python.exit_code {
+            format!("python compile check failed (exit code {code})")
+        } else {
+            "python compile check terminated by signal".to_string()
+        }
+    });
     Ok(CheckReport {
         ok,
         blocks: doc.blocks.len(),
@@ -290,7 +291,6 @@ pub fn inspect_note(note: &Path) -> Result<NoteInfo, NoteeError> {
             .collect(),
         triggers: doc.triggers.iter().map(trigger_display).collect(),
         output: doc.output,
-        notify: doc.notify,
     })
 }
 
@@ -315,28 +315,33 @@ pub fn run_note(note: &Path, opts: &RunOptions) -> Result<RunReport, NoteeError>
         })?
         .to_path_buf();
 
-    let mut inputs = BTreeMap::new();
-    let mut missing = Vec::new();
-    for decl in &doc.inputs {
-        if let Some(value) = opts.inputs.get(&decl.name) {
-            inputs.insert(decl.name.clone(), value.clone());
-        } else if let Some(default) = &decl.default {
-            inputs.insert(decl.name.clone(), default.clone());
-        } else {
-            missing.push(decl.name.clone());
-        }
-    }
+    let inputs: BTreeMap<String, String> = doc
+        .inputs
+        .iter()
+        .filter_map(|decl| {
+            opts.inputs
+                .get(&decl.name)
+                .or(decl.default.as_ref())
+                .map(|value| (decl.name.clone(), value.clone()))
+        })
+        .collect();
+    let missing: Vec<&str> = doc
+        .inputs
+        .iter()
+        .filter(|decl| !inputs.contains_key(&decl.name))
+        .map(|decl| decl.name.as_str())
+        .collect();
     if !missing.is_empty() {
         return Err(NoteeError::Input(format!(
             "missing required input(s): {} (pass --input name=value)",
             missing.join(", ")
         )));
     }
-    let unknown: Vec<String> = opts
+    let unknown: Vec<&str> = opts
         .inputs
         .keys()
         .filter(|key| !doc.inputs.iter().any(|decl| &decl.name == *key))
-        .cloned()
+        .map(String::as_str)
         .collect();
     if !unknown.is_empty() {
         return Err(NoteeError::Input(format!(
@@ -346,7 +351,7 @@ pub fn run_note(note: &Path, opts: &RunOptions) -> Result<RunReport, NoteeError>
     }
 
     let mut queries = serde_json::Map::new();
-    if !doc.queries.is_empty() {
+    if !doc.blocks.is_empty() && !doc.queries.is_empty() {
         let vault = Vault::load(&root_abs)?;
         for query in &doc.queries {
             let results = vault.query(&query.filter, Some(&note_abs));
@@ -379,13 +384,26 @@ pub fn run_note(note: &Path, opts: &RunOptions) -> Result<RunReport, NoteeError>
         "blocks": blocks_payload(&doc),
     });
     let started_at_ms = now_ms();
+    // Reminder-only notes (no @py blocks) succeed immediately without spawning
+    // Python: the daemon turns the note title into a desktop notification.
+    let python = if doc.blocks.is_empty() {
+        PythonResult {
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+            exit_code: Some(0),
+            timed_out: false,
+            duration_ms: 0,
+        }
+    } else {
+        run_python(note_dir, &payload, &opts.python, opts.timeout)?
+    };
     let PythonResult {
         stdout: stdout_bytes,
         stderr: stderr_bytes,
         exit_code,
         timed_out,
         duration_ms,
-    } = run_python(note_dir, &payload, &opts.python, opts.timeout)?;
+    } = python;
 
     let stdout = String::from_utf8_lossy(&stdout_bytes).into_owned();
     let stderr = String::from_utf8_lossy(&stderr_bytes).into_owned();
@@ -428,39 +446,10 @@ pub fn run_note(note: &Path, opts: &RunOptions) -> Result<RunReport, NoteeError>
     let mut state_rel = rel_note.clone().into_os_string();
     state_rel.push(".json");
     let state_path = root_abs.join(".state").join(PathBuf::from(state_rel));
-
-    let state = json!({
-        "version": 1,
-        "note": rel_note.to_string_lossy(),
-        "status": status.as_str(),
-        "ok": ok,
-        "blocks": doc.blocks.len(),
-        "exit_code": exit_code,
-        "timed_out": timed_out,
-        "started_at_ms": started_at_ms,
-        "duration_ms": duration_ms,
-        "inputs": inputs,
-        "stdout": stdout,
-        "stderr": stderr,
-        "output": doc.output,
-        "output_written": output_written,
-        "trigger": opts.trigger,
-        "error": error,
-    });
-    let mut state_bytes = serde_json::to_vec_pretty(&state).map_err(|serialize_error| {
-        NoteeError::Invalid(format!("failed to serialize state: {serialize_error}"))
-    })?;
-    state_bytes.push(b'\n');
-    atomic_write(&state_path, &state_bytes).map_err(|source| NoteeError::Io {
-        path: state_path.display().to_string(),
-        source,
-    })?;
-
-    let title = note_title(&doc, &note_abs);
-    let history_entry = HistoryEntry {
+    let entry = HistoryEntry {
         version: 1,
         note: rel_note.to_string_lossy().into_owned(),
-        title,
+        title: note_title(&doc, &note_abs),
         trigger: opts.trigger.clone(),
         status: status.as_str().to_string(),
         ok,
@@ -470,14 +459,23 @@ pub fn run_note(note: &Path, opts: &RunOptions) -> Result<RunReport, NoteeError>
         started_at_ms,
         duration_ms,
         inputs: inputs.clone(),
-        stdout: truncate_history_output(&stdout),
-        stderr: truncate_history_output(&stderr),
+        stdout: stdout.clone(),
+        stderr: stderr.clone(),
         output: doc.output.clone(),
         output_written,
         error: error.clone(),
     };
+    let mut state_bytes = serde_json::to_vec_pretty(&entry)
+        .map_err(|e| NoteeError::Invalid(format!("failed to serialize state: {e}")))?;
+    state_bytes.push(b'\n');
+    atomic_write(&state_path, &state_bytes)
+        .map_err(|source| NoteeError::io(state_path.display(), source))?;
+    let history_entry = HistoryEntry {
+        stdout: truncate_history_output(&entry.stdout),
+        stderr: truncate_history_output(&entry.stderr),
+        ..entry
+    };
     append_history(&root_abs, &history_entry)?;
-
     Ok(RunReport {
         ok,
         status,
@@ -490,7 +488,6 @@ pub fn run_note(note: &Path, opts: &RunOptions) -> Result<RunReport, NoteeError>
         state_path,
         output_path: output_target,
         output_written,
-        notify: doc.notify,
         inputs,
     })
 }
@@ -521,34 +518,25 @@ fn run_python(
     python: &str,
     timeout: Duration,
 ) -> Result<PythonResult, NoteeError> {
-    let mut payload_file = NamedTempFile::new().map_err(|source| NoteeError::Io {
-        path: "temporary payload file".to_string(),
-        source,
-    })?;
+    let mut payload_file = NamedTempFile::new()
+        .map_err(|source| NoteeError::io("temporary payload file".to_string(), source))?;
     let payload_bytes = serde_json::to_vec(payload).map_err(|source| {
         NoteeError::Invalid(format!("failed to serialize execution payload: {source}"))
     })?;
     payload_file
         .write_all(&payload_bytes)
         .and_then(|_| payload_file.flush())
-        .map_err(|source| NoteeError::Io {
-            path: payload_file.path().display().to_string(),
-            source,
-        })?;
+        .map_err(|source| NoteeError::io(payload_file.path().display().to_string(), source))?;
 
     // Capture output through regular temp files instead of pipes. With pipes,
     // a background descendant that inherits stdout/stderr keeps the write end
     // open after Python exits, so joining reader threads blocks forever and
     // makes the timeout ineffective. Reading a regular file after `wait`
     // returns whatever was written so far and never waits for EOF.
-    let stdout_file = NamedTempFile::new().map_err(|source| NoteeError::Io {
-        path: "temporary stdout file".to_string(),
-        source,
-    })?;
-    let stderr_file = NamedTempFile::new().map_err(|source| NoteeError::Io {
-        path: "temporary stderr file".to_string(),
-        source,
-    })?;
+    let stdout_file = NamedTempFile::new()
+        .map_err(|source| NoteeError::io("temporary stdout file".to_string(), source))?;
+    let stderr_file = NamedTempFile::new()
+        .map_err(|source| NoteeError::io("temporary stderr file".to_string(), source))?;
     let stdout_handle = reopen_temp(&stdout_file, "temporary stdout file")?;
     let stderr_handle = reopen_temp(&stderr_file, "temporary stderr file")?;
 
@@ -578,10 +566,7 @@ fn run_python(
                 source,
             }
         } else {
-            NoteeError::Io {
-                path: format!("spawn `{python}`"),
-                source,
-            }
+            NoteeError::io(format!("spawn `{python}`"), source)
         }
     })?;
     let pid = child.id();
@@ -598,9 +583,8 @@ fn run_python(
                     // On non-Unix this is the only termination path; on Unix
                     // it is a harmless fallback if the group signal raced.
                     let _ = child.kill();
-                    break child.wait().map_err(|source| NoteeError::Io {
-                        path: format!("waiting for `{python}`"),
-                        source,
+                    break child.wait().map_err(|source| {
+                        NoteeError::io(format!("waiting for `{python}`"), source)
                     })?;
                 }
                 std::thread::sleep(Duration::from_millis(10));
@@ -609,10 +593,7 @@ fn run_python(
                 kill_process_group(pid);
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(NoteeError::Io {
-                    path: format!("waiting for `{python}`"),
-                    source,
-                });
+                return Err(NoteeError::io(format!("waiting for `{python}`"), source));
             }
         }
     };
@@ -630,10 +611,8 @@ fn run_python(
 }
 
 fn reopen_temp(file: &NamedTempFile, label: &str) -> Result<fs::File, NoteeError> {
-    file.reopen().map_err(|source| NoteeError::Io {
-        path: label.to_string(),
-        source,
-    })
+    file.reopen()
+        .map_err(|source| NoteeError::io(label.to_string(), source))
 }
 
 #[cfg(unix)]

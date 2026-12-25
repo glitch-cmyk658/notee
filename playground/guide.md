@@ -11,7 +11,6 @@
 
 | 键 | 作用 |
 | --- | --- |
-| `K` | 浮窗预览光标下的链接 |
 | `<CR>` / `gd` | 跳转 |
 | `<C-o>` | 回到跳转前 |
 | `n`（未解析链接上） | 选择合集（可新建/不归类）后新建目标笔记 |
@@ -25,9 +24,9 @@
 
 ## TUI 与随手记
 
-在终端里运行 `notee tui --root ~/notee-playground` 直接进本库；在任意目录直接运行 `notee tui` 会先到工作区选择页（`/` 筛选、`a` 添加、`d` 移除登记、`r` 重扫、`Enter` 打开并恢复上次合集）。库内顶部合集 tab、卡片列表、`c` 合集跳转浮层、`t` 触发器浮层（`j/k` 选择、`Enter` 打开对应笔记、`r` 刷新、`Esc`/`q` 关闭）、`w` 切工作区、`/` 搜索、`Enter` 进入只读阅读器（Markdown/Python 语法高亮、`Tab` 选链接、`Enter` 跳转、`b` 返回）、`e` 用外部编辑器修改、`q` 退出。
+在终端里运行 `notee tui --root ~/notee-playground` 直接进本库；在任意目录直接运行 `notee tui` 会先到工作区选择页（`Enter` 打开并恢复上次合集、`q` 退出）。库内顶部合集 tab（`h`/`l` 或 `Tab` 切换）、卡片列表、`t` 触发器浮层（`j/k` 选择、`Enter` 打开对应笔记、`r` 刷新、`Esc`/`q` 关闭）、`w` 切工作区、`Enter` 进入只读阅读器（Markdown/Python 语法高亮、`j/k`/`PgUp`/`PgDn` 滚动）、`q` 退出。
 `notee quick --root ~/notee-playground` 会在当前终端里用 nvim 写随手记，退出后选合集收纳。
 
 ## 定时触发与执行历史
 
-在库根运行 `notee triggers --root ~/notee-playground` 查看所有 `@trigger`、状态、下次运行时间和笔记标题（按下次运行时间排序）；`notee daemon --root ~/notee-playground --once` 执行当前分钟到期的笔记；`notee history --root ~/notee-playground` 查看最近的执行记录。笔记里写 `@notify 文案` 可以让定时触发弹一条桌面通知（`notify-send`，手动运行和没写 `@notify` 的笔记不弹）。示例见 [[trigger-demo]]。
+在库根运行 `notee triggers --root ~/notee-playground` 查看所有 `@trigger`、状态、下次运行时间和笔记标题（按下次运行时间排序）；`notee daemon --root ~/notee-playground --once` 执行当前分钟到期的笔记；`notee history --root ~/notee-playground` 查看最近的执行记录。每个 `@trigger` 被 daemon 定时触发后都会自动发一条桌面通知（`notify-send`，标题=笔记标题，正文取 stdout 第一行，没有就显示定时提醒），手动运行不弹。示例见 [[trigger-demo]]。

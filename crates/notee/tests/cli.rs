@@ -135,7 +135,7 @@ fn cli_inspect_reports_parsed_metadata_without_executing() {
     let note = root.join("inspect.md");
     write(
         &note,
-        "# Inspect me\n@property collection=\"测试\" tag=\"a\",\"b\"\n@input who\n@input date=\"2026-12-23\"\n@query work = collection=\"测试\" tag=\"a\" sort=title\n@trigger every day 08:00\n@output out/report.md\n@notify\n@py\nopen(\"marker.txt\", \"w\").write(\"ran\")\n@end\n",
+        "# Inspect me\n@property collection=\"测试\" tag=\"a\",\"b\"\n@input who\n@input date=\"2026-12-23\"\n@query work = collection=\"测试\" tag=\"a\" sort=title\n@trigger every day 08:00\n@output out/report.md\n@py\nopen(\"marker.txt\", \"w\").write(\"ran\")\n@end\n",
     );
 
     let output = run_notee(root, &["--json", "inspect", note.to_str().unwrap()]);
@@ -168,7 +168,6 @@ fn cli_inspect_reports_parsed_metadata_without_executing() {
     assert_eq!(json["queries"][0]["sort"], "title");
     assert_eq!(json["triggers"], serde_json::json!(["every day 08:00"]));
     assert_eq!(json["output"], "out/report.md");
-    assert_eq!(json["notify"], "");
     assert!(
         !root.join("marker.txt").exists(),
         "inspect must not execute @py"
@@ -183,7 +182,6 @@ fn cli_inspect_reports_parsed_metadata_without_executing() {
         stdout.contains("trigger: every day 08:00"),
         "stdout: {stdout}"
     );
-    assert!(stdout.contains("notify:"), "stdout: {stdout}");
 
     let bad = root.join("bad.md");
     write(&bad, "@unknown directive\n");
@@ -275,23 +273,19 @@ fn cli_daemon_once_history_and_triggers() {
 
 #[cfg(unix)]
 #[test]
-fn cli_daemon_notifies_only_notes_with_notify_directive() {
+fn cli_daemon_notifies_every_triggered_note() {
     use std::os::unix::fs::PermissionsExt;
 
     let dir = tempdir().unwrap();
     let root = dir.path();
     write(&root.join(".notee"), "");
     write(
-        &root.join("custom.md"),
-        "# 通知测试\n@trigger cron=\"* * * * *\"\n@notify 复习时间到了\n@py\nprint(\"ignored\")\n@end\n",
+        &root.join("reminder.md"),
+        "# 去看一下电路实验吧\n@trigger cron=\"* * * * *\"\n",
     );
     write(
-        &root.join("default.md"),
-        "# 默认正文\n@trigger cron=\"* * * * *\"\n@notify\n@py\nprint(\"\\n# 今日复习 · 2026-12-24\\n- item\")\n@end\n",
-    );
-    write(
-        &root.join("silent.md"),
-        "# 静默任务\n@trigger cron=\"* * * * *\"\n@py\nprint(\"quiet\")\n@end\n",
+        &root.join("output.md"),
+        "# 今日复习\n@trigger cron=\"* * * * *\"\n@py\nprint(\"\\n# 今日复习 · 2026-12-24\\n- item\")\n@end\n",
     );
 
     let bin_dir = dir.path().join("bin");
@@ -331,22 +325,40 @@ fn cli_daemon_notifies_only_notes_with_notify_directive() {
         vec![
             "--app-name=NoteE",
             "--icon=dialog-information",
-            "通知测试",
-            "复习时间到了",
+            "今日复习",
+            "今日复习 · 2026-12-24",
             "--app-name=NoteE",
             "--icon=dialog-information",
-            "默认正文",
-            "今日复习 · 2026-12-24",
+            "去看一下电路实验吧",
+            "定时提醒 · cron=\"* * * * *\"",
         ],
         "log: {logged}"
     );
-    assert!(!logged.contains("静默任务"), "log: {logged}");
 
     // Manual runs never send notifications.
-    let output = run_notee(root, &["run", root.join("custom.md").to_str().unwrap()]);
+    let output = run_notee(root, &["run", root.join("reminder.md").to_str().unwrap()]);
     assert_eq!(output.status.code(), Some(0));
     let logged = fs::read_to_string(&log).unwrap();
     assert_eq!(logged.lines().count(), 8, "log: {logged}");
+
+    // Reminder-only notes (no @py) succeed without a Python interpreter.
+    let output = Command::new(env!("CARGO_BIN_EXE_notee"))
+        .arg("--root")
+        .arg(root)
+        .args([
+            "--python",
+            "/nonexistent/python",
+            "run",
+            root.join("reminder.md").to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 #[test]
