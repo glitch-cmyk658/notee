@@ -77,6 +77,7 @@ local function run_cli(root, stdin_note, stdin_text)
     local err = type(data.error) == "table" and data.error.message or data.error
     return nil, (type(err) == "string" and err) or result.stderr or ("exit " .. tostring(result.code))
   end
+  data.warnings = type(data.warnings) == "table" and data.warnings or {}
   return data
 end
 
@@ -282,10 +283,12 @@ function M.refresh(buf)
   local index, err = get_buffer_index(vim.b[buf].notee_root, buf)
   M.last_error = index and nil or err
   local entry = index and find_note(index, vim.api.nvim_buf_get_name(buf))
+  -- Clear first: if this note failed to parse and left the index, stale marks
+  -- from the previous successful refresh must not survive.
+  vim.api.nvim_buf_clear_namespace(buf, ns, 0, -1)
   if not entry then
     return
   end
-  vim.api.nvim_buf_clear_namespace(buf, ns, 0, -1)
   for _, o in ipairs(entry.links or {}) do
     local hl = (o.status == "ok" and not o.heading_missing) and "NoteeLink" or "NoteeLinkBroken"
     pcall(vim.api.nvim_buf_set_extmark, buf, ns, o.line - 1, o.start_col, {
@@ -386,7 +389,14 @@ end
 
 function M.link_stats(root, buf)
   local index, err = buf and get_buffer_index(root, buf) or get_base_index(root)
-  return index and index.stats or nil, err
+  if not index then
+    return nil, err
+  end
+  local stats = index.stats
+  if stats then
+    stats.warnings = index.warnings or {}
+  end
+  return stats, err
 end
 
 local function pad(s, width)
@@ -437,7 +447,8 @@ function M.open_stats(buf)
   if #stats.collections == 0 then
     lines[#lines + 1] = "  （空库）"
   end
-  lines[#lines + 1], lines[#lines + 1] = "", "坏链（Enter 跳到来源行）"
+  lines[#lines + 1] = ""
+  lines[#lines + 1] = "坏链（Enter 跳到来源行）"
   local broken_rows = {}
   if #stats.broken_links == 0 then
     lines[#lines + 1] = "  （没有坏链）"
@@ -448,7 +459,16 @@ function M.open_stats(buf)
     )
     broken_rows[#lines] = entry
   end
-  lines[#lines + 1], lines[#lines + 1] = "", "q / Esc 关闭"
+  local warnings = stats.warnings or {}
+  if #warnings > 0 then
+    lines[#lines + 1] = ""
+    lines[#lines + 1] = ("解析警告（%d）"):format(#warnings)
+    for _, warning in ipairs(warnings) do
+      lines[#lines + 1] = "  " .. warning
+    end
+  end
+  lines[#lines + 1] = ""
+  lines[#lines + 1] = "q / Esc 关闭"
   close_float(backlinks)
   local s = open_float(
     (" NoteE 链接统计 · %s "):format(vim.fn.fnamemodify(root, ":~:.")),

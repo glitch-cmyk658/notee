@@ -10,16 +10,40 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub const WORKSPACE_FORMAT_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkspaceConfig {
+    #[serde(default)]
+    pub version: u32,
     #[serde(default)]
     pub workspaces: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+impl Default for WorkspaceConfig {
+    fn default() -> Self {
+        Self {
+            version: WORKSPACE_FORMAT_VERSION,
+            workspaces: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkspaceState {
     #[serde(default)]
+    pub version: u32,
+    #[serde(default)]
     pub vaults: Vec<VaultState>,
+}
+
+impl Default for WorkspaceState {
+    fn default() -> Self {
+        Self {
+            version: WORKSPACE_FORMAT_VERSION,
+            vaults: Vec::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -46,11 +70,21 @@ pub struct WorkspaceEntry {
     pub valid: bool,
 }
 
+#[derive(Debug)]
 pub struct Registry {
     config_path: PathBuf,
     state_path: PathBuf,
     pub config: WorkspaceConfig,
     pub state: WorkspaceState,
+    /// Workspaces this process added and must not lose when saving on top of
+    /// an externally updated registry file.
+    local_added: BTreeSet<String>,
+    /// Workspaces (and their state entries) this process removed; merged saves
+    /// must not resurrect them from disk.
+    local_removed: BTreeSet<String>,
+    /// State entries this process modified; merged saves use local values for
+    /// these paths and disk values for everything else.
+    touched_state: BTreeSet<String>,
 }
 
 impl Registry {
@@ -59,27 +93,70 @@ impl Registry {
     }
 
     pub fn load_at(config_path: PathBuf, state_path: PathBuf) -> Result<Self, NoteeError> {
-        let mut config: WorkspaceConfig = read_json(&config_path)?;
-        let mut seen = BTreeSet::new();
-        config
-            .workspaces
-            .retain(|path| !path.is_empty() && seen.insert(path.clone()));
-        let mut state: WorkspaceState = read_json(&state_path)?;
-        let mut seen_state = BTreeSet::new();
-        state
-            .vaults
-            .retain(|vault| !vault.path.is_empty() && seen_state.insert(vault.path.clone()));
+        let config = read_config(&config_path)?;
+        let state = read_state(&state_path)?;
         Ok(Self {
             config_path,
             state_path,
             config,
             state,
+            local_added: BTreeSet::new(),
+            local_removed: BTreeSet::new(),
+            touched_state: BTreeSet::new(),
         })
     }
 
-    pub fn save(&self) -> Result<(), NoteeError> {
-        atomic_write_json(&self.config_path, &self.config)?;
-        atomic_write_json(&self.state_path, &self.state)
+    /// Persist the registry by taking a lock, re-reading both files, and
+    /// merging this process's local changes with any external edits made while
+    /// it was running (for example `notee workspace add` while the TUI is
+    /// open). Writes remain atomic (same-directory temp file + rename).
+    /// Local change markers (`local_added`/`local_removed`/`touched_state`)
+    /// are consumed only after both files are written successfully, so a
+    /// later save (for example on TUI exit) cannot undo external removals.
+    pub fn save(&mut self) -> Result<(), NoteeError> {
+        let _config_lock = acquire_file_lock(&lock_path_for(&self.config_path))?;
+        let _state_lock = acquire_file_lock(&lock_path_for(&self.state_path))?;
+
+        let mut config = read_config(&self.config_path)?;
+        for entry in &self.config.workspaces {
+            if self.local_added.contains(entry) && !config.workspaces.contains(entry) {
+                config.workspaces.push(entry.clone());
+            }
+        }
+        config
+            .workspaces
+            .retain(|entry| !self.local_removed.contains(entry));
+        config.version = WORKSPACE_FORMAT_VERSION;
+
+        let mut state = read_state(&self.state_path)?;
+        for entry in &self.state.vaults {
+            if !self.touched_state.contains(&entry.path) {
+                continue;
+            }
+            match state
+                .vaults
+                .iter_mut()
+                .find(|existing| existing.path == entry.path)
+            {
+                Some(existing) => *existing = entry.clone(),
+                None => state.vaults.push(entry.clone()),
+            }
+        }
+        state
+            .vaults
+            .retain(|entry| !self.local_removed.contains(&entry.path));
+        state.version = WORKSPACE_FORMAT_VERSION;
+        let registered: BTreeSet<&str> = config.workspaces.iter().map(String::as_str).collect();
+        state
+            .vaults
+            .retain(|entry| registered.contains(entry.path.as_str()));
+
+        atomic_write_json(&self.config_path, &config)?;
+        atomic_write_json(&self.state_path, &state)?;
+        self.local_added.clear();
+        self.local_removed.clear();
+        self.touched_state.clear();
+        Ok(())
     }
 
     pub fn add_workspace(&mut self, path: &Path) -> bool {
@@ -87,6 +164,8 @@ impl Registry {
         if self.config.workspaces.contains(&key) {
             return false;
         }
+        self.local_removed.remove(&key);
+        self.local_added.insert(key.clone());
         self.config.workspaces.push(key);
         true
     }
@@ -99,6 +178,24 @@ impl Registry {
             targets.contains(&stored_path)
                 || fs::canonicalize(&stored_path).is_ok_and(|c| targets.contains(&c))
         };
+        let removed_config: Vec<String> = self
+            .config
+            .workspaces
+            .iter()
+            .filter(|entry| matches(entry))
+            .cloned()
+            .collect();
+        let removed_state: Vec<String> = self
+            .state
+            .vaults
+            .iter()
+            .filter(|entry| matches(&entry.path))
+            .map(|entry| entry.path.clone())
+            .collect();
+        for entry in removed_config.iter().chain(removed_state.iter()) {
+            self.local_added.remove(entry);
+            self.local_removed.insert(entry.clone());
+        }
         let before = self.config.workspaces.len();
         self.config.workspaces.retain(|entry| !matches(entry));
         self.state.vaults.retain(|entry| !matches(&entry.path));
@@ -129,6 +226,7 @@ impl Registry {
 
     fn state_mut(&mut self, path: &Path) -> &mut VaultState {
         let key = path.to_string_lossy().into_owned();
+        self.touched_state.insert(key.clone());
         let index = match self.state.vaults.iter().position(|v| v.path == key) {
             Some(index) => index,
             None => {
@@ -217,6 +315,78 @@ fn read_json<T: DeserializeOwned + Default>(path: &Path) -> Result<T, NoteeError
         Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
         Err(source) => Err(NoteeError::io(path.display().to_string(), source)),
     }
+}
+
+fn validate_version(path: &Path, version: u32) -> Result<(), NoteeError> {
+    if version > WORKSPACE_FORMAT_VERSION {
+        return Err(NoteeError::Invalid(format!(
+            "unsupported version {version} in {} (only version {WORKSPACE_FORMAT_VERSION} is supported)",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+fn read_config(path: &Path) -> Result<WorkspaceConfig, NoteeError> {
+    let mut config: WorkspaceConfig = read_json(path)?;
+    validate_version(path, config.version)?;
+    config.version = WORKSPACE_FORMAT_VERSION;
+    let mut seen = BTreeSet::new();
+    config
+        .workspaces
+        .retain(|entry| !entry.is_empty() && seen.insert(entry.clone()));
+    Ok(config)
+}
+
+fn read_state(path: &Path) -> Result<WorkspaceState, NoteeError> {
+    let mut state: WorkspaceState = read_json(path)?;
+    validate_version(path, state.version)?;
+    state.version = WORKSPACE_FORMAT_VERSION;
+    let mut seen = BTreeSet::new();
+    state
+        .vaults
+        .retain(|vault| !vault.path.is_empty() && seen.insert(vault.path.clone()));
+    Ok(state)
+}
+
+struct FileLock {
+    _file: fs::File,
+}
+
+fn lock_path_for(path: &Path) -> PathBuf {
+    let mut name = path
+        .file_name()
+        .map(|name| name.to_os_string())
+        .unwrap_or_default();
+    name.push(".lock");
+    path.with_file_name(name)
+}
+
+fn acquire_file_lock(path: &Path) -> Result<FileLock, NoteeError> {
+    let parent = path.parent().ok_or_else(|| {
+        NoteeError::Invalid(format!("invalid workspace path: {}", path.display()))
+    })?;
+    fs::create_dir_all(parent)
+        .map_err(|source| NoteeError::io(parent.display().to_string(), source))?;
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(path)
+        .map_err(|source| NoteeError::io(path.display().to_string(), source))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::io::AsRawFd;
+        let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
+        if rc != 0 {
+            return Err(NoteeError::io(
+                path.display().to_string(),
+                std::io::Error::last_os_error(),
+            ));
+        }
+    }
+    Ok(FileLock { _file: file })
 }
 
 pub fn home_dir() -> Result<PathBuf, NoteeError> {
@@ -480,8 +650,8 @@ pub fn print_workspace_list(last: bool, json_mode: bool) -> Result<(), NoteeErro
 }
 
 pub fn add_workspace_cli(path: &Path, json_mode: bool) -> Result<(), NoteeError> {
-    let (canonical, _created_dir, created_marker) = prepare_workspace(path, false)?;
     let mut registry = Registry::load_default()?;
+    let (canonical, _created_dir, created_marker) = prepare_workspace(path, false)?;
     let added = registry.add_workspace(&canonical);
     if let Some((notes, collections)) = vault_meta(&canonical) {
         registry.update_meta(&canonical, notes, collections);
@@ -687,5 +857,205 @@ mod tests {
         let file = dir.path().join("file");
         fs::write(&file, "").unwrap();
         assert!(prepare_workspace(&file, true).is_err());
+    }
+
+    #[test]
+    fn workspace_files_require_supported_version_and_write_one() {
+        let dir = tempdir().unwrap();
+        let (config, state) = paths(dir.path());
+        fs::create_dir_all(config.parent().unwrap()).unwrap();
+        fs::create_dir_all(state.parent().unwrap()).unwrap();
+        fs::write(&config, "{\"workspaces\":[]}\n").unwrap();
+        fs::write(&state, "{\"vaults\":[]}\n").unwrap();
+        let mut registry = Registry::load_at(config.clone(), state.clone()).unwrap();
+        assert_eq!(registry.config.version, 1);
+        assert_eq!(registry.state.version, 1);
+        registry.save().unwrap();
+        let saved_config: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&config).unwrap()).unwrap();
+        let saved_state: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&state).unwrap()).unwrap();
+        assert_eq!(saved_config["version"], 1);
+        assert_eq!(saved_state["version"], 1);
+
+        fs::write(&config, "{\"version\":0,\"workspaces\":[]}\n").unwrap();
+        fs::write(&state, "{\"version\":0,\"vaults\":[]}\n").unwrap();
+        let mut registry = Registry::load_at(config.clone(), state.clone()).unwrap();
+        registry.save().unwrap();
+        let saved_config: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&config).unwrap()).unwrap();
+        assert_eq!(saved_config["version"], 1);
+
+        fs::write(&config, "{\"version\":99,\"workspaces\":[]}\n").unwrap();
+        let err = Registry::load_at(config.clone(), state.clone()).unwrap_err();
+        match err {
+            NoteeError::Invalid(message) => {
+                assert!(message.contains("version 99"), "message: {message}");
+            }
+            other => panic!("unexpected error: {other:#?}"),
+        }
+
+        fs::write(&config, "{\"version\":1,\"workspaces\":[]}\n").unwrap();
+        fs::write(&state, "{\"version\":2,\"vaults\":[]}\n").unwrap();
+        let err = Registry::load_at(config.clone(), state.clone()).unwrap_err();
+        match err {
+            NoteeError::Invalid(message) => {
+                assert!(message.contains("version 2"), "message: {message}");
+            }
+            other => panic!("unexpected error: {other:#?}"),
+        }
+    }
+
+    #[test]
+    fn save_merges_external_workspace_and_state_changes() {
+        let dir = tempdir().unwrap();
+        let (config, state) = paths(dir.path());
+        let a = dir.path().join("a");
+        let c = dir.path().join("c");
+        make_vault(&a);
+        make_vault(&c);
+
+        let mut long_running = Registry::load_at(config.clone(), state.clone()).unwrap();
+        long_running.add_workspace(&a);
+        long_running.touch_open(&a, 1, 1, "学习");
+        long_running.save().unwrap();
+
+        // Another process registers C and updates its state while we run.
+        let mut external = Registry::load_at(config.clone(), state.clone()).unwrap();
+        external.add_workspace(&c);
+        external.touch_open(&c, 1, 1, "外部");
+        external.save().unwrap();
+
+        // Our save must keep C and its state while merging our own progress.
+        long_running.record_progress(&a, 1, 1, "题型");
+        long_running.save().unwrap();
+
+        let saved = Registry::load_at(config.clone(), state.clone()).unwrap();
+        let entries = saved.entries();
+        assert_eq!(entries.len(), 2, "entries: {entries:?}");
+        assert!(entries.iter().any(|entry| entry.path == a));
+        assert!(entries.iter().any(|entry| entry.path == c));
+        assert_eq!(saved.last_collection(&a).as_deref(), Some("题型"));
+        assert_eq!(saved.last_collection(&c).as_deref(), Some("外部"));
+        let raw: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&config).unwrap()).unwrap();
+        assert_eq!(raw["version"], 1);
+        let raw_state: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&state).unwrap()).unwrap();
+        assert_eq!(raw_state["version"], 1);
+    }
+
+    #[test]
+    fn save_preserves_external_removals_and_applies_local_removals() {
+        let dir = tempdir().unwrap();
+        let (config, state) = paths(dir.path());
+        let a = dir.path().join("a");
+        let b = dir.path().join("b");
+        let c = dir.path().join("c");
+        make_vault(&a);
+        make_vault(&b);
+        make_vault(&c);
+
+        let mut seed = Registry::load_at(config.clone(), state.clone()).unwrap();
+        seed.add_workspace(&a);
+        seed.add_workspace(&b);
+        seed.touch_open(&a, 1, 1, "A");
+        seed.touch_open(&b, 1, 1, "B");
+        seed.save().unwrap();
+
+        let mut long_running = Registry::load_at(config.clone(), state.clone()).unwrap();
+        let mut remover = Registry::load_at(config.clone(), state.clone()).unwrap();
+        remover.remove_workspace(&b);
+        remover.save().unwrap();
+
+        // External removal of B must not be undone by our merged save.
+        long_running.touch_open(&a, 1, 1, "A2");
+
+        // Local removal of A plus external addition of C are both applied.
+        long_running.remove_workspace(&a);
+        let mut adder = Registry::load_at(config.clone(), state.clone()).unwrap();
+        adder.add_workspace(&c);
+        adder.touch_open(&c, 1, 1, "C");
+        adder.save().unwrap();
+        long_running.save().unwrap();
+
+        let saved = Registry::load_at(config, state).unwrap();
+        let entries = saved.entries();
+        assert_eq!(entries.len(), 1, "entries: {entries:?}");
+        assert_eq!(entries[0].path, c);
+        assert_eq!(saved.last_collection(&c).as_deref(), Some("C"));
+        assert!(saved.state.vaults.iter().all(|v| !v.path.ends_with("/a")));
+        assert!(saved.state.vaults.iter().all(|v| !v.path.ends_with("/b")));
+    }
+
+    #[test]
+    fn save_consumes_local_changes_so_later_saves_do_not_resurrect_removed_workspaces() {
+        let dir = tempdir().unwrap();
+        let (config, state) = paths(dir.path());
+        let a = dir.path().join("a");
+        make_vault(&a);
+
+        let mut long_running = Registry::load_at(config.clone(), state.clone()).unwrap();
+        long_running.add_workspace(&a);
+        long_running.touch_open(&a, 1, 1, "学习");
+        long_running.save().unwrap();
+
+        // External removal while the process keeps running.
+        let mut external = Registry::load_at(config.clone(), state.clone()).unwrap();
+        assert!(external.remove_workspace(&a));
+        external.save().unwrap();
+
+        // A later save with no new local changes must not re-add A.
+        long_running.save().unwrap();
+        let saved = Registry::load_at(config.clone(), state.clone()).unwrap();
+        assert!(saved.entries().is_empty(), "entries: {:?}", saved.entries());
+        assert!(saved.state.vaults.is_empty());
+
+        // Even if the long-running process touches A again after the external
+        // removal, the final state is filtered to the final config.
+        long_running.touch_open(&a, 1, 1, "复活?");
+        long_running.save().unwrap();
+        let saved = Registry::load_at(config, state).unwrap();
+        assert!(saved.entries().is_empty(), "entries: {:?}", saved.entries());
+        assert!(
+            saved.state.vaults.is_empty(),
+            "state: {:?}",
+            saved.state.vaults
+        );
+    }
+
+    #[test]
+    fn save_prunes_touched_state_when_external_remove_wins() {
+        let dir = tempdir().unwrap();
+        let (config, state) = paths(dir.path());
+        let a = dir.path().join("a");
+        let b = dir.path().join("b");
+        make_vault(&a);
+        make_vault(&b);
+
+        let mut seed = Registry::load_at(config.clone(), state.clone()).unwrap();
+        seed.add_workspace(&a);
+        seed.add_workspace(&b);
+        seed.save().unwrap();
+
+        let mut long_running = Registry::load_at(config.clone(), state.clone()).unwrap();
+        let mut remover = Registry::load_at(config.clone(), state.clone()).unwrap();
+        assert!(remover.remove_workspace(&a));
+        remover.save().unwrap();
+
+        // Touch A locally after the external remove; only touched state for A
+        // would reappear without filtering against the final config.
+        long_running.touch_open(&a, 2, 1, "A");
+        long_running.save().unwrap();
+
+        let saved = Registry::load_at(config, state).unwrap();
+        let entries = saved.entries();
+        assert_eq!(entries.len(), 1, "entries: {entries:?}");
+        assert_eq!(entries[0].path, b);
+        assert!(saved
+            .state
+            .vaults
+            .iter()
+            .all(|v| v.path != a.to_string_lossy()));
     }
 }

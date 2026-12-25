@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use notee_core::markdown::content_lines;
 use notee_core::vault::NoteRecord;
 use notee_core::{list_triggers, parse_links, LinkOccurrence, NoteeError, TriggerInfo, Vault};
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
@@ -126,6 +127,7 @@ fn scroll_into(selected: usize, scroll: &mut usize, visible: usize, len: usize) 
 struct App {
     root: PathBuf,
     vault: Vault,
+    parse_warnings: Vec<String>,
     tabs: Vec<Tab>,
     tab: usize,
     visible: Vec<usize>,
@@ -141,9 +143,11 @@ struct App {
 
 impl App {
     fn new(root: PathBuf, vault: Vault) -> Self {
+        let parse_warnings = vault.warnings().to_vec();
         let mut app = Self {
             root,
             vault,
+            parse_warnings,
             tabs: Vec::new(),
             tab: 0,
             visible: Vec::new(),
@@ -158,7 +162,27 @@ impl App {
         };
         app.rebuild_tabs();
         app.refresh_visible(None);
+        if let Some(warning) = app.parse_warning_status() {
+            app.set_status(warning, MessageKind::Warn);
+        }
         app
+    }
+
+    fn parse_warning_status(&self) -> Option<String> {
+        let first = self.parse_warnings.first()?;
+        if self.parse_warnings.len() > 1 {
+            Some(format!(
+                "笔记解析警告：{first}（共 {} 条）",
+                self.parse_warnings.len()
+            ))
+        } else {
+            Some(format!("笔记解析警告：{first}"))
+        }
+    }
+
+    fn replace_vault(&mut self, vault: Vault) {
+        self.parse_warnings = vault.warnings().to_vec();
+        self.vault = vault;
     }
 
     fn rebuild_tabs(&mut self) {
@@ -400,7 +424,8 @@ impl App {
             .get(self.tab)
             .and_then(|tab| tab.collection.clone());
         let path = note_file::create_note(&self.root, title, collection.as_deref())?;
-        self.vault = Vault::load(&self.root)?;
+        let vault = Vault::load(&self.root)?;
+        self.replace_vault(vault);
         self.rebuild_tabs();
         self.refresh_visible(Some(&path));
         let rel = relative_to(&self.root, &path);
@@ -477,7 +502,7 @@ impl App {
         if target.is_none() {
             if let Ok(vault) = Vault::load(&self.root) {
                 let selected_path = self.selected_note().map(|note| note.abs_path.clone());
-                self.vault = vault;
+                self.replace_vault(vault);
                 self.rebuild_tabs();
                 self.refresh_visible(selected_path.as_deref());
                 target = self.note_by_rel_path(&info.note);
@@ -819,12 +844,16 @@ impl App {
             .get(self.tab)
             .map(|t| t.name.as_str())
             .unwrap_or("");
-        format!(
+        let base = format!(
             " NoteE · {} · {} · {} 篇",
             shorten_home(&self.root),
             name,
             self.visible.len()
-        )
+        );
+        match self.parse_warning_status() {
+            Some(warning) => format!(" {warning} ·{base}"),
+            None => base,
+        }
     }
 
     fn render_reader(
@@ -896,16 +925,15 @@ impl App {
             .collect();
         frame.render_widget(Paragraph::new(lines), body);
 
-        let (status, style) = if self.status.is_empty() {
-            (String::new(), dim())
+        let (status, style) = if !self.status.is_empty() {
+            (format!(" {}", self.status), message_style(self.status_kind))
+        } else if let Some(warning) = self.parse_warning_status() {
+            (format!(" {warning}"), message_style(MessageKind::Warn))
         } else {
-            (self.status.clone(), message_style(self.status_kind))
+            (String::new(), dim())
         };
         frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(
-                fit(&format!(" {status}"), width_px),
-                style,
-            ))),
+            Paragraph::new(Line::from(Span::styled(fit(&status, width_px), style))),
             status_area,
         );
         let help = "j/k 滚动 PgUp/PgDn 翻页 t 触发器 w 工作区 q 列表";
@@ -966,27 +994,8 @@ fn note_meta(note: &NoteRecord, now: u128) -> String {
 
 fn preview_for(text: &str, title: &str) -> String {
     let mut parts = Vec::new();
-    let (mut in_code, mut fence_char) = (false, None::<char>);
-    for raw in text.lines() {
+    for (_, raw) in content_lines(text) {
         let trimmed = raw.trim();
-        if in_code {
-            in_code = trimmed != "@end";
-            continue;
-        }
-        if let Some(ch) = fence_char {
-            if trimmed.starts_with(&ch.to_string().repeat(3)) {
-                fence_char = None;
-            }
-            continue;
-        }
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-            fence_char = trimmed.chars().next();
-            continue;
-        }
-        if trimmed == "@py" {
-            in_code = true;
-            continue;
-        }
         let clean = trimmed.trim_start_matches('#').trim();
         if trimmed.is_empty() || trimmed.starts_with('@') || clean.is_empty() || clean == title {
             continue;
@@ -1893,5 +1902,109 @@ mod tests {
             fs::read_to_string(&file).unwrap(),
             format!("{}\n", root.display())
         );
+    }
+
+    #[test]
+    fn app_surfaces_parse_warnings_in_status_bar() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("vault");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join(".notee"), "").unwrap();
+        fs::write(root.join("good.md"), "# Good\n").unwrap();
+        fs::write(
+            root.join("legacy.md"),
+            "# Old reminder\n@notify 提醒\n@trigger cron=\"* * * * *\"\n",
+        )
+        .unwrap();
+
+        let vault = Vault::load(&root).unwrap();
+        let mut app = App::new(root, vault);
+        assert!(app.status.contains("解析警告"), "{}", app.status);
+        assert!(app.status.contains("legacy.md"), "{}", app.status);
+        assert!(app.default_list_status().contains("解析警告"));
+
+        app.handle_key(key(KeyCode::Char('j')));
+        assert!(app.status.is_empty());
+        assert!(app.default_list_status().contains("legacy.md"));
+
+        app.handle_key(key(KeyCode::Char('t')));
+        assert!(app.status.contains("触发器警告"), "{}", app.status);
+        assert!(app.status.contains("legacy.md"), "{}", app.status);
+    }
+
+    #[test]
+    fn session_exit_merges_external_workspace_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(dir.path()).unwrap();
+        let (_dir_a, a) = temp_vault();
+        let (_dir_c, c) = temp_vault();
+        let config = base.join("config/notee/config.json");
+        let state = base.join("state/notee/state.json");
+
+        let mut seed = Registry::load_at(config.clone(), state.clone()).unwrap();
+        seed.add_workspace(&a);
+        seed.save().unwrap();
+
+        let registry = Registry::load_at(config.clone(), state.clone()).unwrap();
+        let mut session = Session::new(registry, Some(a.clone())).unwrap();
+
+        // External `notee workspace add C` + state update while the TUI is open.
+        let mut external = Registry::load_at(config.clone(), state.clone()).unwrap();
+        external.add_workspace(&c);
+        external.touch_open(&c, 3, 2, "外部合集");
+        external.save().unwrap();
+
+        session.finish();
+        session.registry.save().unwrap();
+
+        let saved = Registry::load_at(config, state).unwrap();
+        let entries = saved.entries();
+        assert_eq!(entries.len(), 2, "entries: {entries:?}");
+        assert!(entries.iter().any(|entry| entry.path == a));
+        assert!(entries.iter().any(|entry| entry.path == c));
+        assert_eq!(saved.last_collection(&c).as_deref(), Some("外部合集"));
+        assert_eq!(
+            saved.entries().iter().find(|e| e.path == c).unwrap().notes,
+            Some(3)
+        );
+    }
+
+    #[test]
+    fn session_exit_does_not_resurrect_externally_removed_workspace() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(dir.path()).unwrap();
+        let (_dir_a, a) = temp_vault();
+        let config = base.join("config/notee/config.json");
+        let state = base.join("state/notee/state.json");
+
+        let registry = Registry::load_at(config.clone(), state.clone()).unwrap();
+        let mut session = Session::new(registry, Some(a.clone())).unwrap();
+
+        // External `notee workspace remove A` while the TUI is open.
+        let mut external = Registry::load_at(config.clone(), state.clone()).unwrap();
+        assert!(external.remove_workspace(&a));
+        external.save().unwrap();
+
+        // TUI exit records progress for the open vault and saves a second time.
+        session.finish();
+        session.registry.save().unwrap();
+
+        let saved = Registry::load_at(config, state).unwrap();
+        assert!(saved.entries().is_empty(), "entries: {:?}", saved.entries());
+        assert!(
+            saved
+                .state
+                .vaults
+                .iter()
+                .all(|vault| vault.path != a.to_string_lossy()),
+            "state: {:?}",
+            saved.state.vaults
+        );
+    }
+
+    #[test]
+    fn preview_for_uses_shared_code_block_scanner() {
+        let text = "    ```md\n    # Not Preview\n# Title\n````\n# Still code\n````\n@py\nprint(\"x\")\n@end\n\n正文一\n正文二\n正文三\n";
+        assert_eq!(preview_for(text, "Title"), "正文一 · 正文二");
     }
 }

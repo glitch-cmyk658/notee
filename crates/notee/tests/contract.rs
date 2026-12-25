@@ -210,12 +210,15 @@ fn contract_links_index_overlay_and_errors() {
     let json = parse_json(&output);
     let object = assert_keys(
         &json,
-        &["ok", "command", "root", "notes", "lookup", "stats"],
+        &[
+            "ok", "command", "root", "notes", "lookup", "stats", "warnings",
+        ],
         "links",
     );
     assert_eq!(object["ok"], true);
     assert_eq!(object["command"], "links");
     assert!(object["root"].is_string());
+    assert!(object["warnings"].is_array());
 
     let notes = object["notes"].as_array().unwrap();
     assert_eq!(notes.len(), 2);
@@ -312,7 +315,9 @@ fn contract_links_index_overlay_and_errors() {
     let overlay_json = parse_json(&overlay);
     assert_keys(
         &overlay_json,
-        &["ok", "command", "root", "notes", "lookup", "stats"],
+        &[
+            "ok", "command", "root", "notes", "lookup", "stats", "warnings",
+        ],
         "links overlay",
     );
     let live = overlay_json["notes"]
@@ -715,10 +720,11 @@ fn contract_global_multi_workspace_shapes() {
     );
     assert_array_keys(
         &links_obj["workspaces"],
-        &["root", "notes", "lookup", "stats"],
+        &["root", "notes", "lookup", "stats", "warnings"],
         "links multi.workspaces",
     );
     for workspace in links_obj["workspaces"].as_array().unwrap() {
         assert_keys(&workspace["stats"], STATS_KEYS, "links multi.stats");
+        assert!(workspace["warnings"].is_array());
     }
 }

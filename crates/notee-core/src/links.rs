@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
+use crate::markdown::content_lines;
 use crate::vault::Vault;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -95,8 +96,8 @@ pub fn parse_wikilink(inner: &str) -> WikiLink {
     }
 }
 
-/// Find all `[[...]]` spans on one line. Does not look inside fenced code
-/// blocks; callers that care about fences can skip those lines themselves.
+/// Find all `[[...]]` spans on one line. This is a pure single-line parser:
+/// callers that need Markdown block awareness should use [`parse_links`].
 pub fn parse_line_links(line: &str) -> Vec<LinkSpan> {
     let mut spans = Vec::new();
     let mut from = 0;
@@ -120,7 +121,7 @@ pub fn parse_line_links(line: &str) -> Vec<LinkSpan> {
 
 pub fn parse_links(text: &str) -> Vec<LinkOccurrence> {
     let mut out = Vec::new();
-    for (line_idx, line) in text.lines().enumerate() {
+    for (line_idx, line) in content_lines(text) {
         for span in parse_line_links(line) {
             out.push(LinkOccurrence {
                 line: line_idx,
@@ -161,7 +162,7 @@ fn heading_text(line: &str) -> Option<String> {
 /// All headings in document order as `(1-based line number, text)`.
 pub fn headings(text: &str) -> Vec<(usize, String)> {
     let mut out = Vec::new();
-    for (idx, line) in text.lines().enumerate() {
+    for (idx, line) in content_lines(text) {
         if let Some(text) = heading_text(line) {
             out.push((idx + 1, text));
         }
@@ -175,7 +176,7 @@ pub fn find_heading(text: &str, anchor: &str) -> Option<usize> {
     if anchor.is_empty() {
         return None;
     }
-    for (idx, line) in text.lines().enumerate() {
+    for (idx, line) in content_lines(text) {
         if heading_text(line).as_deref() == Some(anchor) {
             return Some(idx + 1);
         }
@@ -356,5 +357,112 @@ mod tests {
         assert_eq!(find_heading(text, "Title"), Some(1));
         assert_eq!(find_heading(text, "Sub # tail"), Some(2));
         assert_eq!(find_heading(text, "missing"), None);
+    }
+
+    #[test]
+    fn ignores_links_in_fences_py_blocks_and_indented_code() {
+        let text = "\
+# Title
+[[ok]]
+```rust
+[[in-fence]]
+# Fake Fence
+```
+~~~text
+[[in-tilde]]
+# Fake Tilde
+~~~
+   ```md
+[[indented-fence]]
+# Indented Fence
+   ```
+````md
+```
+# Still Fence
+````
+    [[indented-code]]
+    # Indented Code
+@py
+print(\"[[in-py]]\")
+# Fake Py
+@end
+[[after]]
+# Real
+";
+        let links = parse_links(text);
+        let targets: Vec<&str> = links.iter().map(|l| l.link.target.as_str()).collect();
+        assert_eq!(targets, vec!["ok", "after"]);
+        assert_eq!(links[0].line, 1);
+        assert_eq!(links[1].line, 24);
+
+        let hs = headings(text);
+        assert_eq!(hs, vec![(1, "Title".to_string()), (26, "Real".to_string())]);
+        assert_eq!(find_heading(text, "Title"), Some(1));
+        assert_eq!(find_heading(text, "Real"), Some(26));
+        assert_eq!(find_heading(text, "Fake Fence"), None);
+        assert_eq!(find_heading(text, "Fake Tilde"), None);
+        assert_eq!(find_heading(text, "Still Fence"), None);
+        assert_eq!(find_heading(text, "Fake Py"), None);
+        assert_eq!(find_heading(text, "Indented Code"), None);
+    }
+
+    #[test]
+    fn keeps_links_in_list_and_paragraph_continuation_lines() {
+        let text = r#"    [[start-code]]
+
+    [[blank-code]]
+- item
+    [[nested_list_link]]
+paragraph
+    [[paragraph_continuation]]
+
+    [[after_blank_code]]
+    # Indented Heading
+"#;
+        let links = parse_links(text);
+        let targets: Vec<&str> = links.iter().map(|l| l.link.target.as_str()).collect();
+        assert_eq!(targets, vec!["nested_list_link", "paragraph_continuation"]);
+        assert_eq!(links[0].line, 4);
+        assert_eq!(links[1].line, 6);
+        assert!(headings(text).is_empty(), "headings: {:?}", headings(text));
+        assert_eq!(find_heading(text, "Indented Heading"), None);
+    }
+
+    #[test]
+    fn strips_utf8_bom_on_first_line() {
+        let py = "\u{feff}@py\n[[in-py]]\n# Fake Py\n@end\n[[real]]\n# Real\n";
+        assert_eq!(
+            parse_links(py)
+                .into_iter()
+                .map(|l| l.link.target)
+                .collect::<Vec<_>>(),
+            vec!["real"]
+        );
+        assert_eq!(
+            headings(py),
+            vec![(6, "Real".to_string())],
+            "headings: {:?}",
+            headings(py)
+        );
+        assert_eq!(find_heading(py, "Real"), Some(6));
+
+        let fence = "\u{feff}```md\n[[ghost]]\n# Ghost\n```\n[[ok]]\n# Ok\n";
+        assert_eq!(
+            parse_links(fence)
+                .into_iter()
+                .map(|l| l.link.target)
+                .collect::<Vec<_>>(),
+            vec!["ok"]
+        );
+        assert_eq!(
+            headings(fence),
+            vec![(6, "Ok".to_string())],
+            "headings: {:?}",
+            headings(fence)
+        );
+
+        let heading = "\u{feff}# 标题\n正文\n";
+        assert_eq!(headings(heading), vec![(1, "标题".to_string())]);
+        assert_eq!(find_heading(heading, "标题"), Some(1));
     }
 }

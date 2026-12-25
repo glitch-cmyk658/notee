@@ -559,6 +559,12 @@ fn run_python(
     }
 
     let started = Instant::now();
+    let deadline = started.checked_add(timeout).ok_or_else(|| {
+        NoteeError::Invalid(format!(
+            "execution timeout {} is too large for this platform",
+            format_timeout(timeout)
+        ))
+    })?;
     let mut child = command.spawn().map_err(|source| {
         if source.kind() == std::io::ErrorKind::NotFound {
             NoteeError::PythonNotFound {
@@ -571,7 +577,6 @@ fn run_python(
     })?;
     let pid = child.id();
 
-    let deadline = started + timeout;
     let mut timed_out = false;
     let status = loop {
         match child.try_wait() {

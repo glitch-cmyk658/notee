@@ -5,6 +5,7 @@ pub mod exec;
 pub mod history;
 pub mod link_index;
 pub mod links;
+pub mod markdown;
 pub mod parser;
 pub mod schedule;
 pub mod vault;
