@@ -113,6 +113,8 @@
 - [ ] 库内按 `w` 打开工作区选择页（`Esc` 返回当前库）。
 - [ ] 列表或阅读器里按 `t` 打开触发器浮层：看 [[trigger-demo]] 的 `cron="* * * * *"` 条目；用 `j`/`k` 或 `G`/`g` 移动，`Enter` 打开对应笔记，`r` 刷新，`Esc` 或 `q` 关闭浮层（阅读器不会被关掉）。
 - [ ] 在库外（例如 `~`）运行 `notee tui`：出现工作区选择页，用 `j`/`k` 选择库、`Enter` 打开并恢复上次合集。
+- [ ] 在任意目录运行 `notee workspace`：每行打印一个工作区绝对路径；`notee workspace --last` 只打印最近使用的一个；没用过的库可用 `notee workspace add ~/notee-playground` 登记。
+- [ ] 想验证退出留目录：`notee tui --cwd-file /tmp/notee-cwd`（或在 shell 里按 [[guide]] 的 fish 包装运行 `notee tui`），进入工作区后按 `q` 退出；`/tmp/notee-cwd` 里是当前工作区根路径（配合 shell 包装则当前 shell 直接留在该目录）。
 - [ ] 按 `q` 退出 TUI。
 
 **预期**
@@ -120,7 +122,7 @@
 - tab 顺序为 `学习`、`工作`、`未收纳`；非当前合集为细下划线，当前合集为粗体+下划线。
 - 卡片信息完整（`学习示例`/`工作示例` 的标签为 `示例`）；列表按修改时间倒序。
 - 阅读器里 Markdown 与 Python 代码块都有语法高亮，双链高亮优先，底部显示链接总数；`q`/`Esc` 回列表时仍停在原合集和原笔记。
-- `w` 进入工作区选择页，`Esc` 返回原库且状态保留；库外运行 `notee tui` 不再报错，首次启动会扫描 home 里的 NoteE 库并记住打开过的库。
+- `w` 进入工作区选择页，`Esc` 返回原库且状态保留；库外运行 `notee tui` 不再报错，选择页列出登记表里的库（`notee workspace add` 添加；打开过的库自动登记；不再自动扫描 home）。
 - 触发器浮层按下次运行时间排序，每行显示下次运行时间、状态（`armed`/`fired`/`disabled`/`never`）、笔记标题和表达式；底部显示所选笔记的相对路径及提示（如缺默认值 `@input` 的 `disabled` 原因）；`Enter` 打开的笔记在阅读器里，回列表时会自动切到它所在合集。
 
 ## 随手记用例
@@ -129,15 +131,15 @@
 
 **操作**
 
-- [ ] 终端运行 `notee quick --root ~/notee-playground`（在当前终端里打开 nvim）。
+- [ ] 终端运行 `notee quick`（不带 `--root`：在当前终端里打开 nvim，退出后先选工作区再选合集；默认选中当前目录所在库或最近使用的库）；想直接写进本库可运行 `notee quick --root ~/notee-playground`（跳过工作区选择）。
 - [ ] 编辑器里打开的是你平时的 nvim 配置（LazyVim/配色/键位都在），只额外加了自动保存和提示；写几行字，例如首行 `# 周末计划` 再写一条待办。
-- [ ] 退出 nvim（`:wq` 或 `:q`）；退出后同一终端里出现合集选择器，列出 `学习`、`工作`、`＋ 新建合集…`、`（不归类，放未收纳）`。
+- [ ] 退出 nvim（`:wq` 或 `:q`）；不带 `--root` 时先出现工作区选择器（`Enter` 进入，`←`/`h` 可以回去换库），然后出现合集选择器，列出 `学习`、`工作`、`＋ 新建合集…`、`（不归类，放未收纳）`。
 - [ ] 用 `↑`/`↓`（或 `j`/`k`）选择后按 `Enter`：选 `学习` 或 `工作`；也可以试 `＋ 新建合集…` 内联输入名字，或选不归类。
 - [ ] 再运行一次 `notee quick --root ~/notee-playground`，写点内容后退出 nvim，在合集选择器里按 `Esc` 或 `q` 跳过；随后重新运行 `notee quick --root ~/notee-playground`。
 
 **预期**
 
-- 写作时草稿自动保存到 `.state/quick-draft.md`，直接关掉终端窗口也不会丢内容。
+- 写作时草稿自动保存（带 `--root` 时在库内 `.state/quick-draft.md`，不带时在全局 `~/.local/state/notee/quick-draft.md`），直接关掉终端窗口也不会丢内容。
 - 选合集收纳后：库根新增笔记，文件名取草稿标题行（跳过 `@` 指令，清洗非法字符，重名自动加 `-2`、`-3`），开头写 `@property collection="学习"`（所选合集；不归类则不写；草稿里已经写了 `@property` 时保留不重复），草稿清空。
 - 选择器里按 `Esc` / `q` 跳过时草稿保留在 `.state/quick-draft.md`，下次 `notee quick` 继续编辑上次内容，可再次退出后重试收纳。
 
@@ -147,18 +149,18 @@
 
 **操作**
 
-- [ ] 终端运行 `notee triggers --root ~/notee-playground`，查看 [[trigger-demo]] 的 `cron="* * * * *"` 下次运行时间和状态。
+- [ ] 终端在任意目录运行 `notee triggers`（默认列出所有已登记工作区，按库分组；`notee triggers --root ~/notee-playground` 只看本库，`--last` 只看最近使用的库），查看 [[trigger-demo]] 的 `cron="* * * * *"` 下次运行时间和状态。
 - [ ] 在 `notee tui` 里按 `t` 也能看到同样的触发器列表（按下次运行时间排序，带笔记标题和提示），`Enter` 直接打开对应笔记。
 - [ ] 复制 [[trigger-demo]] 或新建一篇笔记，写 `# 测试提醒` + `@trigger cron="* * * * *"`（不用写 `@py`），运行 `notee daemon --root ~/notee-playground --once`，观察桌面通知（再用 `notee run` 运行一次确认手动运行不弹）。
 - [ ] 运行 `notee daemon --root ~/notee-playground --once`（只检查当前这一分钟并退出），紧接着再运行一次。
-- [ ] 运行 `notee history --root ~/notee-playground --limit 5`；也可以加 `--json` 看结构化结果。
+- [ ] 运行 `notee history --root ~/notee-playground --limit 5`；不带 `--root` 的 `notee history` 会聚合所有工作区（每条带工作区路径）；也可以加 `--json` 看结构化结果。
 - [ ] 用 nvim 打开 [[trigger-demo]] 按 `:ce` 手动运行一次，再执行 `notee history --root ~/notee-playground --limit 5`。
 - [ ] （可选）运行 `notee daemon --root ~/notee-playground` 常驻，等过一分钟看 `trigger-demo` 自动执行；按 `<C-c>` 停止。
 
 **预期**
 
 - `notee triggers` 列出 `trigger-demo.md` 与 `[cron="* * * * *"]`，状态 `armed`，下次运行时间是下一个整分钟。
-- 第一次 `daemon --once` 会输出类似 `…… run trigger-demo.md [cron="* * * * *"] → ok (20ms)` 的运行结果，退出码 0；同一分钟内第二次执行不会重复运行（显示「当前分钟没有到期的 @trigger」）。笔记自身的输出 `[时:分:秒] 定时触发：world` 记录在状态/历史里（`notee history --root ~/notee-playground --json` 的 `stdout` 字段）；手动 `:ce` 或 `notee run ~/notee-playground/trigger-demo.md` 会直接把它打印出来。
+- 第一次 `daemon --once` 会输出类似 `…… run trigger-demo.md [cron="* * * * *"] → ok (20ms)` 的运行结果，退出码 0；同一分钟内第二次执行不会重复运行（显示「当前分钟没有到期的 @trigger」）。多库时笔记路径会带工作区；`daemon` 默认盯所有已登记工作区并每分钟重读登记表，`notee daemon --root ~/notee-playground` 只盯本库。笔记自身的输出 `[时:分:秒] 定时触发：world` 记录在状态/历史里（`notee history --root ~/notee-playground --json` 的 `stdout` 字段）；手动 `:ce` 或 `notee run ~/notee-playground/trigger-demo.md` 会直接把它打印出来。
 - `notee history` 里出现 `trigger-demo.md` 的记录：状态 `ok`、来源 `[cron="* * * * *"]`；手动 `:ce` 之后会多一条来源为 `[manual]` 的记录。
 - 常驻 `notee daemon` 每分钟检查一次到期的 `@trigger`：`at HH:MM` 是一次性（同一内容只触发一次，改笔记内容后重新武装），`every day HH:MM` 每天触发，`cron="..."` 按五字段 cron 的本地时间触发。
 - 被调度的笔记如果有 `@input`，必须带默认值（如 `@input who="world"`）；没有默认值时 `notee triggers` 会显示 `disabled` 并跳过，不会执行。

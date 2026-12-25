@@ -1,39 +1,28 @@
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use notee_core::{LinkIndex, NoteeError};
-use serde_json::json;
+use serde_json::{json, Value};
 
-use crate::tui::resolve_vault_root;
+use crate::ui::shorten_home;
+use crate::workspace;
 
-pub fn run_links(
-    root: Option<&Path>,
-    stdin_note: Option<&Path>,
-    json_mode: bool,
-) -> Result<(), NoteeError> {
-    let root = resolve_vault_root(root)?;
-    let index = match stdin_note {
+fn build_index(root: &Path, stdin_note: Option<&Path>) -> Result<LinkIndex, NoteeError> {
+    match stdin_note {
         Some(note) => {
             let mut text = String::new();
             std::io::stdin()
                 .read_to_string(&mut text)
                 .map_err(|source| NoteeError::io("<stdin>", source))?;
-            LinkIndex::build_with_overlay(&root, note, &text)?
+            LinkIndex::build_with_overlay(root, note, &text)
         }
-        None => LinkIndex::build(&root)?,
-    };
-    if json_mode {
-        let mut payload = serde_json::to_value(&index)
-            .map_err(|e| NoteeError::Invalid(format!("failed to serialize links output: {e}")))?;
-        if let Some(object) = payload.as_object_mut() {
-            object.insert("ok".into(), json!(true));
-            object.insert("command".into(), json!("links"));
-        }
-        println!(
-            "{}",
-            serde_json::to_string(&payload).unwrap_or_else(|_| "{}".into())
-        );
-        return Ok(());
+        None => LinkIndex::build(root),
+    }
+}
+
+fn print_index(index: &LinkIndex, header: Option<&str>) {
+    if let Some(header) = header {
+        println!("[{header}]");
     }
     let stats = &index.stats;
     println!(
@@ -59,6 +48,87 @@ pub fn run_links(
     }
     for broken in &stats.broken_links {
         println!("  {}:{}  [[{}]]", broken.source, broken.line, broken.label);
+    }
+}
+
+pub fn run_links(
+    root: Option<&Path>,
+    stdin_note: Option<&Path>,
+    json_mode: bool,
+    last: bool,
+) -> Result<(), NoteeError> {
+    let mut scope = workspace::resolve_scope(root, last)?;
+    if let Some(note) = stdin_note {
+        if scope.roots.len() != 1 {
+            let note_abs = if note.is_absolute() {
+                note.to_path_buf()
+            } else {
+                std::env::current_dir()
+                    .map_err(|source| NoteeError::io(".", source))?
+                    .join(note)
+            };
+            let ancestor = workspace::vault_ancestor(&note_abs).ok_or_else(|| {
+                NoteeError::Invalid(format!(
+                    "links --stdin-note 找不到笔记所在的 NoteE 库：{}",
+                    note.display()
+                ))
+            })?;
+            scope.roots = vec![ancestor];
+            scope.warnings.clear();
+        }
+    }
+
+    if scope.roots.len() == 1 {
+        let root = &scope.roots[0];
+        let index = build_index(root, stdin_note)?;
+        if json_mode {
+            let mut payload = serde_json::to_value(&index).map_err(|e| {
+                NoteeError::Invalid(format!("failed to serialize links output: {e}"))
+            })?;
+            if let Some(object) = payload.as_object_mut() {
+                object.insert("ok".into(), json!(true));
+                object.insert("command".into(), json!("links"));
+            }
+            println!(
+                "{}",
+                serde_json::to_string(&payload).unwrap_or_else(|_| "{}".into())
+            );
+            return Ok(());
+        }
+        print_index(&index, None);
+        return Ok(());
+    }
+
+    let mut warnings = scope.warnings.clone();
+    let mut indexes: Vec<(PathBuf, LinkIndex)> = Vec::new();
+    for workspace_root in &scope.roots {
+        match build_index(workspace_root, None) {
+            Ok(index) => indexes.push((workspace_root.clone(), index)),
+            Err(error) => warnings.push(format!("{}: {error}", shorten_home(workspace_root))),
+        }
+    }
+    if json_mode {
+        let workspaces: Vec<Value> = indexes
+            .iter()
+            .map(|(_, index)| serde_json::to_value(index).unwrap_or(Value::Null))
+            .collect();
+        println!(
+            "{}",
+            json!({
+                "ok": true,
+                "command": "links",
+                "roots": scope.roots.iter().map(|r| r.display().to_string()).collect::<Vec<_>>(),
+                "workspaces": workspaces,
+                "warnings": warnings,
+            })
+        );
+        return Ok(());
+    }
+    for (workspace_root, index) in &indexes {
+        print_index(index, Some(&shorten_home(workspace_root)));
+    }
+    for warning in &warnings {
+        eprintln!("notee: 警告: {warning}");
     }
     Ok(())
 }
