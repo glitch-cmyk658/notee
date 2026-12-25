@@ -93,7 +93,7 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [--json] <check|run|inspect|t
 
 - `run`/`check`/`inspect` 的 `--root` 默认取笔记祖先里最近的 `.notee` 目录，否则取笔记所在目录；`run` 要求笔记在库内。
 - `triggers`/`history`/`links` **默认作用于所有已登记工作区**，不论 cwd 在哪（库内跑也不会缩窄）；`--last` 只作用于最近使用的工作区；`--root DIR`（或 `NOTEE_ROOT`）只作用于指定库。单库时保持原来的输出/JSON 形状；多库时人类输出按工作区分组/带路径前缀，JSON 顶层多出 `roots`，每条记录带 `root`（`links` 给 `workspaces` 数组）。`daemon` 默认盯所有登记工作区，`--root`/`NOTEE_ROOT` 只盯单库。
-- 工作区登记表在 `~/.config/notee/config.json`，最近使用/上次合集在 `~/.local/state/notee/state.json`（遵循 `XDG_CONFIG_HOME`/`XDG_STATE_HOME`）。`notee workspace` 每行打印一个绝对路径（方便复制），`notee workspace --last` 打印最近一个；`notee workspace add DIR` 登记一个目录（目录里没有 `.notee` 时会自动创建标记），`notee workspace remove DIR` 只移出登记表、不动文件。不再扫描 home 自动发现库；`notee tui --root DIR`（或 TUI 里选择/`quick` 收纳进某库）会把打开的库自动登记。
+- 工作区登记表在 `~/.config/notee/config.json`，最近使用/上次合集在 `~/.local/state/notee/state.json`（遵循 `XDG_CONFIG_HOME`/`XDG_STATE_HOME`）。`notee workspace` 每行打印一个绝对路径（方便复制），`notee workspace --last` 打印最近一个；`notee workspace add DIR` 登记一个目录（目录里没有 `.notee` 时会自动创建标记），`notee workspace remove DIR` 只移出登记表、不动文件。不再扫描 home 自动发现库；`notee tui --root DIR`、TUI 工作区选择页按 `a` 新建/添加、或 `quick` 收纳进某库时会把打开的库自动登记。
 - `tui` 优先取 `--root` → `NOTEE_ROOT` → cwd 祖先里的 `.notee` 直接进库；三者都没有时打开**工作区选择页**。`quick` 显式给出 `--root`/`NOTEE_ROOT` 时直接写进指定库并跳过工作区选择；否则写完先选工作区再选合集。
 - 超时默认 30 秒；Unix 上超时会杀掉整个子进程组，非 Unix 只杀直接子进程。`@py` 输出通过临时文件捕获，不会因孙进程持有 stdout/stderr 而挂起。
 - 退出码：0 成功；1 解析/输入/编译/运行失败；2 命令行用法错误。
@@ -103,9 +103,9 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [--json] <check|run|inspect|t
 
 `notee tui`（任意目录直接运行先到工作区选择页；库内运行或 `notee tui --root ~/notes` 直接进库）：
 
-- **工作区选择页**：列出登记过的库（最近打开在前，显示路径、笔记数、合集数、上次打开时间和上次合集）；`j/k`（或方向键）选择，`Enter` 进入并恢复上次合集；`q` 退出；从库内按 `w` 打开时 `Esc`/`q` 返回当前库。选择页没有添加/扫描入口；新库用 `notee workspace add DIR` 登记，或 `notee tui --root DIR` 打开一次自动登记。
+- **工作区选择页**：列出登记过的库（最近打开在前，显示路径、笔记数、合集数、上次打开时间和上次合集）；`j/k`（或方向键）选择，`Enter` 进入并恢复上次合集；`a` 输入目录路径（支持 `~`）新建/添加工作区后直接打开——目录不存在会递归创建，缺 `.notee` 会自动补上标记并登记；`Esc` 取消输入；`q` 退出；从库内按 `w` 打开时 `Esc`/`q` 返回当前库。
 - **合集总览**：顶部横排合集 tab（当前合集粗体+下划线，其他细下划线），最后是 `未收纳`（没有 `@property collection` 的笔记）；下方笔记卡片显示标题、标签、相对时间和正文预览。
-- 键位：`←/→` 或 `h/l`（`Tab`/`Shift+Tab`）切换合集；`t` 打开触发器浮层（列出全库 `@trigger`：状态、下次运行、笔记标题、表达式；按下次运行时间排序；`j/k` 或方向键选择，`g/G` 首尾，`Enter` 打开对应笔记的阅读器，`r` 刷新，`Esc`/`q` 关闭；浮层底部显示所选笔记路径和 `disabled`/`never`/`fired` 的提示原因）；`j/k`（或方向键）选择；`g/G` 首尾；`Enter` 打开只读阅读器；`w` 切换到工作区选择页（`Esc` 返回当前库）；`q` 退出。阅读器里 `t`/`w` 同样可用。
+- 键位：`←/→` 或 `h/l`（`Tab`/`Shift+Tab`）切换合集；`t` 打开触发器浮层（列出全库 `@trigger`：状态、下次运行、笔记标题、表达式；按下次运行时间排序；`j/k` 或方向键选择，`g/G` 首尾，`Enter` 打开对应笔记的阅读器，`r` 刷新，`Esc`/`q` 关闭；浮层底部显示所选笔记路径和 `disabled`/`never`/`fired` 的提示原因）；`j/k`（或方向键）选择；`g/G` 首尾；`Enter` 打开只读阅读器；`n` 新建笔记（弹窗输入标题，`Enter` 创建、`Esc` 取消：放进当前合集 tab，在 `未收纳` tab 下不写合集；文件名按标题清洗、重名自动加 `-2`，只生成 `# 标题` 骨架，正文用 nvim 写）；`w` 切换到工作区选择页（`Esc` 返回当前库）；`q` 退出。阅读器里 `t`/`w` 同样可用。
 - **只读阅读器与语法高亮**：阅读器里 `j/k` 滚动、`PgUp/PgDn`（或 `u`/`d`）翻页、`g/G` 首尾、`q`/`Esc` 回列表；Markdown 语法高亮（标题分级配色、粗体/斜体/删除线、行内代码、引用、列表/任务、围栏代码块）和 `@py`/Python 代码块轻量高亮（关键字/字符串/注释/数字）；`[[...]]` 高亮优先，底部显示链接总数。
 - **退出留在工作区目录（同 yazi 的 `--cwd-file`）**：`notee tui --cwd-file PATH` 在退出时把当前工作区根目录写入 `PATH`（没进过工作区就不写）。在 shell 里包一层就能像 yazi 那样 `q` 退出后直接留在所选工作区目录，例如 fish：
 

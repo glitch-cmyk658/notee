@@ -15,6 +15,7 @@ use serde_json::json;
 mod daemon;
 mod highlight;
 mod links;
+mod note_file;
 mod notify;
 mod quick;
 mod tui;

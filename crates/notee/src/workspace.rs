@@ -388,6 +388,53 @@ fn expand_tilde(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
+/// Resolve a user-supplied workspace path (expanding `~` and relative paths),
+/// optionally creating missing directories, and ensure a `.notee` marker exists.
+/// Returns the canonical root plus whether a directory and/or marker was created.
+pub fn prepare_workspace(
+    path: &Path,
+    create_missing: bool,
+) -> Result<(PathBuf, bool, bool), NoteeError> {
+    let path = expand_tilde(path);
+    let path = if path.is_absolute() {
+        path
+    } else {
+        env::current_dir()
+            .map_err(|source| NoteeError::io(".".to_string(), source))?
+            .join(path)
+    };
+    let created_dir = if path.is_dir() {
+        false
+    } else if path.exists() {
+        return Err(NoteeError::Invalid(format!("不是目录：{}", path.display())));
+    } else if create_missing {
+        fs::create_dir_all(&path)
+            .map_err(|source| NoteeError::io(path.display().to_string(), source))?;
+        true
+    } else {
+        fs::canonicalize(&path)
+            .map_err(|source| NoteeError::io(path.display().to_string(), source))?;
+        false
+    };
+    let canonical = fs::canonicalize(&path)
+        .map_err(|source| NoteeError::io(path.display().to_string(), source))?;
+    if !canonical.is_dir() {
+        return Err(NoteeError::Invalid(format!(
+            "不是目录：{}",
+            canonical.display()
+        )));
+    }
+    let marker = canonical.join(".notee");
+    let created_marker = if marker.exists() {
+        false
+    } else {
+        fs::write(&marker, "")
+            .map_err(|source| NoteeError::io(marker.display().to_string(), source))?;
+        true
+    };
+    Ok((canonical, created_dir, created_marker))
+}
+
 fn print_json(payload: &serde_json::Value) -> Result<(), NoteeError> {
     let line = serde_json::to_string(payload)
         .map_err(|error| NoteeError::Invalid(format!("failed to serialize output: {error}")))?;
@@ -433,23 +480,7 @@ pub fn print_workspace_list(last: bool, json_mode: bool) -> Result<(), NoteeErro
 }
 
 pub fn add_workspace_cli(path: &Path, json_mode: bool) -> Result<(), NoteeError> {
-    let path = expand_tilde(path);
-    let canonical = fs::canonicalize(&path)
-        .map_err(|source| NoteeError::io(path.display().to_string(), source))?;
-    if !canonical.is_dir() {
-        return Err(NoteeError::Invalid(format!(
-            "不是目录：{}",
-            canonical.display()
-        )));
-    }
-    let marker = canonical.join(".notee");
-    let created_marker = if marker.exists() {
-        false
-    } else {
-        fs::write(&marker, "")
-            .map_err(|source| NoteeError::io(marker.display().to_string(), source))?;
-        true
-    };
+    let (canonical, _created_dir, created_marker) = prepare_workspace(path, false)?;
     let mut registry = Registry::load_default()?;
     let added = registry.add_workspace(&canonical);
     if let Some((notes, collections)) = vault_meta(&canonical) {
@@ -625,5 +656,36 @@ mod tests {
             xdg_path(None, h, ".config", "config.json"),
             PathBuf::from("/home/tester/.config/notee/config.json")
         );
+    }
+
+    #[test]
+    fn prepare_workspace_creates_missing_dir_and_marker() {
+        let dir = tempdir().unwrap();
+        let missing = dir.path().join("fresh/nested");
+        let (root, created_dir, created_marker) = prepare_workspace(&missing, true).unwrap();
+        assert_eq!(
+            root,
+            fs::canonicalize(dir.path()).unwrap().join("fresh/nested")
+        );
+        assert!(created_dir);
+        assert!(created_marker);
+        assert!(root.join(".notee").exists());
+
+        let existing = dir.path().join("existing");
+        fs::create_dir_all(&existing).unwrap();
+        let (root, created_dir, created_marker) = prepare_workspace(&existing, true).unwrap();
+        assert_eq!(root, fs::canonicalize(dir.path()).unwrap().join("existing"));
+        assert!(!created_dir);
+        assert!(created_marker);
+
+        let (_, created_dir, created_marker) = prepare_workspace(&existing, false).unwrap();
+        assert!(!created_dir);
+        assert!(!created_marker);
+
+        let missing_cli = dir.path().join("does-not-exist");
+        assert!(prepare_workspace(&missing_cli, false).is_err());
+        let file = dir.path().join("file");
+        fs::write(&file, "").unwrap();
+        assert!(prepare_workspace(&file, true).is_err());
     }
 }
