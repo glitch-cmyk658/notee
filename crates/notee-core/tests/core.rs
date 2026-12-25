@@ -789,7 +789,8 @@ fn link_index_exposes_resolution_stats_backlinks_and_editor_overlays() {
     write(&root.join("delta.md"), "# Delta\nsee [[Beta]]\n");
     write(&root.join("dup1.md"), "# Same Title\n");
     write(&root.join("dup2.md"), "# Same Title\n");
-    // Invalid notes are skipped by the strict Vault loader, matching @query/TUI.
+    // Invalid notes are skipped by the strict Vault loader, matching @query/TUI,
+    // but the failure is reported through warnings instead of disappearing silently.
     write(&root.join("broken.md"), "# Broken\n@unknown directive\n");
 
     let index = LinkIndex::build(&root).unwrap();
@@ -804,6 +805,9 @@ fn link_index_exposes_resolution_stats_backlinks_and_editor_overlays() {
     assert_eq!(index.stats.broken_links.len(), 1);
     assert_eq!(index.stats.broken_links[0].line, 4);
     assert_eq!(index.stats.broken_links[0].label, "missing");
+    assert_eq!(index.warnings.len(), 1, "warnings: {:?}", index.warnings);
+    assert!(index.warnings[0].contains("broken.md"));
+    assert!(index.warnings[0].contains("unknown directive"));
 
     let alpha_note = index
         .notes
@@ -964,4 +968,175 @@ fn link_index_exposes_resolution_stats_backlinks_and_editor_overlays() {
         LinkIndex::build_with_overlay(&root, &outside, "# Nope\n"),
         Err(NoteeError::Note { .. })
     ));
+}
+
+#[test]
+fn vault_reports_parse_failures_and_legacy_notify_notes() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    write(&root.join(".notee"), "");
+    write(&root.join("good.md"), "# Good\n");
+    write(
+        &root.join("legacy.md"),
+        "# Old reminder\n@notify 提醒\n@trigger cron=\"* * * * *\"\n",
+    );
+    write(&root.join("broken.md"), "# Broken\n@unknown directive\n");
+
+    let vault = Vault::load(root).unwrap();
+    assert_eq!(vault.notes().len(), 1);
+    assert_eq!(
+        vault.warnings().len(),
+        2,
+        "warnings: {:?}",
+        vault.warnings()
+    );
+    assert!(vault
+        .warnings()
+        .iter()
+        .any(|w| w.contains("legacy.md") && w.contains("@notify")));
+    assert!(vault
+        .warnings()
+        .iter()
+        .any(|w| w.contains("broken.md") && w.contains("unknown directive")));
+
+    let index = LinkIndex::build(root).unwrap();
+    assert_eq!(index.notes.len(), 1);
+    assert_eq!(index.warnings.len(), 2, "warnings: {:?}", index.warnings);
+}
+
+#[test]
+fn triggers_daemon_surface_vault_parse_warnings() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    write(&root.join(".notee"), "");
+    write(
+        &root.join("legacy.md"),
+        "# Old reminder\n@notify 提醒\n@trigger cron=\"* * * * *\"\n",
+    );
+
+    let list = list_triggers(root, now_ms()).unwrap();
+    assert!(list.triggers.is_empty());
+    assert!(
+        list.warnings
+            .iter()
+            .any(|w| w.contains("legacy.md") && w.contains("@notify")),
+        "warnings: {:?}",
+        list.warnings
+    );
+
+    let report = run_due(root, now_ms(), &schedule_opts()).unwrap();
+    assert!(report.fired.is_empty());
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|w| w.contains("legacy.md") && w.contains("@notify")),
+        "warnings: {:?}",
+        report.warnings
+    );
+}
+
+#[test]
+fn link_index_ignores_links_and_headings_in_code_blocks() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    write(&root.join(".notee"), "");
+    write(
+        &root.join("note.md"),
+        "\
+# Title
+[[ok]]
+```rust
+[[ghost]]
+# Fake Heading
+```
+@py
+# Fake Py Heading
+[[ghost-py]]
+@end
+    [[indented-ghost]]
+    # Indented Heading
+[[after]]
+# Real
+",
+    );
+
+    let index = LinkIndex::build(root).unwrap();
+    let note = &index.notes[0];
+    assert_eq!(
+        note.headings
+            .iter()
+            .map(|h| h.text.as_str())
+            .collect::<Vec<_>>(),
+        vec!["Title", "Real"]
+    );
+    assert_eq!(
+        note.links
+            .iter()
+            .map(|l| l.target.as_str())
+            .collect::<Vec<_>>(),
+        vec!["ok", "after"]
+    );
+    assert_eq!(index.stats.links, 2);
+    assert_eq!(note.preview, vec!["[[ok]]", "[[after]]"]);
+}
+
+#[test]
+fn parser_and_index_agree_on_indented_code_titles_and_bom_anchors() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    write(&root.join(".notee"), "");
+    write(
+        &root.join("indented.md"),
+        "    ```md\n    # Not Title\n# Real Title\n正文\n",
+    );
+    let doc = parse_note("    ```md\n    # Not Title\n# Real Title\n").unwrap();
+    assert_eq!(doc.title.as_deref(), Some("Real Title"));
+    let vault = Vault::load(root).unwrap();
+    let indented = vault
+        .notes()
+        .iter()
+        .find(|note| note.rel_path.ends_with("indented.md"))
+        .unwrap();
+    assert_eq!(indented.title, "Real Title");
+
+    write(
+        &root.join("bom.md"),
+        "\u{feff}# BOM 标题\n正文\n[[#BOM 标题]]\n```text\n[[ghost]]\n# Fake\n```\n",
+    );
+    let index = LinkIndex::build(root).unwrap();
+    let bom = index
+        .notes
+        .iter()
+        .find(|note| note.rel_path == "bom.md")
+        .unwrap();
+    assert_eq!(bom.title, "BOM 标题");
+    assert_eq!(
+        bom.headings
+            .iter()
+            .map(|h| (h.line, h.text.as_str()))
+            .collect::<Vec<_>>(),
+        vec![(1, "BOM 标题")]
+    );
+    assert_eq!(bom.links.len(), 1);
+    assert_eq!(bom.links[0].status, ResolutionStatus::Ok);
+    assert_eq!(bom.links[0].heading_line, Some(1));
+}
+
+#[test]
+fn extreme_timeout_returns_invalid_instead_of_panicking() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let note = root.join("note.md");
+    write(&note, "# Note\n@py\nprint(\"hi\")\n@end\n");
+    let mut opts = run_opts(root, 10.0, &[]);
+    opts.timeout = Duration::MAX;
+    let err = run_note(&note, &opts).unwrap_err();
+    match err {
+        NoteeError::Invalid(message) => {
+            assert!(message.contains("timeout"), "message: {message}");
+        }
+        other => panic!("unexpected error: {other:#?}"),
+    }
+    assert!(!root.join(".state/note.md.json").exists());
 }

@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use crate::ast::*;
+use crate::markdown::{content_lines, fence_close, fence_open};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParseError {
@@ -45,8 +46,7 @@ pub fn parse_note_lenient(source: &str) -> Document {
 
 fn parse_note_with(source: &str, strict: bool) -> Result<Document, ParseError> {
     let mut doc = Document::default();
-    let mut title: Option<String> = None;
-    let mut fence: Option<(char, usize)> = None;
+    let mut fence: Option<crate::markdown::Fence> = None;
     let mut code: Option<BlockBuilder> = None;
 
     for (idx, raw_line) in source.lines().enumerate() {
@@ -71,13 +71,13 @@ fn parse_note_with(source: &str, strict: bool) -> Result<Document, ParseError> {
             }
             continue;
         }
-        if let Some((ch, len)) = fence {
-            if is_fence_close(line, ch, len) {
+        if let Some(open) = fence {
+            if fence_close(line, open) {
                 fence = None;
             }
             continue;
         }
-        if let Some(open) = detect_fence_open(line) {
+        if let Some(open) = fence_open(line) {
             fence = Some(open);
             continue;
         }
@@ -127,9 +127,6 @@ fn parse_note_with(source: &str, strict: bool) -> Result<Document, ParseError> {
             }
             continue;
         }
-        if title.is_none() {
-            title = title_from_line(line);
-        }
     }
 
     if let Some(builder) = code {
@@ -141,8 +138,22 @@ fn parse_note_with(source: &str, strict: bool) -> Result<Document, ParseError> {
             return Err(error);
         }
     }
-    doc.title = title;
+    doc.title = document_title(source);
     Ok(doc)
+}
+
+/// First ordinary Markdown content line that can serve as the note title,
+/// using the same code-block/`@py`/BOM rules as the link index.
+fn document_title(source: &str) -> Option<String> {
+    for (_, line) in content_lines(source) {
+        if line.starts_with('@') {
+            continue;
+        }
+        if let Some(title) = title_from_line(line) {
+            return Some(title);
+        }
+    }
+    None
 }
 
 /// Note title with the file stem as fallback (shared by index, execution, inspect).
@@ -155,22 +166,6 @@ pub fn note_title(doc: &Document, path: &Path) -> String {
                 .map(|stem| stem.to_string_lossy().into_owned())
                 .unwrap_or_default()
         })
-}
-
-fn detect_fence_open(line: &str) -> Option<(char, usize)> {
-    let trimmed = line.trim_start();
-    let ch = trimmed.chars().next()?;
-    if ch != '`' && ch != '~' {
-        return None;
-    }
-    let count = trimmed.chars().take_while(|&c| c == ch).count();
-    (count >= 3).then_some((ch, count))
-}
-
-fn is_fence_close(line: &str, ch: char, len: usize) -> bool {
-    let trimmed = line.trim_start();
-    let count = trimmed.chars().take_while(|&c| c == ch).count();
-    count >= len && trimmed[count..].trim().is_empty()
 }
 
 fn title_from_line(line: &str) -> Option<String> {

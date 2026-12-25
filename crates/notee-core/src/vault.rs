@@ -43,6 +43,7 @@ pub struct NoteRecord {
 pub struct Vault {
     pub root: PathBuf,
     notes: Vec<NoteRecord>,
+    warnings: Vec<String>,
     by_stem: HashMap<String, Vec<usize>>,
     by_title: HashMap<String, Vec<usize>>,
     by_path: HashMap<PathBuf, usize>,
@@ -143,6 +144,7 @@ impl Vault {
         let mut dirty = old.is_none();
         let mut notes = Vec::with_capacity(files.len());
         let mut fresh = Vec::with_capacity(files.len());
+        let mut warnings = Vec::new();
 
         for file in files {
             let stamp = file_stamp(&file.abs_path);
@@ -159,11 +161,25 @@ impl Vault {
                 continue;
             }
             dirty = true;
-            let Ok(text) = fs::read_to_string(&file.abs_path) else {
-                continue;
+            let text = match fs::read_to_string(&file.abs_path) {
+                Ok(text) => text,
+                Err(source) => {
+                    warnings.push(format!(
+                        "读取失败，已跳过 {}（{source}）",
+                        file.rel_path.display()
+                    ));
+                    continue;
+                }
             };
-            let Ok(doc) = parse_note(&text) else {
-                continue;
+            let doc = match parse_note(&text) {
+                Ok(doc) => doc,
+                Err(error) => {
+                    warnings.push(format!(
+                        "解析失败，已跳过 {}（{error}）",
+                        file.rel_path.display()
+                    ));
+                    continue;
+                }
             };
             let mtime = stamp
                 .as_ref()
@@ -194,10 +210,14 @@ impl Vault {
             };
             let _ = save_index_cache(&root_abs, &cache);
         }
-        Ok(Self::from_notes(root_abs, notes))
+        Ok(Self::from_notes_with_warnings(root_abs, notes, warnings))
     }
 
-    fn from_notes(root: PathBuf, notes: Vec<NoteRecord>) -> Self {
+    fn from_notes_with_warnings(
+        root: PathBuf,
+        notes: Vec<NoteRecord>,
+        warnings: Vec<String>,
+    ) -> Self {
         let mut by_stem: HashMap<String, Vec<usize>> = HashMap::new();
         let mut by_title: HashMap<String, Vec<usize>> = HashMap::new();
         let mut by_path = HashMap::new();
@@ -217,6 +237,7 @@ impl Vault {
         Self {
             root,
             notes,
+            warnings,
             by_stem,
             by_title,
             by_path,
@@ -247,7 +268,7 @@ impl Vault {
                 notes.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
             }
         }
-        Self::from_notes(self.root.clone(), notes)
+        Self::from_notes_with_warnings(self.root.clone(), notes, self.warnings.clone())
     }
 
     pub fn root(&self) -> &Path {
@@ -256,6 +277,13 @@ impl Vault {
 
     pub fn notes(&self) -> &[NoteRecord] {
         &self.notes
+    }
+
+    /// Files that could not be read or parsed during [`Vault::load`] (for
+    /// example notes still using a removed directive). Callers should show
+    /// these instead of silently dropping the notes.
+    pub fn warnings(&self) -> &[String] {
+        &self.warnings
     }
 
     pub fn note(&self, abs_path: &Path) -> Option<&NoteRecord> {

@@ -20,6 +20,8 @@ pub struct LinkIndex {
     pub notes: Vec<IndexedNote>,
     pub lookup: LookupMaps,
     pub stats: LinkStats,
+    /// Parse/read failures from loading the vault (skipped notes).
+    pub warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -316,6 +318,7 @@ impl LinkIndex {
                 titles: lookup_titles,
             },
             stats,
+            warnings: vault.warnings().to_vec(),
         }
     }
 }
@@ -323,7 +326,7 @@ impl LinkIndex {
 fn preview_lines(text: &str, title: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut skipped_title = false;
-    for line in text.lines() {
+    for (_, line) in crate::markdown::content_lines(text) {
         let trimmed = line.trim();
         if trimmed.is_empty() || trimmed.starts_with('@') {
             continue;

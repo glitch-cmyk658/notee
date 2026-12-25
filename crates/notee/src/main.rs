@@ -379,7 +379,19 @@ fn timeout_duration(cli: &Cli) -> Result<Duration, NoteeError> {
             "--timeout must be a positive number of seconds".to_string(),
         ));
     }
-    Ok(Duration::from_secs_f64(cli.timeout))
+    let timeout = Duration::try_from_secs_f64(cli.timeout).map_err(|_| {
+        NoteeError::Invalid(format!(
+            "--timeout {} is too large for this platform",
+            cli.timeout
+        ))
+    })?;
+    if std::time::Instant::now().checked_add(timeout).is_none() {
+        return Err(NoteeError::Invalid(format!(
+            "--timeout {} is too large for this platform",
+            cli.timeout
+        )));
+    }
+    Ok(timeout)
 }
 
 fn parse_inputs(raw: &[String]) -> Result<BTreeMap<String, String>, NoteeError> {

@@ -41,6 +41,17 @@ write("beta.md", {
 })
 write("d1/dup.md", { "# Dup One", "" })
 write("d2/dup.md", { "# Dup Two", "" })
+write("code.md", {
+  "# Code",
+  "```markdown",
+  "## Fake Fence Heading",
+  "```",
+  "@py",
+  "# Fake Py Heading",
+  "@end",
+  "## Real Heading",
+  "",
+})
 
 require("notee").setup()
 local complete = require("notee.complete")
@@ -186,6 +197,14 @@ check(ctx and ctx.kind == "heading" and ctx.target == "", "local heading link ta
 items = complete.items(buf, 1, 3)
 check(find(items, "Alpha Heading") ~= nil, "suggests current-note heading")
 check(find(items, "二级 标题") ~= nil, "suggests CJK heading")
+
+-- Headings inside fenced code and @py blocks are not offered by completion.
+set_lines({ "[[code#" })
+vim.api.nvim_win_set_cursor(0, { 1, 7 })
+items = complete.items(buf, 1, 7)
+check(find(items, "Real Heading") ~= nil, "suggests real heading outside code")
+check(find(items, "Fake Fence Heading") == nil, "ignores fenced heading")
+check(find(items, "Fake Py Heading") == nil, "ignores @py heading")
 
 -- Inside alias part: no completion
 set_lines({ "[[beta|显示" })

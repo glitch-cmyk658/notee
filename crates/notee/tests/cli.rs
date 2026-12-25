@@ -735,3 +735,287 @@ fn cli_global_daemon_once_covers_all_workspaces() {
     let json: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(json["fired"].as_array().unwrap().len(), 0);
 }
+
+#[test]
+fn cli_surfaces_vault_parse_warnings_in_links_triggers_and_daemon() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    write(&root.join(".notee"), "");
+    write(&root.join("good.md"), "# Good\n");
+    write(
+        &root.join("legacy.md"),
+        "# Old reminder\n@notify 提醒\n@trigger cron=\"* * * * *\"\n",
+    );
+
+    let output = run_notee(root, &["--json", "links"]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let warnings = json["warnings"].as_array().unwrap();
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.as_str().unwrap().contains("legacy.md")
+                && w.as_str().unwrap().contains("@notify")),
+        "warnings: {warnings:?}"
+    );
+
+    let output = run_notee(root, &["links"]);
+    assert_eq!(output.status.code(), Some(0));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("警告") && stderr.contains("legacy.md"),
+        "stderr: {stderr}"
+    );
+
+    let output = run_notee(root, &["--json", "triggers"]);
+    assert_eq!(output.status.code(), Some(0));
+    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["triggers"].as_array().unwrap().len(), 0);
+    assert!(
+        json["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w.as_str().unwrap().contains("legacy.md")),
+        "warnings: {}",
+        json["warnings"]
+    );
+
+    let output = run_notee(root, &["triggers"]);
+    assert_eq!(output.status.code(), Some(0));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("警告") && stderr.contains("legacy.md"),
+        "stderr: {stderr}"
+    );
+
+    let output = run_notee(root, &["--json", "daemon", "--once"]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(
+        json["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w.as_str().unwrap().contains("legacy.md")),
+        "warnings: {}",
+        json["warnings"]
+    );
+
+    let output = run_notee(root, &["daemon", "--once"]);
+    assert_eq!(output.status.code(), Some(0));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("警告") && stderr.contains("legacy.md"),
+        "stderr: {stderr}"
+    );
+}
+
+#[test]
+fn cli_workspace_version_field_is_restored_and_future_versions_rejected() {
+    let dir = tempdir().unwrap();
+    let base = fs::canonicalize(dir.path()).unwrap();
+    let config = base.join("config");
+    let state = base.join("state");
+    let cwd = base.join("cwd");
+    fs::create_dir_all(&cwd).unwrap();
+    let a = base.join("a");
+    let b = base.join("b");
+    make_vault(&a, "a.md", "# A\n");
+    make_vault(&b, "b.md", "# B\n");
+    let config_file = config.join("notee/config.json");
+    let state_file = state.join("notee/state.json");
+
+    // Missing version fields are accepted (compat) and saved back as version 1.
+    write(&config_file, "{\"workspaces\":[]}\n");
+    write(&state_file, "{\"vaults\":[]}\n");
+    let output = run_global(
+        &config,
+        &state,
+        &cwd,
+        &["workspace", "add", a.to_str().unwrap()],
+    );
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let saved_config: Value =
+        serde_json::from_str(&fs::read_to_string(&config_file).unwrap()).unwrap();
+    let saved_state: Value =
+        serde_json::from_str(&fs::read_to_string(&state_file).unwrap()).unwrap();
+    assert_eq!(saved_config["version"], 1);
+    assert_eq!(saved_state["version"], 1);
+
+    // Explicit version 0 is still accepted and normalized to 1 on save.
+    write(&config_file, "{\"version\":0,\"workspaces\":[]}\n");
+    write(&state_file, "{\"version\":0,\"vaults\":[]}\n");
+    let output = run_global(
+        &config,
+        &state,
+        &cwd,
+        &["workspace", "add", b.to_str().unwrap()],
+    );
+    assert_eq!(output.status.code(), Some(0));
+    let saved_config: Value =
+        serde_json::from_str(&fs::read_to_string(&config_file).unwrap()).unwrap();
+    assert_eq!(saved_config["version"], 1);
+    assert_eq!(saved_config["workspaces"].as_array().unwrap().len(), 1);
+
+    // Future config version: rejected and left untouched.
+    write(
+        &config_file,
+        &serde_json::to_string_pretty(&serde_json::json!({
+            "version": 99,
+            "workspaces": [a.display().to_string()],
+        }))
+        .unwrap(),
+    );
+    write(&state_file, "{\"version\":1,\"vaults\":[]}\n");
+    let output = run_global(&config, &state, &cwd, &["--json", "workspace"]);
+    assert_eq!(output.status.code(), Some(1));
+    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["ok"], false);
+    assert_eq!(json["error"]["kind"], "invalid");
+    assert!(
+        json["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("version 99"),
+        "json: {json}"
+    );
+    let untouched: Value =
+        serde_json::from_str(&fs::read_to_string(&config_file).unwrap()).unwrap();
+    assert_eq!(untouched["version"], 99);
+
+    // Future state version is rejected too.
+    write(
+        &config_file,
+        &serde_json::to_string_pretty(&serde_json::json!({
+            "version": 1,
+            "workspaces": [a.display().to_string()],
+        }))
+        .unwrap(),
+    );
+    write(
+        &state_file,
+        &serde_json::to_string_pretty(&serde_json::json!({
+            "version": 2,
+            "vaults": [],
+        }))
+        .unwrap(),
+    );
+    let output = run_global(&config, &state, &cwd, &["--json", "workspace"]);
+    assert_eq!(output.status.code(), Some(1));
+    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["error"]["kind"], "invalid");
+    assert!(
+        json["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("version 2"),
+        "json: {json}"
+    );
+}
+
+#[test]
+fn cli_workspace_add_rejects_future_version_before_creating_marker() {
+    let dir = tempdir().unwrap();
+    let base = fs::canonicalize(dir.path()).unwrap();
+    let config = base.join("config");
+    let state = base.join("state");
+    let cwd = base.join("cwd");
+    fs::create_dir_all(&cwd).unwrap();
+    let target = base.join("target");
+    fs::create_dir_all(&target).unwrap();
+    assert!(!target.join(".notee").exists());
+    write(
+        &config.join("notee/config.json"),
+        &serde_json::to_string_pretty(&serde_json::json!({
+            "version": 99,
+            "workspaces": [],
+        }))
+        .unwrap(),
+    );
+    write(
+        &state.join("notee/state.json"),
+        "{\"version\":1,\"vaults\":[]}\n",
+    );
+
+    let output = run_global(
+        &config,
+        &state,
+        &cwd,
+        &["--json", "workspace", "add", target.to_str().unwrap()],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["ok"], false);
+    assert_eq!(json["error"]["kind"], "invalid");
+    assert!(
+        json["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("version 99"),
+        "json: {json}"
+    );
+    assert!(
+        !target.join(".notee").exists(),
+        "version validation must happen before creating the .notee marker"
+    );
+}
+
+#[test]
+fn cli_rejects_extreme_timeout_without_panicking() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    write(&root.join(".notee"), "");
+    let note = root.join("note.md");
+    write(&note, "# Note\n@py\nprint(\"hi\")\n@end\n");
+
+    for timeout in ["1e19", "1e300"] {
+        let output = run_notee(
+            root,
+            &[
+                "--timeout",
+                timeout,
+                "--json",
+                "run",
+                note.to_str().unwrap(),
+            ],
+        );
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "timeout {timeout}: stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            !String::from_utf8_lossy(&output.stderr).contains("panicked"),
+            "timeout {timeout} panicked: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(json["ok"], false);
+        assert_eq!(json["command"], "run");
+        assert_eq!(json["error"]["kind"], "invalid");
+        assert!(
+            json["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("timeout"),
+            "json: {json}"
+        );
+    }
+}

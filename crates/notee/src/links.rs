@@ -96,6 +96,9 @@ pub fn run_links(
             return Ok(());
         }
         print_index(&index, None);
+        for warning in &index.warnings {
+            eprintln!("notee: 警告: {warning}");
+        }
         return Ok(());
     }
 
@@ -105,6 +108,11 @@ pub fn run_links(
         match build_index(workspace_root, None) {
             Ok(index) => indexes.push((workspace_root.clone(), index)),
             Err(error) => warnings.push(format!("{}: {error}", shorten_home(workspace_root))),
+        }
+    }
+    for (workspace_root, index) in &indexes {
+        for warning in &index.warnings {
+            warnings.push(format!("{}: {warning}", shorten_home(workspace_root)));
         }
     }
     if json_mode {

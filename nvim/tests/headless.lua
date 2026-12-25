@@ -280,6 +280,14 @@ vim.fn.writefile({
     "# A",
     "## A Heading",
     "[[b]] [[nope]] [[#A Heading]]",
+    "```markdown",
+    "[[b]]",
+    "# Fake Fence Heading",
+    "```",
+    "@py",
+    "# Fake Py Heading",
+    "[[b]]",
+    "@end",
     "",
 }, root2 .. "/a.md")
 vim.fn.writefile({
@@ -289,6 +297,7 @@ vim.fn.writefile({
     "",
 }, root2 .. "/b.md")
 vim.fn.writefile({ "# C", "orphan", "" }, root2 .. "/c.md")
+vim.fn.writefile({ "@notify old", "# Broken", "" }, root2 .. "/broken.md")
 links.invalidate()
 local stats = links.link_stats(root2)
 check(stats.notes == 3, "stats notes: " .. tostring(stats.notes))
@@ -304,6 +313,11 @@ check(stats.collections[1].notes == 1 and stats.collections[1].links == 3, "学�
 check(stats.collections[2].name == "", "unfiled collection sorts last")
 check(stats.collections[2].notes == 2 and stats.collections[2].links == 2, "未收纳 stats")
 check(#stats.broken_links == 1, "broken link entries")
+check(type(stats.warnings) == "table" and #stats.warnings == 1, "stats warnings: " .. tostring(stats.warnings and #stats.warnings))
+check(
+    stats.warnings and stats.warnings[1]:find("broken.md", 1, true) ~= nil,
+    "stats warnings mention skipped note: " .. tostring(stats.warnings and stats.warnings[1])
+)
 
 vim.cmd("edit " .. vim.fn.fnameescape(root2 .. "/a.md"))
 buf = current_buf()
@@ -318,6 +332,8 @@ local stats_text = table.concat(stats_lines or {}, "\n")
 check(stats_text:find("笔记 3", 1, true) ~= nil, "stats float shows totals: " .. stats_text)
 check(stats_text:find("学习", 1, true) ~= nil, "stats float shows collection")
 check(stats_text:find("a.md:4", 1, true) ~= nil, "stats float lists broken link source")
+check(stats_text:find("解析警告", 1, true) ~= nil, "stats float shows warnings section: " .. stats_text)
+check(stats_text:find("broken.md", 1, true) ~= nil, "stats float lists skipped note: " .. stats_text)
 vim.fn.delete(root2, "rf")
 
 -- delta.md link by filename and to a heading
@@ -375,6 +391,21 @@ check(
     disk_alpha and disk_alpha.title == "Alpha" and #disk_alpha.links == 4,
     "disk index stays untouched after overlay"
 )
+
+-- Stale extmarks are cleared when a note leaves the index (parse failure).
+local stale = write("stale.md", { "# Stale", "[[Beta]]", "" })
+links.invalidate()
+vim.cmd("edit " .. vim.fn.fnameescape(stale))
+buf = current_buf()
+links.refresh(buf)
+ns = vim.api.nvim_get_namespaces()["notee_links"]
+marks = ns and vim.api.nvim_buf_get_extmarks(buf, ns, 0, -1, {}) or {}
+check(#marks == 1, "stale note initially has one link mark, got " .. #marks)
+vim.fn.writefile({ "@notify old", "# Stale", "[[Beta]]", "" }, stale)
+links.invalidate()
+links.refresh(buf)
+marks = ns and vim.api.nvim_buf_get_extmarks(buf, ns, 0, -1, {}) or {}
+check(#marks == 0, "stale extmarks cleared when note leaves index, got " .. #marks)
 
 vim.fn.delete(root, "rf")
 

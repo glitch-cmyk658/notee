@@ -85,6 +85,7 @@ pub fn run_due(root: &Path, now_ms: u64, opts: &ScheduleOptions) -> Result<TickR
     let state_before = state.clone();
 
     let vault = Vault::load(&root_abs)?;
+    warnings.extend(vault.warnings().iter().cloned());
     let local = local_time((now_ms / 1000) as i64);
     let minute = minute_of_ms(now_ms);
     let mut fired = Vec::new();
@@ -200,6 +201,7 @@ pub fn list_triggers(root: &Path, now_ms: u64) -> Result<TriggerList, NoteeError
     let mut warnings = Vec::new();
     let state = load_state(&root_abs, &mut warnings);
     let vault = Vault::load(&root_abs)?;
+    warnings.extend(vault.warnings().iter().cloned());
     let mut triggers = Vec::new();
 
     for note in vault.notes() {
