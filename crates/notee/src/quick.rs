@@ -11,8 +11,8 @@ use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use ratatui::Frame;
 
-use crate::tui::resolve_vault_root;
-use crate::ui::{accent_bold, dim, draw_popup, edit_style, edit_text, fit};
+use crate::ui::{accent_bold, dim, draw_popup, edit_style, edit_text, fit, shorten_home};
+use crate::workspace::{self, Registry, WorkspaceEntry};
 
 const QUICK_INIT: &str = include_str!("../../../nvim/quick.lua");
 
@@ -135,49 +135,115 @@ fn existing_collections(root: &Path) -> Vec<String> {
     names.into_iter().collect()
 }
 
-pub fn run_quick(root: Option<&Path>) -> Result<(), NoteeError> {
-    let root = resolve_vault_root(root)?;
-    if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
-        return Err(NoteeError::Invalid(
-            "`notee quick` must run in an interactive terminal; bind your desktop shortcut to your own terminal emulator (for example `<terminal> -e notee quick`)".to_string(),
-        ));
-    }
-    let state_dir = root.join(".state");
-    fs::create_dir_all(&state_dir)
-        .map_err(|source| NoteeError::io(state_dir.display().to_string(), source))?;
-    let draft = draft_path(&root);
-    if !draft.exists() {
-        write_file(&draft, "")?;
-    }
-    let init = quick_init_path(&root);
-    write_file(&init, QUICK_INIT)?;
+fn launch_editor(init: &Path, draft: &Path) -> Result<(), NoteeError> {
     let nvim = env::var_os("NOTEE_NVIM").unwrap_or_else(|| OsString::from("nvim"));
     Command::new(nvim)
         .arg("-c")
         .arg("lua vim.cmd('luafile ' .. vim.fn.fnameescape(vim.env.NOTEE_QUICK_INIT))")
-        .arg(&draft)
-        .env("NOTEE_QUICK_INIT", &init)
+        .arg(draft)
+        .env("NOTEE_QUICK_INIT", init)
         .status()
         .map_err(|source| {
             NoteeError::Invalid(format!(
                 "cannot launch nvim for quick note: {source} (set NOTEE_NVIM to override)"
             ))
         })?;
+    Ok(())
+}
+
+fn record_workspace_use(root: &Path) {
+    if let Ok(mut registry) = Registry::load_default() {
+        registry.mark_used(root);
+        if let Err(error) = registry.save() {
+            eprintln!("notee: 警告: 保存工作区状态失败：{error}");
+        }
+    }
+}
+
+fn interactive_terminal_error() -> NoteeError {
+    NoteeError::Invalid(
+        "`notee quick` must run in an interactive terminal; bind your desktop shortcut to your own terminal emulator (for example `<terminal> -e notee quick`)".to_string(),
+    )
+}
+
+pub fn run_quick(root: Option<&Path>) -> Result<(), NoteeError> {
+    if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+        return Err(interactive_terminal_error());
+    }
+    let explicit_root = root.is_some() || env::var_os("NOTEE_ROOT").is_some();
+    if explicit_root {
+        let root = workspace::resolve_vault_root(root)?;
+        let state_dir = root.join(".state");
+        fs::create_dir_all(&state_dir)
+            .map_err(|source| NoteeError::io(state_dir.display().to_string(), source))?;
+        let draft = draft_path(&root);
+        if !draft.exists() {
+            write_file(&draft, "")?;
+        }
+        let init = quick_init_path(&root);
+        write_file(&init, QUICK_INIT)?;
+        launch_editor(&init, &draft)?;
+        let draft_text = fs::read_to_string(&draft).unwrap_or_default();
+        if draft_text.trim().is_empty() {
+            let _ = fs::remove_file(&draft);
+            return Ok(());
+        }
+        let mut picker = Picker::new(Some(root.clone()), Vec::new(), None, &draft_text, draft);
+        run_picker_loop(&mut picker)?;
+        if picker.filed_root.is_some() {
+            record_workspace_use(&root);
+        }
+        return Ok(());
+    }
+
+    let registry = Registry::load_default()?;
+    let workspaces: Vec<WorkspaceEntry> = registry
+        .entries()
+        .into_iter()
+        .filter(|entry| entry.valid)
+        .collect();
+    if workspaces.is_empty() {
+        return Err(NoteeError::Invalid(
+            "还没有可用的工作区；先用 `notee workspace add <路径>` 登记".to_string(),
+        ));
+    }
+    let state_dir = workspace::default_state_dir()?;
+    fs::create_dir_all(&state_dir)
+        .map_err(|source| NoteeError::io(state_dir.display().to_string(), source))?;
+    let draft = state_dir.join("quick-draft.md");
+    if !draft.exists() {
+        write_file(&draft, "")?;
+    }
+    let init = state_dir.join("notee-quick-init.lua");
+    write_file(&init, QUICK_INIT)?;
+    launch_editor(&init, &draft)?;
     let draft_text = fs::read_to_string(&draft).unwrap_or_default();
     if draft_text.trim().is_empty() {
         let _ = fs::remove_file(&draft);
         return Ok(());
     }
-    run_pick_draft(Some(&root))
+    let preferred = env::current_dir()
+        .ok()
+        .and_then(|cwd| workspace::vault_ancestor(&cwd));
+    let mut picker = Picker::new(None, workspaces, preferred, &draft_text, draft);
+    run_picker_loop(&mut picker)?;
+    if let Some(root) = picker.filed_root.clone() {
+        record_workspace_use(&root);
+    }
+    Ok(())
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PickMode {
-    List,
+    Workspace,
+    Collection,
     Input,
 }
 
 struct Picker {
+    root: Option<PathBuf>,
+    workspaces: Vec<WorkspaceEntry>,
+    ws_selected: usize,
     collections: Vec<String>,
     selected: usize,
     mode: PickMode,
@@ -185,18 +251,49 @@ struct Picker {
     message: String,
     draft_title: String,
     draft_lines: usize,
+    draft_file: PathBuf,
+    filed_root: Option<PathBuf>,
 }
 
 impl Picker {
-    fn new(root: &Path, draft: &str) -> Self {
+    fn new(
+        root: Option<PathBuf>,
+        workspaces: Vec<WorkspaceEntry>,
+        preferred: Option<PathBuf>,
+        draft: &str,
+        draft_file: PathBuf,
+    ) -> Self {
+        let mode = if root.is_some() {
+            PickMode::Collection
+        } else {
+            PickMode::Workspace
+        };
+        let collections = root
+            .as_deref()
+            .map(existing_collections)
+            .unwrap_or_default();
+        let ws_selected = preferred
+            .and_then(|path| {
+                let canonical = fs::canonicalize(&path).unwrap_or(path);
+                workspaces.iter().position(|entry| {
+                    fs::canonicalize(&entry.path).unwrap_or_else(|_| entry.path.clone())
+                        == canonical
+                })
+            })
+            .unwrap_or(0);
         Self {
-            collections: existing_collections(root),
+            root,
+            workspaces,
+            ws_selected,
+            collections,
             selected: 0,
-            mode: PickMode::List,
+            mode,
             input: String::new(),
             message: String::new(),
             draft_title: draft_title(draft),
             draft_lines: draft.lines().count(),
+            draft_file,
+            filed_root: None,
         }
     }
 
@@ -221,77 +318,140 @@ enum PickResult {
     StillRunning,
 }
 
-fn render_picker(frame: &mut Frame, picker: &Picker) {
-    let width = frame.area().width.saturating_sub(8).clamp(30, 60);
-    let inner = width.saturating_sub(2) as usize;
-    let mut lines = vec![
-        Line::from(Span::styled(
-            fit(
-                &format!(
-                    " 收纳随手记：{}（{} 行）",
-                    picker.draft_title, picker.draft_lines
-                ),
-                inner,
-            ),
-            accent_bold(Color::Cyan),
-        )),
-        Line::from(Span::styled(" 选一个合集收纳；草稿选完后自动清空", dim())),
-    ];
-    if picker.mode == PickMode::Input {
-        lines.push(Line::from(Span::styled(
-            " 新合集名：",
-            Style::default().fg(Color::Gray),
-        )));
-        lines.push(Line::from(Span::styled(
-            format!("  {}▏", picker.input),
-            edit_style(),
-        )));
-        lines.push(Line::from(Span::styled(
-            " Enter 确认 · Esc 返回列表",
-            dim(),
-        )));
+fn move_wrapped(selected: &mut usize, len: usize, delta: isize) {
+    if len == 0 {
+        *selected = 0;
     } else {
-        for index in 0..picker.option_count() {
-            let selected = index == picker.selected;
-            let style = if selected {
-                accent_bold(Color::Cyan).bg(crate::ui::SELECTED_BG)
+        *selected = ((*selected as isize + delta).rem_euclid(len as isize)) as usize;
+    }
+}
+
+fn render_picker(frame: &mut Frame, picker: &Picker) {
+    let width = frame.area().width.saturating_sub(8).clamp(30, 72);
+    let inner = width.saturating_sub(2) as usize;
+    let mut lines = vec![Line::from(Span::styled(
+        fit(
+            &format!(
+                " 收纳随手记：{}（{} 行）",
+                picker.draft_title, picker.draft_lines
+            ),
+            inner,
+        ),
+        accent_bold(Color::Cyan),
+    ))];
+    match picker.mode {
+        PickMode::Workspace => {
+            lines.push(Line::from(Span::styled(
+                " 先选放到哪个工作区，再选合集；草稿收纳后清空",
+                dim(),
+            )));
+            for (index, entry) in picker.workspaces.iter().enumerate() {
+                let selected = index == picker.ws_selected;
+                let style = if selected {
+                    accent_bold(Color::Cyan).bg(crate::ui::SELECTED_BG)
+                } else {
+                    Style::default()
+                };
+                let prefix = if selected { " ▶  " } else { "    " };
+                let mut label = shorten_home(&entry.path);
+                if let Some(notes) = entry.notes {
+                    label.push_str(&format!("  · {notes} 篇"));
+                }
+                lines.push(Line::from(Span::styled(
+                    fit(&format!("{prefix}{label}"), inner),
+                    style,
+                )));
+            }
+            if !picker.message.is_empty() {
+                lines.push(Line::from(Span::styled(
+                    fit(&format!(" {}", picker.message), inner),
+                    Style::default().fg(Color::Yellow),
+                )));
+            }
+            lines.push(Line::from(Span::styled(
+                " ↑/↓ 选择  Enter 确认  Esc 跳过（草稿保留）  q 跳过",
+                dim(),
+            )));
+        }
+        PickMode::Collection => {
+            if let Some(root) = &picker.root {
+                lines.push(Line::from(Span::styled(
+                    fit(&format!(" 工作区：{}", shorten_home(root)), inner),
+                    dim(),
+                )));
+            }
+            lines.push(Line::from(Span::styled(
+                " 选一个合集收纳；草稿选完后自动清空",
+                dim(),
+            )));
+            for index in 0..picker.option_count() {
+                let selected = index == picker.selected;
+                let style = if selected {
+                    accent_bold(Color::Cyan).bg(crate::ui::SELECTED_BG)
+                } else {
+                    Style::default()
+                };
+                let prefix = if selected { " ▶  " } else { "    " };
+                lines.push(Line::from(Span::styled(
+                    format!("{prefix}{}", picker.option_label(index)),
+                    style,
+                )));
+            }
+            if !picker.message.is_empty() {
+                lines.push(Line::from(Span::styled(
+                    fit(&format!(" {}", picker.message), inner),
+                    Style::default().fg(Color::Yellow),
+                )));
+            }
+            let back = if picker.workspaces.is_empty() {
+                ""
             } else {
-                Style::default()
+                "  ← 换工作区"
             };
-            let prefix = if selected { " ▶  " } else { "    " };
             lines.push(Line::from(Span::styled(
-                format!("{prefix}{}", picker.option_label(index)),
-                style,
+                format!(" ↑/↓ 选择  Enter 确认  Esc 跳过（草稿保留）  q 跳过{back}"),
+                dim(),
             )));
         }
-        if !picker.message.is_empty() {
+        PickMode::Input => {
+            if let Some(root) = &picker.root {
+                lines.push(Line::from(Span::styled(
+                    fit(&format!(" 工作区：{}", shorten_home(root)), inner),
+                    dim(),
+                )));
+            }
             lines.push(Line::from(Span::styled(
-                fit(&format!(" {}", picker.message), inner),
-                Style::default().fg(Color::Yellow),
+                " 新合集名：",
+                Style::default().fg(Color::Gray),
+            )));
+            lines.push(Line::from(Span::styled(
+                format!("  {}▏", picker.input),
+                edit_style(),
+            )));
+            if !picker.message.is_empty() {
+                lines.push(Line::from(Span::styled(
+                    fit(&format!(" {}", picker.message), inner),
+                    Style::default().fg(Color::Yellow),
+                )));
+            }
+            lines.push(Line::from(Span::styled(
+                " Enter 确认 · Esc 返回列表",
+                dim(),
             )));
         }
-        lines.push(Line::from(Span::styled(
-            " ↑/↓ 选择  Enter 确认  Esc 跳过（草稿保留）  q 跳过",
-            dim(),
-        )));
     }
     let height = (lines.len() as u16 + 2).min(frame.area().height);
     draw_popup(frame, width, height, " 随手记 ", lines);
 }
 
-fn handle_picker_key(
-    key: KeyEvent,
-    picker: &mut Picker,
-    root: &Path,
-    draft_file: &Path,
-) -> PickResult {
+fn handle_picker_key(key: KeyEvent, picker: &mut Picker) -> PickResult {
     if key.modifiers.contains(KeyModifiers::CONTROL) && matches!(key.code, KeyCode::Char('c')) {
         return PickResult::Skipped;
     }
-    if picker.mode == PickMode::Input {
-        match key.code {
+    match picker.mode {
+        PickMode::Input => match key.code {
             KeyCode::Esc => {
-                picker.mode = PickMode::List;
+                picker.mode = PickMode::Collection;
                 picker.message.clear();
             }
             KeyCode::Enter => {
@@ -299,76 +459,100 @@ fn handle_picker_key(
                 if name.is_empty() {
                     picker.message = "合集名不能为空".to_string();
                 } else {
-                    return finish_pick(Some(&name), picker, root, draft_file);
+                    return finish_pick(Some(&name), picker);
                 }
             }
             _ => {
                 edit_text(&key, &mut picker.input);
             }
-        }
-        return PickResult::StillRunning;
-    }
-    let count = picker.option_count();
-    match key.code {
-        KeyCode::Esc | KeyCode::Char('q') => PickResult::Skipped,
-        KeyCode::Char('j') | KeyCode::Down | KeyCode::Char('k') | KeyCode::Up => {
-            let delta = if matches!(key.code, KeyCode::Char('j') | KeyCode::Down) {
-                1
-            } else {
-                count - 1
-            };
-            picker.selected = (picker.selected + delta) % count;
-            picker.message.clear();
-            PickResult::StillRunning
-        }
-        KeyCode::Enter => {
-            let index = picker.selected;
-            if index < picker.collections.len() {
-                let collection = picker.collections[index].clone();
-                finish_pick(Some(&collection), picker, root, draft_file)
-            } else if index == picker.collections.len() {
-                picker.mode = PickMode::Input;
-                picker.input.clear();
+        },
+        PickMode::Workspace => match key.code {
+            KeyCode::Esc | KeyCode::Char('q') => return PickResult::Skipped,
+            KeyCode::Char('j') | KeyCode::Down => {
+                move_wrapped(&mut picker.ws_selected, picker.workspaces.len(), 1);
                 picker.message.clear();
-                PickResult::StillRunning
-            } else {
-                finish_pick(None, picker, root, draft_file)
             }
-        }
-        _ => PickResult::StillRunning,
+            KeyCode::Char('k') | KeyCode::Up => {
+                move_wrapped(&mut picker.ws_selected, picker.workspaces.len(), -1);
+                picker.message.clear();
+            }
+            KeyCode::Enter => {
+                let Some(entry) = picker.workspaces.get(picker.ws_selected).cloned() else {
+                    return PickResult::StillRunning;
+                };
+                let root = fs::canonicalize(&entry.path).unwrap_or(entry.path);
+                if !root.is_dir() {
+                    picker.message = format!("工作区目录不存在：{}", root.display());
+                    return PickResult::StillRunning;
+                }
+                picker.collections = existing_collections(&root);
+                picker.root = Some(root);
+                picker.selected = 0;
+                picker.mode = PickMode::Collection;
+                picker.message.clear();
+            }
+            _ => {}
+        },
+        PickMode::Collection => match key.code {
+            KeyCode::Esc | KeyCode::Char('q') => return PickResult::Skipped,
+            KeyCode::Char('h') | KeyCode::Left if !picker.workspaces.is_empty() => {
+                picker.mode = PickMode::Workspace;
+                picker.message.clear();
+            }
+            KeyCode::Char('j') | KeyCode::Down => {
+                let count = picker.option_count();
+                move_wrapped(&mut picker.selected, count, 1);
+                picker.message.clear();
+            }
+            KeyCode::Char('k') | KeyCode::Up => {
+                let count = picker.option_count();
+                move_wrapped(&mut picker.selected, count, -1);
+                picker.message.clear();
+            }
+            KeyCode::Enter => {
+                let index = picker.selected;
+                if index < picker.collections.len() {
+                    let collection = picker.collections[index].clone();
+                    return finish_pick(Some(&collection), picker);
+                } else if index == picker.collections.len() {
+                    picker.mode = PickMode::Input;
+                    picker.input.clear();
+                    picker.message.clear();
+                } else {
+                    return finish_pick(None, picker);
+                }
+            }
+            _ => {}
+        },
     }
+    PickResult::StillRunning
 }
 
-fn finish_pick(
-    collection: Option<&str>,
-    picker: &mut Picker,
-    root: &Path,
-    draft_file: &Path,
-) -> PickResult {
-    match finalize_draft(root, draft_file, collection) {
-        Ok(_) => PickResult::Filed,
+fn finish_pick(collection: Option<&str>, picker: &mut Picker) -> PickResult {
+    let Some(root) = picker.root.clone() else {
+        picker.message = "还没有选择工作区".to_string();
+        return PickResult::StillRunning;
+    };
+    match finalize_draft(&root, &picker.draft_file, collection) {
+        Ok(_) => {
+            picker.filed_root = Some(root);
+            PickResult::Filed
+        }
         Err(error) => {
             picker.message = format!("收纳失败：{error}");
-            picker.mode = PickMode::List;
+            picker.mode = PickMode::Collection;
             PickResult::StillRunning
         }
     }
 }
 
-pub fn run_pick_draft(root: Option<&Path>) -> Result<(), NoteeError> {
-    let root = resolve_vault_root(root)?;
-    let draft_file = draft_path(&root);
-    let draft = fs::read_to_string(&draft_file).unwrap_or_default();
-    if draft.trim().is_empty() {
-        return Ok(());
-    }
-    let mut picker = Picker::new(&root, &draft);
+fn run_picker_loop(picker: &mut Picker) -> Result<(), NoteeError> {
     crate::ui::run_terminal(
-        &mut picker,
+        picker,
         |picker, frame| render_picker(frame, picker),
         |picker, key| {
             matches!(
-                handle_picker_key(key, picker, &root, &draft_file),
+                handle_picker_key(key, picker),
                 PickResult::Filed | PickResult::Skipped
             )
         },
@@ -378,6 +562,11 @@ pub fn run_pick_draft(root: Option<&Path>) -> Result<(), NoteeError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crossterm::event::KeyCode;
+
+    fn key(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
 
     #[test]
     fn title_and_stem_are_sanitized() {
@@ -433,5 +622,94 @@ mod tests {
         fs::write(&draft, "  \n\n").unwrap();
         assert!(finalize_draft(root, &draft, None).is_err());
         assert!(draft.exists());
+    }
+
+    fn workspace_entry(path: &Path) -> WorkspaceEntry {
+        WorkspaceEntry {
+            path: path.to_path_buf(),
+            last_opened_ms: 0,
+            notes: Some(1),
+            collections: Some(1),
+            last_collection: None,
+            valid: true,
+        }
+    }
+
+    #[test]
+    fn picker_walks_workspace_then_collection() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a");
+        let b = dir.path().join("b");
+        for (root, collection) in [(&a, "学习"), (&b, "工作")] {
+            fs::create_dir_all(root).unwrap();
+            fs::write(root.join(".notee"), "").unwrap();
+            fs::write(
+                root.join("x.md"),
+                format!("@property collection=\"{collection}\"\n\n# X\n"),
+            )
+            .unwrap();
+        }
+        let draft_file = dir.path().join("draft.md");
+        fs::write(&draft_file, "# 新笔记\n正文\n").unwrap();
+        let workspaces = vec![workspace_entry(&a), workspace_entry(&b)];
+        let mut picker = Picker::new(
+            None,
+            workspaces,
+            Some(b.clone()),
+            "# 新笔记\n正文\n",
+            draft_file.clone(),
+        );
+        assert_eq!(picker.mode, PickMode::Workspace);
+        assert_eq!(picker.ws_selected, 1, "cwd vault should be preselected");
+        assert!(matches!(
+            handle_picker_key(key(KeyCode::Enter), &mut picker),
+            PickResult::StillRunning
+        ));
+        assert_eq!(picker.mode, PickMode::Collection);
+        assert_eq!(picker.root.as_deref(), Some(b.as_path()));
+        assert_eq!(picker.collections, vec!["工作".to_string()]);
+        assert!(matches!(
+            handle_picker_key(key(KeyCode::Char('h')), &mut picker),
+            PickResult::StillRunning
+        ));
+        assert_eq!(picker.mode, PickMode::Workspace);
+        assert!(matches!(
+            handle_picker_key(key(KeyCode::Char('k')), &mut picker),
+            PickResult::StillRunning
+        ));
+        assert!(matches!(
+            handle_picker_key(key(KeyCode::Enter), &mut picker),
+            PickResult::StillRunning
+        ));
+        assert_eq!(picker.root.as_deref(), Some(a.as_path()));
+        assert!(matches!(
+            handle_picker_key(key(KeyCode::Enter), &mut picker),
+            PickResult::Filed
+        ));
+        assert_eq!(picker.filed_root.as_deref(), Some(a.as_path()));
+        assert!(a.join("新笔记.md").exists());
+        assert!(!draft_file.exists());
+    }
+
+    #[test]
+    fn picker_skip_keeps_draft() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a");
+        fs::create_dir_all(&a).unwrap();
+        let draft_file = dir.path().join("draft.md");
+        fs::write(&draft_file, "# 新笔记\n").unwrap();
+        let mut picker = Picker::new(
+            None,
+            vec![workspace_entry(&a)],
+            None,
+            "# 新笔记\n",
+            draft_file.clone(),
+        );
+        assert!(matches!(
+            handle_picker_key(key(KeyCode::Esc), &mut picker),
+            PickResult::Skipped
+        ));
+        assert!(draft_file.exists());
+        assert!(picker.filed_root.is_none());
     }
 }

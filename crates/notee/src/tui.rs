@@ -15,7 +15,7 @@ use ratatui::Frame;
 
 use crate::highlight::{build_reader_layout, ReaderLayout, RowPiece};
 use crate::ui::{accent_bold, dim, draw_popup, fit, relative_to, selected_bg, shorten_home, width};
-use crate::workspace::{Registry, WorkspaceEntry};
+use crate::workspace::{self, Registry, WorkspaceEntry};
 
 const CARD_HEIGHT: usize = 3;
 
@@ -921,46 +921,12 @@ fn piece_style(piece: &RowPiece, selected: Option<usize>) -> Style {
     }
 }
 
-pub(crate) fn resolve_vault_root(explicit: Option<&Path>) -> Result<PathBuf, NoteeError> {
-    if let Some(root) = explicit {
-        let canonical = fs::canonicalize(root)
-            .map_err(|source| NoteeError::io(root.display().to_string(), source))?;
-        if !canonical.is_dir() {
-            return Err(NoteeError::Invalid(format!(
-                "vault root is not a directory: {}",
-                canonical.display()
-            )));
-        }
-        return Ok(canonical);
-    }
-    if let Some(env_root) = env::var_os("NOTEE_ROOT") {
-        return resolve_vault_root(Some(Path::new(&env_root)));
-    }
-    let cwd = env::current_dir().map_err(|source| NoteeError::io(".".to_string(), source))?;
-    for ancestor in cwd.ancestors() {
-        if ancestor.join(".notee").exists() {
-            return Ok(ancestor.to_path_buf());
-        }
-    }
-    Err(NoteeError::Invalid(format!(
-        "not inside a NoteE vault (no .notee marker found from {}); pass --root DIR or set NOTEE_ROOT",
-        cwd.display()
-    )))
-}
-
 fn initial_tui_root(explicit: Option<&Path>) -> Result<Option<PathBuf>, NoteeError> {
     if explicit.is_some() || env::var_os("NOTEE_ROOT").is_some() {
-        return resolve_vault_root(explicit).map(Some);
+        return workspace::resolve_vault_root(explicit).map(Some);
     }
     let cwd = env::current_dir().map_err(|source| NoteeError::io(".".to_string(), source))?;
-    for ancestor in cwd.ancestors() {
-        if ancestor.join(".notee").exists() {
-            return Ok(Some(
-                fs::canonicalize(ancestor).unwrap_or_else(|_| ancestor.to_path_buf()),
-            ));
-        }
-    }
-    Ok(None)
+    Ok(workspace::vault_ancestor(&cwd))
 }
 
 enum PickerAction {
@@ -1096,7 +1062,7 @@ impl PickerState {
             lines.push(Line::from(""));
             lines.push(Line::from(Span::styled("  还没有登记工作区", dim())));
             lines.push(Line::from(Span::styled(
-                "  按 a 添加库路径，按 r 扫描 home 里的 .notee 库",
+                "  退出后用 `notee workspace add <路径>` 添加",
                 dim(),
             )));
         } else {
@@ -1226,26 +1192,6 @@ impl Session {
             });
         }
         let mut initial_status = None;
-        if !registry.config_existed {
-            match registry.scan_home() {
-                Ok(r) => {
-                    let extra = if r.added > 0 {
-                        format!("，新增 {}", r.added)
-                    } else {
-                        String::new()
-                    };
-                    let message = if r.found > 0 {
-                        format!("首次启动：在 home 找到 {} 个 NoteE 库{extra}", r.found)
-                    } else {
-                        "首次启动：没在 home 找到 NoteE 库".to_string()
-                    };
-                    initial_status = Some((message, MessageKind::Info));
-                }
-                Err(error) => {
-                    initial_status = Some((format!("扫描 home 失败：{error}"), MessageKind::Warn))
-                }
-            }
-        }
         registry.fill_missing_metadata();
         if let Err(error) = registry.save() {
             initial_status = Some((format!("保存工作区状态失败：{error}"), MessageKind::Warn));
@@ -1369,7 +1315,12 @@ impl Session {
     }
 }
 
-pub fn run(root: Option<&Path>) -> Result<(), NoteeError> {
+pub(crate) fn write_cwd_file(path: &Path, root: &Path) -> Result<(), NoteeError> {
+    fs::write(path, format!("{}\n", root.display()))
+        .map_err(|source| NoteeError::io(path.display().to_string(), source))
+}
+
+pub fn run(root: Option<&Path>, cwd_file: Option<&Path>) -> Result<(), NoteeError> {
     let initial_root = initial_tui_root(root)?;
     let registry = Registry::load_default()?;
     let mut session = Session::new(registry, initial_root)?;
@@ -1414,6 +1365,10 @@ pub fn run(root: Option<&Path>) -> Result<(), NoteeError> {
     session.finish();
     let save = session.registry.save();
     result?;
+    if let (Some(file), Some(root)) = (cwd_file, session.vault.as_ref().map(|app| app.root.clone()))
+    {
+        write_cwd_file(file, &root)?;
+    }
     save
 }
 
@@ -1533,7 +1488,7 @@ mod tests {
     }
 
     #[test]
-    fn workspace_picker_filter_add_remove_and_quit_behavior() {
+    fn workspace_picker_navigation_and_quit_behavior() {
         let entries = vec![
             picker_entry("/home/u/notes", true),
             picker_entry("/home/u/notee-promo", true),
@@ -1573,7 +1528,6 @@ mod tests {
         registry.add_workspace(&root);
         registry.save().unwrap();
         let registry = Registry::load_at(config.clone(), state.clone()).unwrap();
-        assert!(registry.config_existed);
         let mut session = Session::new(registry, None).unwrap();
         assert!(matches!(session.active, Active::Picker));
         session.picker_open(0).unwrap();
@@ -1592,5 +1546,17 @@ mod tests {
         session.registry.save().unwrap();
         let saved = Registry::load_at(config, state).unwrap();
         assert_eq!(saved.last_collection(&root).as_deref(), Some("题型"));
+    }
+
+    #[test]
+    fn cwd_file_records_workspace_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("notee-cwd");
+        let root = dir.path().join("vault");
+        write_cwd_file(&file, &root).unwrap();
+        assert_eq!(
+            fs::read_to_string(&file).unwrap(),
+            format!("{}\n", root.display())
+        );
     }
 }

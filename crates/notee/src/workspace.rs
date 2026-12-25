@@ -8,20 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use notee_core::{NoteeError, Vault};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-
-const SCAN_MAX_DEPTH: usize = 4;
-const SKIP_DIRS: &[&str] = &[
-    "node_modules",
-    "target",
-    "vendor",
-    "dist",
-    "build",
-    "out",
-    "__pycache__",
-    "venv",
-    "env",
-    "site-packages",
-];
+use serde_json::json;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct WorkspaceConfig {
@@ -49,7 +36,7 @@ pub struct VaultState {
     pub last_collection: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct WorkspaceEntry {
     pub path: PathBuf,
     pub last_opened_ms: u64,
@@ -59,18 +46,11 @@ pub struct WorkspaceEntry {
     pub valid: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ScanReport {
-    pub found: usize,
-    pub added: usize,
-}
-
 pub struct Registry {
     config_path: PathBuf,
     state_path: PathBuf,
     pub config: WorkspaceConfig,
     pub state: WorkspaceState,
-    pub config_existed: bool,
 }
 
 impl Registry {
@@ -79,7 +59,6 @@ impl Registry {
     }
 
     pub fn load_at(config_path: PathBuf, state_path: PathBuf) -> Result<Self, NoteeError> {
-        let config_existed = config_path.exists();
         let mut config: WorkspaceConfig = read_json(&config_path)?;
         let mut seen = BTreeSet::new();
         config
@@ -95,7 +74,6 @@ impl Registry {
             state_path,
             config,
             state,
-            config_existed,
         })
     }
 
@@ -111,6 +89,33 @@ impl Registry {
         }
         self.config.workspaces.push(key);
         true
+    }
+
+    pub fn remove_workspace(&mut self, path: &Path) -> bool {
+        let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let targets: BTreeSet<PathBuf> = [path.to_path_buf(), canonical].into_iter().collect();
+        let matches = |stored: &str| {
+            let stored_path = PathBuf::from(stored);
+            targets.contains(&stored_path)
+                || fs::canonicalize(&stored_path).is_ok_and(|c| targets.contains(&c))
+        };
+        let before = self.config.workspaces.len();
+        self.config.workspaces.retain(|entry| !matches(entry));
+        self.state.vaults.retain(|entry| !matches(&entry.path));
+        self.config.workspaces.len() != before
+    }
+
+    /// Register (if needed) and mark a workspace as most recently used.
+    pub fn mark_used(&mut self, root: &Path) -> bool {
+        let added = self.add_workspace(root);
+        let metadata = vault_meta(root);
+        let entry = self.state_mut(root);
+        entry.last_opened_ms = now_ms();
+        if let Some((notes, collections)) = metadata {
+            entry.notes = Some(notes);
+            entry.collections = Some(collections);
+        }
+        added
     }
 
     pub fn last_collection(&self, path: &Path) -> Option<String> {
@@ -203,25 +208,6 @@ impl Registry {
         });
         entries
     }
-
-    pub fn scan_home(&mut self) -> Result<ScanReport, NoteeError> {
-        Ok(self.scan_at(&home_dir()?))
-    }
-
-    pub fn scan_at(&mut self, home: &Path) -> ScanReport {
-        let found = scan_vaults(home, SCAN_MAX_DEPTH);
-        let mut added = 0;
-        for path in &found {
-            added += usize::from(self.add_workspace(path));
-            if let Some((notes, collections)) = vault_meta(path) {
-                self.update_meta(path, notes, collections);
-            }
-        }
-        ScanReport {
-            found: found.len(),
-            added,
-        }
-    }
 }
 
 fn read_json<T: DeserializeOwned + Default>(path: &Path) -> Result<T, NoteeError> {
@@ -263,13 +249,16 @@ pub fn default_config_path() -> Result<PathBuf, NoteeError> {
 }
 
 pub fn default_state_path() -> Result<PathBuf, NoteeError> {
+    Ok(default_state_dir()?.join("state.json"))
+}
+
+pub fn default_state_dir() -> Result<PathBuf, NoteeError> {
     let home = home_dir()?;
-    Ok(xdg_path(
-        env::var_os("XDG_STATE_HOME").as_deref(),
-        &home,
-        ".local/state",
-        "state.json",
-    ))
+    let base = env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .unwrap_or_else(|| home.join(".local/state"));
+    Ok(base.join("notee"))
 }
 
 /// Note count and distinct collection count for an existing vault.
@@ -285,32 +274,233 @@ pub fn vault_meta(root: &Path) -> Option<(usize, usize)> {
     Some((vault.notes().len(), collections.len()))
 }
 
-/// Depth-limited, symlink-free scan under `home` for directories with `.notee`.
-pub fn scan_vaults(home: &Path, max_depth: usize) -> Vec<PathBuf> {
-    let mut found = Vec::new();
-    walk_vaults(home, 0, max_depth, &mut found);
-    found.sort();
-    found
+/// Canonical directory path, rejecting missing paths and files.
+pub fn resolve_vault_root(explicit: Option<&Path>) -> Result<PathBuf, NoteeError> {
+    if let Some(root) = explicit {
+        let canonical = fs::canonicalize(root)
+            .map_err(|source| NoteeError::io(root.display().to_string(), source))?;
+        if !canonical.is_dir() {
+            return Err(NoteeError::Invalid(format!(
+                "vault root is not a directory: {}",
+                canonical.display()
+            )));
+        }
+        return Ok(canonical);
+    }
+    if let Some(env_root) = env::var_os("NOTEE_ROOT") {
+        return resolve_vault_root(Some(Path::new(&env_root)));
+    }
+    let cwd = env::current_dir().map_err(|source| NoteeError::io(".".to_string(), source))?;
+    vault_ancestor(&cwd).ok_or_else(|| {
+        NoteeError::Invalid(format!(
+            "not inside a NoteE vault (no .notee marker found from {}); pass --root DIR or set NOTEE_ROOT",
+            cwd.display()
+        ))
+    })
 }
 
-fn walk_vaults(dir: &Path, depth: usize, max_depth: usize, found: &mut Vec<PathBuf>) {
-    if dir.join(".notee").exists() {
-        found.push(fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf()));
-        return;
-    }
-    if depth >= max_depth {
-        return;
-    }
-    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        if entry.file_type().is_ok_and(|t| t.is_dir())
-            && !name.starts_with('.')
-            && !SKIP_DIRS.contains(&name.as_ref())
-        {
-            walk_vaults(&entry.path(), depth + 1, max_depth, found);
+/// Nearest ancestor containing a `.notee` marker, canonicalized when possible.
+pub fn vault_ancestor(start: &Path) -> Option<PathBuf> {
+    start
+        .ancestors()
+        .find(|ancestor| ancestor.join(".notee").exists())
+        .map(|ancestor| fs::canonicalize(ancestor).unwrap_or_else(|_| ancestor.to_path_buf()))
+}
+
+/// Workspaces a single CLI invocation applies to.
+#[derive(Debug, Clone, Default)]
+pub struct Scope {
+    pub roots: Vec<PathBuf>,
+    pub warnings: Vec<String>,
+}
+
+/// Every registered workspace that still exists on disk.
+pub fn registered_scope() -> Result<Scope, NoteeError> {
+    let registry = Registry::load_default()?;
+    let entries = registry.entries();
+    let mut roots = Vec::new();
+    let mut warnings = Vec::new();
+    for entry in &entries {
+        if entry.valid {
+            roots.push(fs::canonicalize(&entry.path).unwrap_or_else(|_| entry.path.clone()));
+        } else {
+            warnings.push(format!("跳过不存在的工作区：{}", entry.path.display()));
         }
     }
+    if entries.is_empty() {
+        warnings.push("还没有登记任何工作区；用 `notee workspace add <路径>` 添加".to_string());
+    }
+    Ok(Scope { roots, warnings })
+}
+
+fn last_workspace() -> Result<PathBuf, NoteeError> {
+    let registry = Registry::load_default()?;
+    registry
+        .entries()
+        .into_iter()
+        .find(|entry| entry.valid)
+        .map(|entry| fs::canonicalize(&entry.path).unwrap_or(entry.path))
+        .ok_or_else(|| {
+            NoteeError::Invalid(
+                "还没有可用的工作区；先用 `notee workspace add <路径>` 登记".to_string(),
+            )
+        })
+}
+
+/// Resolve `--root` / `--last` / `NOTEE_ROOT` / all registered workspaces.
+///
+/// Explicit `--root` always scopes to one vault. `--last` picks the most
+/// recently used workspace. `NOTEE_ROOT` behaves like `--root`. Otherwise every
+/// registered workspace is included; cwd inside a vault does not narrow it.
+pub fn resolve_scope(explicit_root: Option<&Path>, last: bool) -> Result<Scope, NoteeError> {
+    if last && explicit_root.is_some() {
+        return Err(NoteeError::Invalid(
+            "--root 和 --last 不能同时使用".to_string(),
+        ));
+    }
+    if last {
+        let root = last_workspace()?;
+        return Ok(Scope {
+            roots: vec![root],
+            warnings: Vec::new(),
+        });
+    }
+    if explicit_root.is_some() || env::var_os("NOTEE_ROOT").is_some() {
+        let root = resolve_vault_root(explicit_root)?;
+        return Ok(Scope {
+            roots: vec![root],
+            warnings: Vec::new(),
+        });
+    }
+    registered_scope()
+}
+
+fn expand_tilde(path: &Path) -> PathBuf {
+    if let Ok(rest) = path.strip_prefix("~") {
+        if let Ok(home) = home_dir() {
+            return if rest.as_os_str().is_empty() {
+                home
+            } else {
+                home.join(rest)
+            };
+        }
+    }
+    path.to_path_buf()
+}
+
+fn print_json(payload: &serde_json::Value) -> Result<(), NoteeError> {
+    let line = serde_json::to_string(payload)
+        .map_err(|error| NoteeError::Invalid(format!("failed to serialize output: {error}")))?;
+    println!("{line}");
+    Ok(())
+}
+
+pub fn print_workspace_list(last: bool, json_mode: bool) -> Result<(), NoteeError> {
+    let registry = Registry::load_default()?;
+    let mut entries = registry.entries();
+    if last {
+        entries = entries
+            .into_iter()
+            .find(|entry| entry.valid)
+            .into_iter()
+            .collect();
+        if entries.is_empty() {
+            return Err(NoteeError::Invalid(
+                "还没有可用的工作区；先用 `notee workspace add <路径>` 登记".to_string(),
+            ));
+        }
+    }
+    if json_mode {
+        return print_json(&json!({
+            "ok": true,
+            "command": "workspace",
+            "workspaces": entries,
+        }));
+    }
+    if entries.is_empty() {
+        eprintln!("notee: 还没有登记任何工作区；用 `notee workspace add <路径>` 添加");
+        return Ok(());
+    }
+    for entry in &entries {
+        println!("{}", entry.path.display());
+    }
+    if !last {
+        for entry in registry.entries().iter().filter(|entry| !entry.valid) {
+            eprintln!("notee: 警告: 工作区目录不存在：{}", entry.path.display());
+        }
+    }
+    Ok(())
+}
+
+pub fn add_workspace_cli(path: &Path, json_mode: bool) -> Result<(), NoteeError> {
+    let path = expand_tilde(path);
+    let canonical = fs::canonicalize(&path)
+        .map_err(|source| NoteeError::io(path.display().to_string(), source))?;
+    if !canonical.is_dir() {
+        return Err(NoteeError::Invalid(format!(
+            "不是目录：{}",
+            canonical.display()
+        )));
+    }
+    let marker = canonical.join(".notee");
+    let created_marker = if marker.exists() {
+        false
+    } else {
+        fs::write(&marker, "")
+            .map_err(|source| NoteeError::io(marker.display().to_string(), source))?;
+        true
+    };
+    let mut registry = Registry::load_default()?;
+    let added = registry.add_workspace(&canonical);
+    if let Some((notes, collections)) = vault_meta(&canonical) {
+        registry.update_meta(&canonical, notes, collections);
+    }
+    registry.save()?;
+    if json_mode {
+        return print_json(&json!({
+            "ok": true,
+            "command": "workspace",
+            "action": "add",
+            "path": canonical.display().to_string(),
+            "added": added,
+            "created_marker": created_marker,
+        }));
+    }
+    if added {
+        if created_marker {
+            println!(
+                "已添加工作区（并创建 .notee 标记）：{}",
+                canonical.display()
+            );
+        } else {
+            println!("已添加工作区：{}", canonical.display());
+        }
+    } else {
+        println!("工作区已在登记表中：{}", canonical.display());
+    }
+    Ok(())
+}
+
+pub fn remove_workspace_cli(path: &Path, json_mode: bool) -> Result<(), NoteeError> {
+    let path = expand_tilde(path);
+    let mut registry = Registry::load_default()?;
+    if !registry.remove_workspace(&path) {
+        return Err(NoteeError::Invalid(format!(
+            "工作区不在登记表中：{}",
+            path.display()
+        )));
+    }
+    registry.save()?;
+    if json_mode {
+        return print_json(&json!({
+            "ok": true,
+            "command": "workspace",
+            "action": "remove",
+            "path": path.display().to_string(),
+        }));
+    }
+    println!("已移出工作区：{}", path.display());
+    Ok(())
 }
 
 fn atomic_write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), NoteeError> {
@@ -369,7 +559,6 @@ mod tests {
         let dir = tempdir().unwrap();
         let (config, state) = paths(dir.path());
         let mut registry = Registry::load_at(config.clone(), state.clone()).unwrap();
-        assert!(!registry.config_existed);
         let vault = dir.path().join("vault");
         make_vault(&vault);
         assert!(registry.add_workspace(&vault));
@@ -384,7 +573,7 @@ mod tests {
     }
 
     #[test]
-    fn sort_remove_and_scan() {
+    fn opens_sort_mark_used_and_remove() {
         let dir = tempdir().unwrap();
         let (config, state) = paths(dir.path());
         let mut registry = Registry::load_at(config.clone(), state.clone()).unwrap();
@@ -398,21 +587,27 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(5));
         registry.touch_open(&b, 1, 1, "");
         assert_eq!(registry.entries()[0].path, b);
-
-        let scan_dir = tempdir().unwrap();
-        let home = scan_dir.path();
-        make_vault(&home.join("notes"));
-        make_vault(&home.join("Projects/app/playground"));
-        make_vault(&home.join("Projects/app/target/hidden"));
-        make_vault(&home.join(".hidden/vault"));
-        make_vault(&home.join("deep/a/b/c/too-deep"));
-        let found = scan_vaults(home, 4);
-        assert_eq!(found.len(), 2);
-        let mut fresh = Registry::load_at(home.join("c.json"), home.join("s.json")).unwrap();
-        let report = fresh.scan_at(home);
-        assert_eq!((report.found, report.added), (2, 2));
-        assert_eq!(fresh.scan_at(home).added, 0);
         assert_eq!(vault_meta(&a), Some((1, 1)));
+
+        let c = dir.path().join("c");
+        make_vault(&c);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        assert!(registry.mark_used(&c));
+        assert_eq!(registry.entries()[0].path, c);
+        assert!(!registry.mark_used(&c));
+        let entry = &registry.entries()[0];
+        assert_eq!(entry.notes, Some(1));
+        assert_eq!(entry.collections, Some(1));
+        assert!(entry.last_opened_ms > 0);
+
+        assert!(registry.remove_workspace(&c));
+        assert!(!registry.remove_workspace(&c));
+        assert!(registry.entries().iter().all(|entry| entry.path != c));
+        assert!(registry
+            .state
+            .vaults
+            .iter()
+            .all(|entry| entry.path != c.to_string_lossy()));
     }
 
     #[test]

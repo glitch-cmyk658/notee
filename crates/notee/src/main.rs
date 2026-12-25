@@ -28,7 +28,7 @@ mod workspace;
     about = "Executable Markdown notes: plain text by default, @py blocks compiled and run explicitly"
 )]
 struct Cli {
-    /// Vault root (default: nearest ancestor with a .notee marker, else the note's directory)
+    /// Single-workspace scope for triggers/history/links/daemon; for notes, the vault root
     #[arg(long, global = true, value_name = "DIR")]
     root: Option<PathBuf>,
 
@@ -69,11 +69,21 @@ enum Command {
         note: PathBuf,
     },
     /// Open the interactive terminal UI (workspace picker, collection overview, reader)
-    Tui,
+    Tui {
+        /// Write the current workspace root here on exit (for shell integration)
+        #[arg(long = "cwd-file", value_name = "PATH")]
+        cwd_file: Option<PathBuf>,
+    },
     /// Write a quick note in the current terminal, then file it into a collection
     Quick,
-    /// Internal: collection picker used by `notee quick`
-    PickDraft,
+    /// List registered workspaces, or add/remove one
+    Workspace {
+        #[command(subcommand)]
+        action: Option<WorkspaceAction>,
+        /// Print only the most recently used workspace
+        #[arg(long)]
+        last: bool,
+    },
     /// Run the @trigger scheduler daemon
     Daemon {
         /// Evaluate triggers once for the current minute and exit
@@ -85,14 +95,38 @@ enum Command {
         /// Show at most this many recent entries
         #[arg(long, default_value_t = 20)]
         limit: usize,
+        /// Only use the most recently used workspace
+        #[arg(long)]
+        last: bool,
     },
     /// List @trigger declarations in the vault with their next run time
-    Triggers,
+    Triggers {
+        /// Only use the most recently used workspace
+        #[arg(long)]
+        last: bool,
+    },
     /// Emit the vault wikilink index (notes, headings, links, backlinks, stats)
     Links {
         /// Read this note's current contents from stdin (unsaved editor buffer overlay)
         #[arg(long = "stdin-note", value_name = "NOTE")]
         stdin_note: Option<PathBuf>,
+        /// Only use the most recently used workspace
+        #[arg(long)]
+        last: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum WorkspaceAction {
+    /// Register an existing directory as a workspace (creates .notee if missing)
+    Add {
+        /// Directory to register
+        path: PathBuf,
+    },
+    /// Remove a workspace from the registry (files are left untouched)
+    Remove {
+        /// Registered workspace path
+        path: PathBuf,
     },
 }
 
@@ -134,9 +168,11 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     let root = cli.root.as_deref();
     let direct = match &cli.command {
-        Command::Tui => Some(("tui", tui::run(root))),
+        Command::Tui { cwd_file } => Some(("tui", tui::run(root, cwd_file.as_deref()))),
         Command::Quick => Some(("quick", quick::run_quick(root))),
-        Command::PickDraft => Some(("pick-draft", quick::run_pick_draft(root))),
+        Command::Workspace { action, last } => {
+            Some(("workspace", run_workspace(action.as_ref(), *last, cli.json)))
+        }
         Command::Daemon { once } => Some((
             "daemon",
             timeout_duration(&cli).and_then(|timeout| {
@@ -144,13 +180,16 @@ fn main() -> ExitCode {
             }),
         )),
         Command::Inspect { note } => Some(("inspect", run_inspect(root, note, cli.json))),
-        Command::History { limit } => {
-            Some(("history", daemon::run_history(root, *limit, cli.json)))
+        Command::History { limit, last } => Some((
+            "history",
+            daemon::run_history(root, *limit, cli.json, *last),
+        )),
+        Command::Triggers { last } => {
+            Some(("triggers", daemon::run_triggers(root, cli.json, *last)))
         }
-        Command::Triggers => Some(("triggers", daemon::run_triggers(root, cli.json))),
-        Command::Links { stdin_note } => Some((
+        Command::Links { stdin_note, last } => Some((
             "links",
-            links::run_links(root, stdin_note.as_deref(), cli.json),
+            links::run_links(root, stdin_note.as_deref(), cli.json, *last),
         )),
         _ => None,
     };
@@ -243,16 +282,42 @@ fn execute(cli: &Cli) -> Result<Outcome, NoteeError> {
                 error: report.error,
             })
         }
-        Command::Tui
+        Command::Tui { .. }
         | Command::Quick
-        | Command::PickDraft
+        | Command::Workspace { .. }
         | Command::Inspect { .. }
         | Command::Daemon { .. }
         | Command::History { .. }
-        | Command::Triggers
+        | Command::Triggers { .. }
         | Command::Links { .. } => {
             unreachable!("direct commands are handled before execute")
         }
+    }
+}
+
+fn run_workspace(
+    action: Option<&WorkspaceAction>,
+    last: bool,
+    json_mode: bool,
+) -> Result<(), NoteeError> {
+    match action {
+        Some(WorkspaceAction::Add { path }) => {
+            if last {
+                return Err(NoteeError::Invalid(
+                    "--last 不能和 workspace add/remove 一起用".to_string(),
+                ));
+            }
+            workspace::add_workspace_cli(path, json_mode)
+        }
+        Some(WorkspaceAction::Remove { path }) => {
+            if last {
+                return Err(NoteeError::Invalid(
+                    "--last 不能和 workspace add/remove 一起用".to_string(),
+                ));
+            }
+            workspace::remove_workspace_cli(path, json_mode)
+        }
+        None => workspace::print_workspace_list(last, json_mode),
     }
 }
 

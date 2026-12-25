@@ -17,6 +17,9 @@ nvim welcome.md
 ```bash
 notee tui --root ~/notee-playground
 notee quick --root ~/notee-playground
+# 在任意目录（不带 --root 时默认作用于所有已登记工作区）
+notee workspace
+notee quick
 ```
 
 ## 定时触发与执行历史
@@ -25,4 +28,7 @@ notee quick --root ~/notee-playground
 notee triggers --root ~/notee-playground
 notee daemon --root ~/notee-playground --once
 notee history --root ~/notee-playground --limit 5
+# 全局（所有已登记工作区；--last 只看最近使用的库）
+notee triggers
+notee history --limit 5
 ```

@@ -372,3 +372,366 @@ fn cli_quick_requires_interactive_terminal() {
     assert!(stderr.contains("interactive terminal"), "stderr: {stderr}");
     assert!(!root.join(".state").join("quick-draft.md").exists());
 }
+
+fn run_global(config: &Path, state: &Path, cwd: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_notee"))
+        .args(args)
+        .current_dir(cwd)
+        .env("XDG_CONFIG_HOME", config)
+        .env("XDG_STATE_HOME", state)
+        .env_remove("NOTEE_ROOT")
+        .output()
+        .unwrap()
+}
+
+fn write_registry(config: &Path, state: &Path, workspaces: &[&Path], opened: &[(&Path, u64)]) {
+    let paths: Vec<String> = workspaces
+        .iter()
+        .map(|path| path.display().to_string())
+        .collect();
+    write(
+        &config.join("notee/config.json"),
+        &serde_json::to_string_pretty(&serde_json::json!({
+            "version": 1,
+            "workspaces": paths,
+        }))
+        .unwrap(),
+    );
+    let vaults: Vec<Value> = opened
+        .iter()
+        .map(|(path, ms)| {
+            serde_json::json!({
+                "path": path.display().to_string(),
+                "last_opened_ms": ms,
+            })
+        })
+        .collect();
+    write(
+        &state.join("notee/state.json"),
+        &serde_json::to_string_pretty(&serde_json::json!({
+            "version": 1,
+            "vaults": vaults,
+        }))
+        .unwrap(),
+    );
+}
+
+fn make_vault(path: &Path, note: &str, body: &str) {
+    write(&path.join(".notee"), "");
+    write(&path.join(note), body);
+}
+
+#[test]
+fn cli_commands_run_outside_vault_with_all_and_last_scopes() {
+    let dir = tempdir().unwrap();
+    let base = fs::canonicalize(dir.path()).unwrap();
+    let config = base.join("config");
+    let state = base.join("state");
+    let cwd = base.join("elsewhere");
+    fs::create_dir_all(&cwd).unwrap();
+    let a = base.join("alpha");
+    let b = base.join("beta");
+    make_vault(&a, "a.md", "# Alpha\n@trigger every day 08:00\n");
+    make_vault(&b, "b.md", "# Beta\n@trigger every day 09:00\n");
+    write_registry(&config, &state, &[&a, &b], &[(&a, 100), (&b, 200)]);
+
+    // Default scope: every registered workspace, from any cwd.
+    let output = run_global(&config, &state, &cwd, &["--json", "triggers"]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["ok"], true);
+    assert_eq!(json["command"], "triggers");
+    assert_eq!(json["roots"].as_array().unwrap().len(), 2);
+    let triggers = json["triggers"].as_array().unwrap();
+    assert_eq!(triggers.len(), 2);
+    for trigger in triggers {
+        assert!(trigger["root"].is_string());
+    }
+    let alpha = triggers.iter().find(|t| t["title"] == "Alpha").unwrap();
+    assert_eq!(alpha["root"], a.display().to_string());
+    let beta = triggers.iter().find(|t| t["title"] == "Beta").unwrap();
+    assert_eq!(beta["root"], b.display().to_string());
+
+    // cwd inside a vault does not narrow the default scope.
+    let output = run_global(&config, &state, &a, &["--json", "triggers"]);
+    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["triggers"].as_array().unwrap().len(), 2);
+
+    // --last picks the most recently used workspace and keeps single shape.
+    let output = run_global(&config, &state, &cwd, &["--json", "triggers", "--last"]);
+    assert_eq!(output.status.code(), Some(0));
+    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["root"], b.display().to_string());
+    let triggers = json["triggers"].as_array().unwrap();
+    assert_eq!(triggers.len(), 1);
+    assert_eq!(triggers[0]["title"], "Beta");
+    assert!(triggers[0].get("root").is_none());
+
+    // --root scopes to one workspace and keeps the old single shape.
+    let output = run_global(
+        &config,
+        &state,
+        &cwd,
+        &["--json", "--root", a.to_str().unwrap(), "triggers"],
+    );
+    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["root"], a.display().to_string());
+    assert_eq!(json["triggers"].as_array().unwrap().len(), 1);
+    assert_eq!(json["triggers"][0]["title"], "Alpha");
+
+    let output = run_global(
+        &config,
+        &state,
+        &cwd,
+        &[
+            "--json",
+            "--root",
+            a.to_str().unwrap(),
+            "triggers",
+            "--last",
+        ],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let error: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(error["ok"], false);
+    assert!(error["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("--root"));
+
+    let output = run_global(&config, &state, &cwd, &["triggers"]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("Alpha"), "stdout: {stdout}");
+    assert!(stdout.contains("Beta"), "stdout: {stdout}");
+    assert!(
+        stdout.contains(&a.display().to_string()),
+        "stdout: {stdout}"
+    );
+
+    // History aggregates and labels each workspace; --last / --root narrow it.
+    let output = run_global(
+        &config,
+        &state,
+        &cwd,
+        &[
+            "--root",
+            a.to_str().unwrap(),
+            "run",
+            a.join("a.md").to_str().unwrap(),
+        ],
+    );
+    assert_eq!(output.status.code(), Some(0));
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let output = run_global(
+        &config,
+        &state,
+        &cwd,
+        &[
+            "--root",
+            b.to_str().unwrap(),
+            "run",
+            b.join("b.md").to_str().unwrap(),
+        ],
+    );
+    assert_eq!(output.status.code(), Some(0));
+    let output = run_global(&config, &state, &cwd, &["--json", "history"]);
+    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["command"], "history");
+    assert_eq!(json["entries"].as_array().unwrap().len(), 2);
+    for entry in json["entries"].as_array().unwrap() {
+        assert!(entry["root"].is_string());
+    }
+    let output = run_global(
+        &config,
+        &state,
+        &cwd,
+        &["--json", "history", "--last", "--limit", "5"],
+    );
+    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["root"], b.display().to_string());
+    assert_eq!(json["entries"].as_array().unwrap().len(), 1);
+    assert_eq!(json["entries"][0]["note"], "b.md");
+    assert!(json["entries"][0].get("root").is_none());
+
+    // Links aggregates per workspace and keeps the single shape with --last.
+    write(&a.join("link.md"), "# Link\n[[a]]\n");
+    let output = run_global(&config, &state, &cwd, &["--json", "links"]);
+    assert_eq!(output.status.code(), Some(0));
+    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["command"], "links");
+    assert_eq!(json["roots"].as_array().unwrap().len(), 2);
+    let workspaces = json["workspaces"].as_array().unwrap();
+    assert_eq!(workspaces.len(), 2);
+    assert!(workspaces
+        .iter()
+        .all(|w| w["root"].is_string() && w["notes"].is_array()));
+    let output = run_global(&config, &state, &cwd, &["--json", "links", "--last"]);
+    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["root"], b.display().to_string());
+    assert!(json["notes"].is_array());
+    assert!(json["stats"].is_object());
+
+    // Workspace listing / last / add / remove.
+    let output = run_global(&config, &state, &cwd, &["workspace"]);
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .collect::<Vec<_>>(),
+        vec![b.display().to_string(), a.display().to_string()]
+    );
+    let output = run_global(&config, &state, &cwd, &["workspace", "--last"]);
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        b.display().to_string()
+    );
+    let output = run_global(&config, &state, &cwd, &["--json", "workspace"]);
+    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["ok"], true);
+    assert_eq!(json["command"], "workspace");
+    let entries = json["workspaces"].as_array().unwrap();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0]["path"], b.display().to_string());
+    assert_eq!(entries[0]["last_opened_ms"], 200);
+    assert_eq!(entries[0]["valid"], true);
+
+    let c = base.join("gamma");
+    fs::create_dir_all(&c).unwrap();
+    let output = run_global(
+        &config,
+        &state,
+        &cwd,
+        &["workspace", "add", c.to_str().unwrap()],
+    );
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(c.join(".notee").exists());
+    let output = run_global(
+        &config,
+        &state,
+        &cwd,
+        &["--json", "workspace", "add", c.to_str().unwrap()],
+    );
+    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["added"], false);
+    let output = run_global(&config, &state, &cwd, &["--json", "workspace"]);
+    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["workspaces"].as_array().unwrap().len(), 3);
+    let output = run_global(
+        &config,
+        &state,
+        &cwd,
+        &["workspace", "remove", c.to_str().unwrap()],
+    );
+    assert_eq!(output.status.code(), Some(0));
+    let output = run_global(
+        &config,
+        &state,
+        &cwd,
+        &["--json", "workspace", "remove", c.to_str().unwrap()],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["ok"], false);
+
+    // Missing registry: commands still work and explain the empty scope.
+    let empty_config = base.join("empty-config");
+    let empty_state = base.join("empty-state");
+    let output = run_global(&empty_config, &empty_state, &cwd, &["--json", "triggers"]);
+    assert_eq!(output.status.code(), Some(0));
+    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["roots"].as_array().unwrap().len(), 0);
+    assert!(!json["warnings"].as_array().unwrap().is_empty());
+    let output = run_global(&empty_config, &empty_state, &cwd, &["--json", "history"]);
+    assert_eq!(output.status.code(), Some(0));
+    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["entries"].as_array().unwrap().len(), 0);
+    let output = run_global(&empty_config, &empty_state, &cwd, &["--json", "links"]);
+    assert_eq!(output.status.code(), Some(0));
+    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["workspaces"].as_array().unwrap().len(), 0);
+    let output = run_global(&empty_config, &empty_state, &cwd, &["workspace"]);
+    assert_eq!(output.status.code(), Some(0));
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("workspace add"));
+    let output = run_global(&empty_config, &empty_state, &cwd, &["workspace", "--last"]);
+    assert_eq!(output.status.code(), Some(1));
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_global_daemon_once_covers_all_workspaces() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempdir().unwrap();
+    let base = fs::canonicalize(dir.path()).unwrap();
+    let config = base.join("config");
+    let state = base.join("state");
+    let cwd = base.join("cwd");
+    fs::create_dir_all(&cwd).unwrap();
+    let a = base.join("a");
+    let b = base.join("b");
+    make_vault(&a, "a.md", "# Note A\n@trigger cron=\"* * * * *\"\n");
+    make_vault(&b, "b.md", "# Note B\n@trigger cron=\"* * * * *\"\n");
+    write_registry(&config, &state, &[&a, &b], &[(&b, 200), (&a, 100)]);
+    let bin_dir = base.join("bin");
+    fs::create_dir_all(&bin_dir).unwrap();
+    let fake = bin_dir.join("notify-send");
+    fs::write(&fake, "#!/bin/sh\nexit 0\n").unwrap();
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!(
+        "{}:{}",
+        bin_dir.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+
+    let output = Command::new(env!("CARGO_BIN_EXE_notee"))
+        .args(["--json", "daemon", "--once"])
+        .current_dir(&cwd)
+        .env("PATH", &path)
+        .env("XDG_CONFIG_HOME", &config)
+        .env("XDG_STATE_HOME", &state)
+        .env_remove("NOTEE_ROOT")
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["ok"], true);
+    assert_eq!(json["once"], true);
+    assert_eq!(json["roots"].as_array().unwrap().len(), 2);
+    let fired = json["fired"].as_array().unwrap();
+    assert_eq!(fired.len(), 2);
+    let roots: Vec<&str> = fired
+        .iter()
+        .map(|item| item["root"].as_str().unwrap())
+        .collect();
+    assert!(roots.contains(&a.to_str().unwrap()));
+    assert!(roots.contains(&b.to_str().unwrap()));
+
+    // Same minute again: nothing should re-fire.
+    let output = Command::new(env!("CARGO_BIN_EXE_notee"))
+        .args(["--json", "daemon", "--once"])
+        .current_dir(&cwd)
+        .env("PATH", &path)
+        .env("XDG_CONFIG_HOME", &config)
+        .env("XDG_STATE_HOME", &state)
+        .env_remove("NOTEE_ROOT")
+        .output()
+        .unwrap();
+    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["fired"].as_array().unwrap().len(), 0);
+}

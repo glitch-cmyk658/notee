@@ -1,11 +1,13 @@
 [Unit]
-Description=NoteE @trigger scheduler daemon
+Description=NoteE @trigger scheduler daemon (all registered workspaces)
 Documentation=https://github.com/glitch-cmyk658/notee
 After=default.target
 
 [Service]
 Type=simple
-ExecStart=/path/to/notee --root /path/to/vault daemon
+# 默认盯所有已登记工作区（每分钟重读 ~/.config/notee/config.json）；
+# 只盯单库可改成 `ExecStart=/path/to/notee --root /path/to/vault daemon`。
+ExecStart=/path/to/notee daemon
 Restart=on-failure
 RestartSec=5
 

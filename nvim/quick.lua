@@ -43,4 +43,4 @@ vim.api.nvim_create_autocmd("VimLeavePre", {
   end,
 })
 
-vim.notify("NoteE 随手记：退出 nvim（:wq / :q）后选合集；直接关窗也会自动保存草稿", vim.log.levels.INFO)
+vim.notify("NoteE 随手记：退出 nvim（:wq / :q）后选工作区和合集；直接关窗也会自动保存草稿", vim.log.levels.INFO)

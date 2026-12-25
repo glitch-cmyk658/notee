@@ -591,3 +591,134 @@ fn contract_history_triggers_and_daemon() {
         );
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn contract_global_multi_workspace_shapes() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempdir().unwrap();
+    let base = fs::canonicalize(dir.path()).unwrap();
+    let config = base.join("config");
+    let state = base.join("state");
+    let a = base.join("a");
+    let b = base.join("b");
+    write(&a.join(".notee"), "");
+    write(&a.join("tick.md"), "# Tick\n@trigger cron=\"* * * * *\"\n");
+    write(&b.join(".notee"), "");
+    write(&b.join("note.md"), "# Note\nbody\n");
+    write(
+        &config.join("notee/config.json"),
+        &serde_json::to_string(&serde_json::json!({"workspaces": [a, b]})).unwrap(),
+    );
+    write(
+        &state.join("notee/state.json"),
+        &serde_json::to_string(&serde_json::json!({"vaults": [
+            {"path": a, "last_opened_ms": 100},
+            {"path": b, "last_opened_ms": 200},
+        ]}))
+        .unwrap(),
+    );
+    let bin_dir = base.join("bin");
+    fs::create_dir_all(&bin_dir).unwrap();
+    let fake = bin_dir.join("notify-send");
+    fs::write(&fake, "#!/bin/sh\nexit 0\n").unwrap();
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!(
+        "{}:{}",
+        bin_dir.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_notee"))
+            .args(args)
+            .current_dir(&base)
+            .env("PATH", &path)
+            .env("XDG_CONFIG_HOME", &config)
+            .env("XDG_STATE_HOME", &state)
+            .env_remove("NOTEE_ROOT")
+            .output()
+            .unwrap()
+    };
+
+    let workspace = parse_json(&run(&["--json", "workspace"]));
+    let workspace_obj = assert_keys(&workspace, &["ok", "command", "workspaces"], "workspace");
+    assert_array_keys(
+        &workspace_obj["workspaces"],
+        &[
+            "path",
+            "last_opened_ms",
+            "notes",
+            "collections",
+            "last_collection",
+            "valid",
+        ],
+        "workspace.workspaces",
+    );
+    assert_eq!(
+        workspace_obj["workspaces"][0]["path"],
+        b.display().to_string()
+    );
+
+    let triggers = parse_json(&run(&["--json", "triggers"]));
+    let triggers_obj = assert_keys(
+        &triggers,
+        &["ok", "command", "roots", "triggers", "warnings"],
+        "triggers multi",
+    );
+    let mut trigger_keys = TRIGGER_KEYS.to_vec();
+    trigger_keys.push("root");
+    assert_array_keys(
+        &triggers_obj["triggers"],
+        &trigger_keys,
+        "triggers multi.items",
+    );
+
+    let triggers_last = parse_json(&run(&["--json", "triggers", "--last"]));
+    assert_keys(
+        &triggers_last,
+        &["ok", "command", "root", "triggers", "warnings"],
+        "triggers last",
+    );
+
+    let daemon = parse_json(&run(&["--json", "daemon", "--once"]));
+    let daemon_obj = assert_keys(
+        &daemon,
+        &["ok", "command", "once", "roots", "fired", "warnings"],
+        "daemon multi",
+    );
+    let mut fired_keys = FIRED_KEYS.to_vec();
+    fired_keys.push("root");
+    assert_array_keys(&daemon_obj["fired"], &fired_keys, "daemon multi.fired");
+    assert_eq!(daemon_obj["fired"].as_array().unwrap().len(), 1);
+
+    let history = parse_json(&run(&["--json", "history"]));
+    let history_obj = assert_keys(
+        &history,
+        &["ok", "command", "roots", "entries", "warnings"],
+        "history multi",
+    );
+    let mut entry_keys = HISTORY_ENTRY_KEYS.to_vec();
+    entry_keys.push("root");
+    assert_array_keys(
+        &history_obj["entries"],
+        &entry_keys,
+        "history multi.entries",
+    );
+    assert_eq!(history_obj["entries"].as_array().unwrap().len(), 1);
+
+    let links = parse_json(&run(&["--json", "links"]));
+    let links_obj = assert_keys(
+        &links,
+        &["ok", "command", "roots", "workspaces", "warnings"],
+        "links multi",
+    );
+    assert_array_keys(
+        &links_obj["workspaces"],
+        &["root", "notes", "lookup", "stats"],
+        "links multi.workspaces",
+    );
+    for workspace in links_obj["workspaces"].as_array().unwrap() {
+        assert_keys(&workspace["stats"], STATS_KEYS, "links multi.stats");
+    }
+}
