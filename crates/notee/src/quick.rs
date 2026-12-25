@@ -11,6 +11,7 @@ use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use ratatui::Frame;
 
+use crate::note_file::{escape_property_value, sanitize_stem, unique_note_path};
 use crate::ui::{accent_bold, dim, draw_popup, edit_style, edit_text, fit, shorten_home};
 use crate::workspace::{self, Registry, WorkspaceEntry};
 
@@ -28,14 +29,6 @@ fn write_file(path: &Path, data: &str) -> Result<(), NoteeError> {
     fs::write(path, data).map_err(|source| NoteeError::io(path.display().to_string(), source))
 }
 
-fn escape_property_value(value: &str) -> String {
-    value
-        .replace('\\', "\\\\")
-        .replace('"', "\\\"")
-        .replace('\n', "\\n")
-        .replace('\t', "\\t")
-}
-
 /// Use the real (lenient) parser so directives/fences are skipped when naming
 /// the note, e.g. a draft starting with `@property` uses its prose title.
 fn draft_title(draft: &str) -> String {
@@ -48,44 +41,6 @@ fn draft_title(draft: &str) -> String {
     } else {
         title.to_string()
     }
-}
-
-fn sanitize_stem(title: &str) -> String {
-    let mut out = String::new();
-    let mut dash = false;
-    for ch in title.chars() {
-        if ch.is_alphanumeric() || matches!(ch, '-' | '_' | '.') {
-            out.push(ch);
-            dash = false;
-        } else if !dash && !out.is_empty() {
-            out.push('-');
-            dash = true;
-        }
-    }
-    let trim = |text: &str| {
-        text.trim_matches(|ch: char| matches!(ch, '-' | '.') || ch.is_whitespace())
-            .to_string()
-    };
-    let mut stem = trim(&out);
-    if stem.chars().count() > 60 {
-        stem = trim(&stem.chars().take(60).collect::<String>());
-    }
-    if stem.is_empty() {
-        "随手记".to_string()
-    } else {
-        stem
-    }
-}
-
-fn unique_note_path(root: &Path, stem: &str) -> PathBuf {
-    let first = root.join(format!("{stem}.md"));
-    if !first.exists() {
-        return first;
-    }
-    (2u32..)
-        .map(|n| root.join(format!("{stem}-{n}.md")))
-        .find(|path| !path.exists())
-        .expect("an unused filename exists")
 }
 
 /// Turn the draft into a real note (optionally filing it into a collection)

@@ -14,7 +14,11 @@ use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 
 use crate::highlight::{build_reader_layout, ReaderLayout, RowPiece};
-use crate::ui::{accent_bold, dim, draw_popup, fit, relative_to, selected_bg, shorten_home, width};
+use crate::note_file;
+use crate::ui::{
+    accent_bold, dim, draw_popup, edit_style, edit_text, fit, relative_to, selected_bg,
+    shorten_home, width,
+};
 use crate::workspace::{self, Registry, WorkspaceEntry};
 
 const CARD_HEIGHT: usize = 3;
@@ -91,6 +95,11 @@ impl TriggerPicker {
     }
 }
 
+struct NoteInput {
+    title: String,
+    message: String,
+}
+
 fn move_sel(selected: &mut usize, len: usize, delta: isize) {
     *selected = if len == 0 {
         0
@@ -124,6 +133,7 @@ struct App {
     list_scroll: usize,
     reader: Option<ReaderState>,
     trigger_picker: Option<TriggerPicker>,
+    note_input: Option<NoteInput>,
     status: String,
     status_kind: MessageKind,
     body_height: usize,
@@ -141,6 +151,7 @@ impl App {
             list_scroll: 0,
             reader: None,
             trigger_picker: None,
+            note_input: None,
             status: String::new(),
             status_kind: MessageKind::Info,
             body_height: 20,
@@ -300,6 +311,9 @@ impl App {
         if key.modifiers.contains(KeyModifiers::CONTROL) && matches!(key.code, KeyCode::Char('c')) {
             return Action::Quit;
         }
+        if self.note_input.is_some() {
+            return self.handle_note_input_key(key);
+        }
         if self.trigger_picker.is_some() {
             return self.handle_trigger_picker_key(key);
         }
@@ -346,8 +360,52 @@ impl App {
                 self.open_selected_reader();
                 Action::None
             }
+            KeyCode::Char('n') => {
+                self.note_input = Some(NoteInput {
+                    title: String::new(),
+                    message: String::new(),
+                });
+                self.clear_status();
+                Action::None
+            }
             _ => Action::None,
         }
+    }
+
+    fn handle_note_input_key(&mut self, key: KeyEvent) -> Action {
+        let Some(mut input) = self.note_input.take() else {
+            return Action::None;
+        };
+        match key.code {
+            KeyCode::Esc => self.clear_status(),
+            KeyCode::Enter => match self.create_note_from_title(&input.title) {
+                Ok(()) => {}
+                Err(error) => {
+                    input.message = error.to_string();
+                    self.note_input = Some(input);
+                }
+            },
+            _ => {
+                edit_text(&key, &mut input.title);
+                input.message.clear();
+                self.note_input = Some(input);
+            }
+        }
+        Action::None
+    }
+
+    fn create_note_from_title(&mut self, title: &str) -> Result<(), NoteeError> {
+        let collection = self
+            .tabs
+            .get(self.tab)
+            .and_then(|tab| tab.collection.clone());
+        let path = note_file::create_note(&self.root, title, collection.as_deref())?;
+        self.vault = Vault::load(&self.root)?;
+        self.rebuild_tabs();
+        self.refresh_visible(Some(&path));
+        let rel = relative_to(&self.root, &path);
+        self.set_status(format!("已创建笔记：{rel}"), MessageKind::Info);
+        Ok(())
     }
 
     fn trigger_entries(&self) -> Result<(Vec<TriggerInfo>, Vec<String>), NoteeError> {
@@ -567,6 +625,43 @@ impl App {
         if self.trigger_picker.is_some() {
             self.render_trigger_picker(frame);
         }
+        if self.note_input.is_some() {
+            self.render_note_input(frame);
+        }
+    }
+
+    fn render_note_input(&self, frame: &mut Frame) {
+        let Some(input) = &self.note_input else {
+            return;
+        };
+        let area = frame.area();
+        let width = area.width.saturating_sub(6).clamp(40, 72).min(area.width);
+        let inner = width.saturating_sub(2) as usize;
+        let target = match self
+            .tabs
+            .get(self.tab)
+            .and_then(|tab| tab.collection.as_deref())
+        {
+            Some(name) => format!("将放入合集：{name}"),
+            None => "将放入未收纳".to_string(),
+        };
+        let mut lines = vec![
+            Line::from(Span::styled(" 标题：", Style::default().fg(Color::Gray))),
+            Line::from(Span::styled(
+                fit(&format!("  {}▏", input.title), inner),
+                edit_style(),
+            )),
+            Line::from(Span::styled(fit(&format!(" {target}"), inner), dim())),
+        ];
+        if !input.message.is_empty() {
+            lines.push(Line::from(Span::styled(
+                fit(&format!(" {}", input.message), inner),
+                Style::default().fg(Color::Red),
+            )));
+        }
+        lines.push(Line::from(Span::styled(" Enter 创建 · Esc 取消", dim())));
+        let height = (lines.len() as u16 + 2).min(area.height);
+        draw_popup(frame, width, height, " 新建笔记 ", lines);
     }
 
     fn render_trigger_picker(&self, frame: &mut Frame) {
@@ -708,7 +803,7 @@ impl App {
             Paragraph::new(Line::from(Span::styled(fit(&text, width_px), style))),
             status_area,
         );
-        let help = "←/→ 合集 j/k 选择 Enter 阅读 t 触发器 w 工作区 q 退出";
+        let help = "←/→ 合集 j/k 选择 Enter 阅读 n 新建 t 触发器 w 工作区 q 退出";
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 fit(&format!(" {help}"), width_px),
@@ -934,6 +1029,21 @@ enum PickerAction {
     Quit,
     Back,
     Open(usize),
+    AddWorkspace(String),
+}
+
+struct AddWorkspaceInput {
+    path: String,
+    message: String,
+}
+
+impl AddWorkspaceInput {
+    fn new() -> Self {
+        Self {
+            path: String::new(),
+            message: String::new(),
+        }
+    }
 }
 
 struct PickerState {
@@ -941,6 +1051,7 @@ struct PickerState {
     selected: usize,
     scroll: usize,
     from_vault: bool,
+    adding: Option<AddWorkspaceInput>,
     status: String,
     status_kind: MessageKind,
     body_height: usize,
@@ -953,6 +1064,7 @@ impl PickerState {
             selected: 0,
             scroll: 0,
             from_vault,
+            adding: None,
             status: String::new(),
             status_kind: MessageKind::Info,
             body_height: 20,
@@ -978,9 +1090,19 @@ impl PickerState {
         self.clear_status();
     }
 
+    fn set_add_error(&mut self, message: String) {
+        match self.adding.as_mut() {
+            Some(input) => input.message = message,
+            None => self.set_status(message, MessageKind::Error),
+        }
+    }
+
     fn handle_key(&mut self, key: KeyEvent) -> PickerAction {
         if key.modifiers.contains(KeyModifiers::CONTROL) && matches!(key.code, KeyCode::Char('c')) {
             return PickerAction::Quit;
+        }
+        if self.adding.is_some() {
+            return self.handle_add_key(key);
         }
         match key.code {
             KeyCode::Char('q') => {
@@ -1015,11 +1137,41 @@ impl PickerState {
                 self.clear_status();
                 PickerAction::None
             }
+            KeyCode::Char('a') => {
+                self.adding = Some(AddWorkspaceInput::new());
+                self.clear_status();
+                PickerAction::None
+            }
             KeyCode::Enter => self
                 .selected_entry()
                 .map_or(PickerAction::None, PickerAction::Open),
             _ => PickerAction::None,
         }
+    }
+
+    fn handle_add_key(&mut self, key: KeyEvent) -> PickerAction {
+        let Some(mut input) = self.adding.take() else {
+            return PickerAction::None;
+        };
+        match key.code {
+            KeyCode::Esc => self.clear_status(),
+            KeyCode::Enter => {
+                let path = input.path.trim().to_string();
+                if path.is_empty() {
+                    input.message = "路径不能为空".to_string();
+                    self.adding = Some(input);
+                } else {
+                    self.adding = Some(input);
+                    return PickerAction::AddWorkspace(path);
+                }
+            }
+            _ => {
+                edit_text(&key, &mut input.path);
+                input.message.clear();
+                self.adding = Some(input);
+            }
+        }
+        PickerAction::None
     }
 
     fn render(&mut self, frame: &mut Frame) {
@@ -1061,10 +1213,7 @@ impl PickerState {
         if self.entries.is_empty() {
             lines.push(Line::from(""));
             lines.push(Line::from(Span::styled("  还没有登记工作区", dim())));
-            lines.push(Line::from(Span::styled(
-                "  退出后用 `notee workspace add <路径>` 添加",
-                dim(),
-            )));
+            lines.push(Line::from(Span::styled("  按 a 新建/添加工作区", dim())));
         } else {
             let now = now_ms();
             for (offset, entry) in self
@@ -1145,7 +1294,7 @@ impl PickerState {
         } else {
             "  q 退出"
         };
-        let help = format!("j/k 选择  Enter 打开{extra}");
+        let help = format!("j/k 选择  Enter 打开  a 新建/添加工作区{extra}");
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 fit(&format!(" {help}"), width_px),
@@ -1153,6 +1302,31 @@ impl PickerState {
             ))),
             chunks[3],
         );
+
+        if let Some(input) = &self.adding {
+            let area = frame.area();
+            let width = area.width.saturating_sub(6).clamp(40, 72).min(area.width);
+            let inner = width.saturating_sub(2) as usize;
+            let mut lines = vec![
+                Line::from(Span::styled(
+                    fit(" 目录路径（支持 ~；不存在会自动创建并加 .notee）：", inner),
+                    dim(),
+                )),
+                Line::from(Span::styled(
+                    fit(&format!("  {}▏", input.path), inner),
+                    edit_style(),
+                )),
+            ];
+            if !input.message.is_empty() {
+                lines.push(Line::from(Span::styled(
+                    fit(&format!(" {}", input.message), inner),
+                    Style::default().fg(Color::Red),
+                )));
+            }
+            lines.push(Line::from(Span::styled(" Enter 确认 · Esc 取消", dim())));
+            let height = (lines.len() as u16 + 2).min(area.height);
+            draw_popup(frame, width, height, " 新建 / 添加工作区 ", lines);
+        }
     }
 }
 
@@ -1287,6 +1461,28 @@ impl Session {
         self.open_workspace(entry.path)
     }
 
+    fn picker_add_workspace(&mut self, raw: &str) -> Result<(), NoteeError> {
+        let (root, created_dir, created_marker) =
+            workspace::prepare_workspace(Path::new(raw), true)?;
+        self.open_workspace(root.clone())?;
+        if self
+            .vault
+            .as_ref()
+            .is_some_and(|app| app.status.is_empty() && app.root == root)
+        {
+            let label = shorten_home(&root);
+            let message = if created_dir {
+                format!("已创建工作区（新建目录 + .notee）：{label}")
+            } else if created_marker {
+                format!("已添加工作区（创建 .notee）：{label}")
+            } else {
+                format!("已添加并打开工作区：{label}")
+            };
+            self.set_status(message, MessageKind::Info);
+        }
+        Ok(())
+    }
+
     fn open_workspace(&mut self, root: PathBuf) -> Result<(), NoteeError> {
         if self.vault.as_ref().is_some_and(|app| app.root == root) {
             self.picker = None;
@@ -1313,6 +1509,52 @@ impl Session {
     fn finish(&mut self) {
         self.sync_current_vault_state();
     }
+
+    fn handle_key(&mut self, key: KeyEvent) -> bool {
+        match self.active {
+            Active::Vault => {
+                let Some(app) = self.vault.as_mut() else {
+                    return false;
+                };
+                match app.handle_key(key) {
+                    Action::None => false,
+                    Action::Quit => true,
+                    Action::SwitchWorkspace => {
+                        self.open_picker_from_vault();
+                        false
+                    }
+                }
+            }
+            Active::Picker => {
+                let Some(picker) = self.picker.as_mut() else {
+                    return false;
+                };
+                let action = picker.handle_key(key);
+                match action {
+                    PickerAction::None => false,
+                    PickerAction::Quit => true,
+                    PickerAction::Back => {
+                        self.picker_back();
+                        false
+                    }
+                    PickerAction::Open(index) => {
+                        if let Err(error) = self.picker_open(index) {
+                            self.set_status(format!("打开失败：{error}"), MessageKind::Error);
+                        }
+                        false
+                    }
+                    PickerAction::AddWorkspace(path) => {
+                        if let Err(error) = self.picker_add_workspace(&path) {
+                            if let Some(picker) = self.picker.as_mut() {
+                                picker.set_add_error(format!("打开工作区失败：{error}"));
+                            }
+                        }
+                        false
+                    }
+                }
+            }
+        }
+    }
 }
 
 pub(crate) fn write_cwd_file(path: &Path, root: &Path) -> Result<(), NoteeError> {
@@ -1327,40 +1569,7 @@ pub fn run(root: Option<&Path>, cwd_file: Option<&Path>) -> Result<(), NoteeErro
     let result = crate::ui::run_terminal(
         &mut session,
         |session, frame| session.render(frame),
-        |session, key| match session.active {
-            Active::Vault => {
-                let Some(app) = session.vault.as_mut() else {
-                    return false;
-                };
-                match app.handle_key(key) {
-                    Action::None => false,
-                    Action::Quit => true,
-                    Action::SwitchWorkspace => {
-                        session.open_picker_from_vault();
-                        false
-                    }
-                }
-            }
-            Active::Picker => {
-                let Some(picker) = session.picker.as_mut() else {
-                    return false;
-                };
-                match picker.handle_key(key) {
-                    PickerAction::None => false,
-                    PickerAction::Quit => true,
-                    PickerAction::Back => {
-                        session.picker_back();
-                        false
-                    }
-                    PickerAction::Open(index) => {
-                        if let Err(error) = session.picker_open(index) {
-                            session.set_status(format!("打开失败：{error}"), MessageKind::Error);
-                        }
-                        false
-                    }
-                }
-            }
-        },
+        |session, key| session.handle_key(key),
     );
     session.finish();
     let save = session.registry.save();
@@ -1517,6 +1726,132 @@ mod tests {
             back.handle_key(key(KeyCode::Esc)),
             PickerAction::Back
         ));
+    }
+
+    #[test]
+    fn workspace_picker_add_input_validates_and_cancels() {
+        let mut picker = PickerState::new(Vec::new(), false);
+        assert!(matches!(
+            picker.handle_key(key(KeyCode::Char('a'))),
+            PickerAction::None
+        ));
+        assert!(matches!(
+            picker.handle_key(key(KeyCode::Enter)),
+            PickerAction::None
+        ));
+        assert!(picker.adding.as_ref().unwrap().message.contains("不能为空"));
+        assert!(matches!(
+            picker.handle_key(key(KeyCode::Char('/'))),
+            PickerAction::None
+        ));
+        assert!(matches!(
+            picker.handle_key(key(KeyCode::Char('t'))),
+            PickerAction::None
+        ));
+        assert!(matches!(
+            picker.handle_key(key(KeyCode::Enter)),
+            PickerAction::AddWorkspace(path) if path == "/t"
+        ));
+
+        let mut cancelled = PickerState::new(Vec::new(), false);
+        cancelled.handle_key(key(KeyCode::Char('a')));
+        cancelled.handle_key(key(KeyCode::Esc));
+        assert!(cancelled.adding.is_none());
+    }
+
+    #[test]
+    fn note_input_creates_notes_in_current_collection() {
+        let (_dir, mut app) = make_app();
+        app.handle_key(key(KeyCode::Char('n')));
+        assert!(app.note_input.is_some());
+        for ch in "新笔记".chars() {
+            app.handle_key(key(KeyCode::Char(ch)));
+        }
+        app.handle_key(key(KeyCode::Enter));
+        assert!(app.note_input.is_none());
+        let path = app.root.join("新笔记.md");
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "@property collection=\"概念\"\n\n# 新笔记\n"
+        );
+        assert!(app.status.contains("已创建笔记"), "{}", app.status);
+        assert_eq!(app.notes_count(), 4);
+        assert_eq!(
+            app.selected_note().map(|note| note.title.as_str()),
+            Some("新笔记")
+        );
+
+        app.handle_key(key(KeyCode::Char('n')));
+        app.handle_key(key(KeyCode::Enter));
+        assert!(app
+            .note_input
+            .as_ref()
+            .unwrap()
+            .message
+            .contains("不能为空"));
+        app.handle_key(key(KeyCode::Esc));
+        assert!(app.note_input.is_none());
+
+        let inbox = app
+            .tabs
+            .iter()
+            .position(|tab| tab.collection.is_none())
+            .unwrap();
+        app.select_tab(inbox);
+        app.handle_key(key(KeyCode::Char('n')));
+        app.handle_key(key(KeyCode::Char('散')));
+        app.handle_key(key(KeyCode::Char('记')));
+        app.handle_key(key(KeyCode::Enter));
+        assert_eq!(
+            fs::read_to_string(app.root.join("散记.md")).unwrap(),
+            "# 散记\n"
+        );
+    }
+
+    #[test]
+    fn workspace_picker_creates_and_registers_workspace() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config/notee/config.json");
+        let state = dir.path().join("state/notee/state.json");
+        let registry = Registry::load_at(config.clone(), state.clone()).unwrap();
+        let mut session = Session::new(registry, None).unwrap();
+        assert!(matches!(session.active, Active::Picker));
+
+        assert!(!session.handle_key(key(KeyCode::Char('a'))));
+        assert!(session.picker.as_ref().unwrap().adding.is_some());
+        assert!(!session.handle_key(key(KeyCode::Esc)));
+        assert!(session.picker.as_ref().unwrap().adding.is_none());
+
+        let target = dir.path().join("fresh/notes");
+        assert!(!session.handle_key(key(KeyCode::Char('a'))));
+        for ch in target.to_string_lossy().chars() {
+            assert!(!session.handle_key(key(KeyCode::Char(ch))));
+        }
+        assert!(!session.handle_key(key(KeyCode::Enter)));
+        assert!(matches!(session.active, Active::Vault));
+        let root = fs::canonicalize(&target).unwrap();
+        let app = session.vault.as_ref().unwrap();
+        assert_eq!(app.root, root);
+        assert!(root.join(".notee").exists());
+        assert!(app.status.contains("已创建工作区"), "{}", app.status);
+        session.finish();
+        session.registry.save().unwrap();
+        let saved = Registry::load_at(config, state).unwrap();
+        assert_eq!(saved.entries().len(), 1);
+        assert_eq!(saved.entries()[0].path, root);
+
+        let file = dir.path().join("afile");
+        fs::write(&file, "").unwrap();
+        assert!(!session.handle_key(key(KeyCode::Char('w'))));
+        assert!(matches!(session.active, Active::Picker));
+        assert!(!session.handle_key(key(KeyCode::Char('a'))));
+        for ch in file.to_string_lossy().chars() {
+            assert!(!session.handle_key(key(KeyCode::Char(ch))));
+        }
+        assert!(!session.handle_key(key(KeyCode::Enter)));
+        assert!(matches!(session.active, Active::Picker));
+        let picker = session.picker.as_ref().unwrap();
+        assert!(picker.adding.as_ref().unwrap().message.contains("不是目录"));
     }
 
     #[test]

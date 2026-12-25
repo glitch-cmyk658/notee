@@ -24,7 +24,7 @@
 
 ## TUI 与随手记
 
-在终端里运行 `notee tui --root ~/notee-playground` 直接进本库；在任意目录直接运行 `notee tui` 会先到工作区选择页（`Enter` 打开并恢复上次合集、`q` 退出），选择页只列登记过的库（`notee workspace` 列出路径、`notee workspace add DIR` 添加、`notee workspace remove DIR` 移出登记）。库内顶部合集 tab（`h`/`l` 或 `Tab` 切换）、卡片列表、`t` 触发器浮层（`j/k` 选择、`Enter` 打开对应笔记、`r` 刷新、`Esc`/`q` 关闭）、`w` 切工作区、`Enter` 进入只读阅读器（Markdown/Python 语法高亮、`j/k`/`PgUp`/`PgDn` 滚动）、`q` 退出。
+在终端里运行 `notee tui --root ~/notee-playground` 直接进本库；在任意目录直接运行 `notee tui` 会先到工作区选择页（`Enter` 打开并恢复上次合集、`a` 输入路径新建/添加工作区、`q` 退出），选择页只列登记过的库（`notee workspace` 列出路径、`notee workspace add DIR` 添加、`notee workspace remove DIR` 移出登记）。库内顶部合集 tab（`h`/`l` 或 `Tab` 切换）、卡片列表、`n` 输入标题在当前合集新建笔记、`t` 触发器浮层（`j/k` 选择、`Enter` 打开对应笔记、`r` 刷新、`Esc`/`q` 关闭）、`w` 切工作区、`Enter` 进入只读阅读器（Markdown/Python 语法高亮、`j/k`/`PgUp`/`PgDn` 滚动）、`q` 退出。
 `notee tui --cwd-file PATH` 退出时会把当前工作区根目录写进 `PATH`；在 fish 里包一层（和 yazi 的 `--cwd-file` 一样）就能在 `q` 退出后让当前 shell 留在所选工作区目录：
 
 ```fish
