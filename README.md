@@ -8,7 +8,7 @@
 
 ## 它是什么
 
-NoteE 已经不只是“在 Markdown 里跑 Python”的单个工具，而是一个以本地 Markdown 库为中心的轻量工作台：
+NoteE 是一个以本地 Markdown 库为中心的轻量工作台：
 
 - **一个库，多种入口**：CLI、TUI、nvim 插件、`notee lsp`、`notee daemon` 和 `notee remind` 共用同一套 Rust 解析/索引/执行核心和同一份笔记数据，不是几个互不相干的小工具拼在一起。
 - **收集与整理**：TUI 里按合集浏览、阅读、新建、编辑笔记和合集；`notee quick` 随手记；`[[双链]]` 支持高亮、跳转、反向链接和输入补全。合集默认由笔记里的 `@property collection` 决定，从 TUI 创建的空合集单独记在库根 `.notee-collections.json`。
