@@ -196,36 +196,57 @@ local function py_open(line)
   return keyword == "py" and rest:match("^%s*$") ~= nil
 end
 
-local function in_code_context(buf, row)
-  local lines = vim.api.nvim_buf_get_lines(buf, 0, row - 1, false)
+--- Classify 1-based line `row`: "code" for Python code inside an
+--- `@py ... @end` block (an unclosed trailing block counts too), "directive"
+--- for `@...` lines and the closing `@end`, "fence" for fenced code, or
+--- "text". Mirrors the Rust LSP side (`py_code_flags`) so blink and
+--- `notee lsp` agree on where Python is active.
+local function line_kind(buf, row)
+  local lines = vim.api.nvim_buf_get_lines(buf, 0, row, false)
   local fence, in_py = nil, false
-  for idx, line in ipairs(lines) do
-    if idx == 1 then
-      line = line:match("^\239\187\191(.*)$") or line
-    end
+  for idx, raw in ipairs(lines) do
+    local line = idx == 1 and (raw:match("^\239\187\191(.*)$") or raw) or raw
+    local target = idx == #lines
     if in_py then
       if line:match("^@end%s*$") then
         in_py = false
+        if target then
+          return "directive"
+        end
+      elseif target then
+        return "code"
       end
     elseif fence then
       if fence_close(line, fence) then
         fence = nil
       end
+      if target then
+        return "fence"
+      end
     else
       local open = fence_open(line)
       if open then
         fence = open
+        if target then
+          return "fence"
+        end
       elseif py_open(line) then
         in_py = true
+        if target then
+          return "directive"
+        end
+      elseif target then
+        return line:sub(1, 1) == "@" and "directive" or "text"
       end
     end
   end
-  return fence ~= nil or in_py
+  return "text"
 end
 
---- True when the cursor is on a NoteE directive line (`@...`) whose
---- completion is served by `notee lsp`. Used by blink.cmp configs that
---- otherwise keep markdown completion quiet.
+--- True when the cursor is in a context whose completion is served by
+--- `notee lsp`: a NoteE directive line (`@...`, column 1+) or any line of
+--- Python code inside an `@py ... @end` block. Used by blink.cmp configs
+--- that otherwise keep markdown completion quiet.
 function M.lsp_active_at(buf, row, col)
   buf = buf or vim.api.nvim_get_current_buf()
   if
@@ -252,13 +273,26 @@ function M.lsp_active_at(buf, row, col)
     row, col = unpack(vim.api.nvim_win_get_cursor(0))
   end
   local line = vim.api.nvim_buf_get_lines(buf, row - 1, row, false)[1]
-  if not line or line:sub(1, 1) ~= "@" then
+  if not line then
     return false
   end
-  if col < 1 or col > #line then
+  local kind = line_kind(buf, row)
+  if kind == "code" then
+    return true
+  end
+  local offset = 0
+  if row == 1 and line:sub(1, 3) == "\239\187\191" then
+    line = line:sub(4)
+    offset = 3
+  end
+  if kind ~= "directive" or line:sub(1, 1) ~= "@" then
     return false
   end
-  return not in_code_context(buf, row)
+  local relative = col - offset
+  if relative < 1 or relative > #line then
+    return false
+  end
+  return true
 end
 
 function M.lsp_active(buf)

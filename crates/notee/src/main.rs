@@ -17,6 +17,8 @@ mod daemon;
 mod highlight;
 mod links;
 mod lsp;
+mod lsp_py;
+mod lsp_rpc;
 mod note_file;
 mod notify;
 mod quick;

@@ -6,22 +6,32 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::mpsc::{self, Receiver};
+use std::thread;
+use std::time::Duration;
 
 use serde_json::{json, Value};
 
 struct Client {
     child: Child,
     stdin: ChildStdin,
-    stdout: BufReader<ChildStdout>,
+    rx: Receiver<Value>,
     pending: Vec<Value>,
     next_id: i64,
 }
 
 impl Client {
     fn start(root: Option<&Path>) -> Self {
+        Self::start_with_env(root, &[])
+    }
+
+    fn start_with_env(root: Option<&Path>, envs: &[(&str, &str)]) -> Self {
         let mut command = Command::new(env!("CARGO_BIN_EXE_notee"));
         if let Some(root) = root {
             command.arg("--root").arg(root);
+        }
+        for (key, value) in envs {
+            command.env(key, value);
         }
         command
             .arg("lsp")
@@ -31,10 +41,19 @@ impl Client {
         let mut child = command.spawn().expect("spawn notee lsp");
         let stdin = child.stdin.take().unwrap();
         let stdout = BufReader::new(child.stdout.take().unwrap());
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            let mut stdout = stdout;
+            while let Some(message) = read_lsp_message(&mut stdout) {
+                if tx.send(message).is_err() {
+                    break;
+                }
+            }
+        });
         Self {
             child,
             stdin,
-            stdout,
+            rx,
             pending: Vec::new(),
             next_id: 0,
         }
@@ -48,25 +67,15 @@ impl Client {
     }
 
     fn recv(&mut self) -> Value {
-        let mut length: Option<usize> = None;
-        loop {
-            let mut line = String::new();
-            let read = self.stdout.read_line(&mut line).unwrap();
-            assert!(read > 0, "LSP server closed the connection unexpectedly");
-            let header = line.trim_end_matches(['\r', '\n']);
-            if header.is_empty() {
-                break;
+        match self.rx.recv_timeout(Duration::from_secs(15)) {
+            Ok(message) => message,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                panic!("timed out waiting for an LSP message")
             }
-            if let Some((name, value)) = header.split_once(':') {
-                if name.eq_ignore_ascii_case("Content-Length") {
-                    length = value.trim().parse().ok();
-                }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                panic!("LSP server closed the connection unexpectedly")
             }
         }
-        let length = length.expect("response has Content-Length");
-        let mut body = vec![0u8; length];
-        self.stdout.read_exact(&mut body).unwrap();
-        serde_json::from_slice(&body).unwrap()
     }
 
     fn request(&mut self, method: &str, params: Value) -> Value {
@@ -103,6 +112,24 @@ impl Client {
         loop {
             let message = self.recv();
             if message.get("method") == Some(&json!(method)) {
+                return message;
+            }
+            self.pending.push(message);
+        }
+    }
+
+    fn wait_diagnostics_where(&mut self, uri: &str, predicate: impl Fn(&[Value]) -> bool) -> Value {
+        let matches = |message: &Value| {
+            message.get("method") == Some(&json!("textDocument/publishDiagnostics"))
+                && message["params"]["uri"] == json!(uri)
+                && predicate(diagnostics_of(message))
+        };
+        if let Some(index) = self.pending.iter().position(matches) {
+            return self.pending.remove(index);
+        }
+        loop {
+            let message = self.recv();
+            if matches(&message) {
                 return message;
             }
             self.pending.push(message);
@@ -153,6 +180,30 @@ impl Client {
         let status = self.child.wait().expect("wait for lsp process");
         assert!(status.success(), "lsp exited with {status}");
     }
+}
+
+fn read_lsp_message(stdout: &mut BufReader<ChildStdout>) -> Option<Value> {
+    let mut length: Option<usize> = None;
+    loop {
+        let mut line = String::new();
+        let read = stdout.read_line(&mut line).ok()?;
+        if read == 0 {
+            return None;
+        }
+        let header = line.trim_end_matches(['\r', '\n']);
+        if header.is_empty() {
+            break;
+        }
+        if let Some((name, value)) = header.split_once(':') {
+            if name.eq_ignore_ascii_case("Content-Length") {
+                length = value.trim().parse().ok();
+            }
+        }
+    }
+    let length = length?;
+    let mut body = vec![0u8; length];
+    stdout.read_exact(&mut body).ok()?;
+    serde_json::from_slice(&body).ok()
 }
 
 fn setup_vault() -> tempfile::TempDir {
@@ -570,28 +621,54 @@ fn lsp_ignores_code_directives_strict_link_bounds_and_missing_headings() {
     let mut client = Client::start(Some(root));
     client.initialize(None);
     let uri = uri_of(root, "edge.md");
-    let text = "@py\n@property collection=\"not-a-directive\"\n@end\n```md\n@unknown in fence\n```\nSee [[alpha]]X and [[alpha#Missing]].\n";
+    let text = "@py\n@property\ndef value(self):\n    return 1\n@end\n```md\n@unknown in fence\n```\nSee [[alpha]]X and [[alpha#Missing]].\n";
     let published = client.open(&uri, 1, text);
     assert!(diagnostics_of(&published).is_empty(), "{published}");
 
-    // Directive hover/completion must not fire on code-block lines.
-    for line in [1u32, 4] {
-        let hover = client.result(
-            "textDocument/hover",
-            json!({
-                "textDocument": {"uri": uri},
-                "position": {"line": line, "character": 1}
-            }),
-        );
-        assert_eq!(hover, Value::Null, "line {line}");
-        let completion = client.result(
-            "textDocument/completion",
-            json!({
-                "textDocument": {"uri": uri},
-                "position": {"line": line, "character": 1}
-            }),
-        );
-        assert_eq!(completion, Value::Null, "line {line}");
+    // Directive hover/completion must not fire inside fenced code. (A line
+    // starting with @ inside @py may get Python LSP results, just not NoteE
+    // directive results.)
+    let hover = client.result(
+        "textDocument/hover",
+        json!({
+            "textDocument": {"uri": uri},
+            "position": {"line": 6, "character": 1}
+        }),
+    );
+    assert_eq!(hover, Value::Null);
+    let completion = client.result(
+        "textDocument/completion",
+        json!({
+            "textDocument": {"uri": uri},
+            "position": {"line": 6, "character": 1}
+        }),
+    );
+    assert_eq!(completion, Value::Null);
+    let py_hover = client.result(
+        "textDocument/hover",
+        json!({
+            "textDocument": {"uri": uri},
+            "position": {"line": 1, "character": 1}
+        }),
+    );
+    if let Some(value) = py_hover.pointer("/contents/value").and_then(Value::as_str) {
+        assert!(!value.contains("只支持 `collection`"), "{value}");
+    }
+    let py_completion = client.result(
+        "textDocument/completion",
+        json!({
+            "textDocument": {"uri": uri},
+            "position": {"line": 1, "character": 1}
+        }),
+    );
+    if let Some(items) = py_completion.as_array() {
+        for item in items {
+            let label = item.get("label").and_then(Value::as_str).unwrap_or("");
+            assert!(
+                !matches!(label, "trigger" | "output" | "collection" | "sort"),
+                "unexpected NoteE completion item: {item}"
+            );
+        }
     }
 
     let link_line = "See [[alpha]]X and [[alpha#Missing]].";
@@ -606,7 +683,7 @@ fn lsp_ignores_code_directives_strict_link_bounds_and_missing_headings() {
             method,
             json!({
                 "textDocument": {"uri": uri},
-                "position": {"line": 6, "character": after}
+                "position": {"line": 8, "character": after}
             }),
         );
         assert_eq!(result, Value::Null, "{method} after ]]");
@@ -616,7 +693,7 @@ fn lsp_ignores_code_directives_strict_link_bounds_and_missing_headings() {
         "textDocument/definition",
         json!({
             "textDocument": {"uri": uri},
-            "position": position(6, link_line, "[[alpha#Missing]]", 2)
+            "position": position(8, link_line, "[[alpha#Missing]]", 2)
         }),
     );
     assert_eq!(missing_heading, Value::Null);
@@ -689,4 +766,503 @@ fn lsp_lifecycle_parse_errors_and_notes_outside_root() {
     client.notify("exit", Value::Null);
     let status = client.child.wait().expect("wait for lsp process");
     assert_eq!(status.code(), Some(1));
+}
+
+fn python_lsp_available() -> bool {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let home = std::env::var_os("HOME").unwrap_or_default();
+    std::env::split_paths(&path)
+        .chain(std::iter::once(
+            std::path::PathBuf::from(home).join(".local/bin"),
+        ))
+        .any(|dir| {
+            dir.join("basedpyright-langserver").is_file()
+                || dir.join("pyright-langserver").is_file()
+        })
+}
+
+#[test]
+fn lsp_python_proxy_with_basedpyright() {
+    if !python_lsp_available() {
+        eprintln!("skipping: basedpyright-langserver/pyright-langserver not installed");
+        return;
+    }
+    let vault = setup_vault();
+    let root = vault.path();
+    let mut client = Client::start(Some(root));
+    client.initialize(None);
+    let uri = uri_of(root, "py.md");
+    let lines = [
+        "@property collection=\"学习\"",
+        "# Py 测试",
+        "",
+        "@input greeting=\"hello\"",
+        "@query todos = collection=\"学习\"",
+        "",
+        "@py",
+        "print(greeting.upper())",
+        "def helper(x: int) -> str:",
+        "    return str(x)",
+        "print(helper(\"bad\"))",
+        "print(todos[0][\"title\"])",
+        "@end",
+        "",
+        "@unknown thing",
+    ];
+    let text = format!("{}\n", lines.join("\n"));
+    let first = client.open(&uri, 1, &text);
+    let first_diags = diagnostics_of(&first);
+    assert_eq!(first_diags.len(), 1, "{first_diags:?}");
+    assert_eq!(first_diags[0]["source"], "notee");
+
+    // Python diagnostics arrive asynchronously and are merged with NoteE's.
+    let published = client.wait_diagnostics_where(&uri, |diags| {
+        diags.iter().any(|diag| diag["source"] == "basedpyright")
+    });
+    let diags = diagnostics_of(&published);
+    let parse = diags
+        .iter()
+        .find(|diag| diag["source"] == "notee")
+        .expect("NoteE parse diagnostic is preserved");
+    assert_eq!(parse["range"]["start"]["line"], 14);
+    assert!(parse["message"]
+        .as_str()
+        .unwrap()
+        .contains("unknown directive"));
+    let py_diags: Vec<&Value> = diags
+        .iter()
+        .filter(|diag| diag["source"] == "basedpyright")
+        .collect();
+    assert!(!py_diags.is_empty(), "{diags:?}");
+    let type_error = py_diags
+        .iter()
+        .find(|diag| diag["range"]["start"]["line"] == 10)
+        .unwrap_or_else(|| panic!("type error mapped to line 10: {py_diags:?}"));
+    let message = type_error["message"].as_str().unwrap();
+    assert!(
+        message.contains("bad") || message.to_lowercase().contains("int"),
+        "{message}"
+    );
+    for diag in &py_diags {
+        let line = diag["range"]["start"]["line"].as_u64().unwrap();
+        assert!(
+            (7..=11).contains(&line),
+            "diagnostic leaked outside @py code: {diag}"
+        );
+    }
+
+    // Re-opening the same URI must not clear Python diagnostics.
+    client.notify(
+        "textDocument/didOpen",
+        json!({"textDocument": {
+            "uri": uri,
+            "languageId": "markdown",
+            "version": 1,
+            "text": text
+        }}),
+    );
+    let reopened = client.wait_diagnostics_where(&uri, |diags| {
+        diags.iter().any(|diag| diag["source"] == "basedpyright")
+    });
+    assert!(diagnostics_of(&reopened)
+        .iter()
+        .any(|diag| diag["source"] == "basedpyright"));
+
+    // Hover on an injected @input variable comes from Python.
+    let hover = client.result(
+        "textDocument/hover",
+        json!({
+            "textDocument": {"uri": uri},
+            "position": position(7, lines[7], "greeting", 3)
+        }),
+    );
+    let value = hover
+        .pointer("/contents/value")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("python hover for greeting: {hover}"));
+    assert!(value.contains("greeting"), "{value}");
+    assert!(value.contains("str"), "{value}");
+    // @query variables are typed as a list of a TypedDict with note fields.
+    let hover = client.result(
+        "textDocument/hover",
+        json!({
+            "textDocument": {"uri": uri},
+            "position": position(11, lines[11], "todos", 2)
+        }),
+    );
+    let value = hover
+        .pointer("/contents/value")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("python hover for todos: {hover}"));
+    assert!(value.contains("todos"), "{value}");
+    assert!(value.contains("_NoteeQueryNote"), "{value}");
+
+    // Completion inside @py comes from Python and maps its edit range back.
+    let completion = client.result(
+        "textDocument/completion",
+        json!({
+            "textDocument": {"uri": uri},
+            "position": position(7, lines[7], "greeting.", "greeting.".len())
+        }),
+    );
+    let items = completion
+        .get("items")
+        .and_then(Value::as_array)
+        .or_else(|| completion.as_array())
+        .unwrap_or_else(|| panic!("python completion items: {completion}"));
+    assert!(
+        items.iter().any(|item| item["label"] == "upper"),
+        "expected str.upper in completion: {completion}"
+    );
+    let upper = items
+        .iter()
+        .find(|item| item["label"] == "upper")
+        .expect("upper item");
+    let resolved = client.result("completionItem/resolve", upper.clone());
+    assert_eq!(resolved["label"], "upper");
+    // Items that carry a textEdit must have it mapped back to note line 7.
+    for item in items {
+        if let Some(range) = item
+            .pointer("/textEdit/range/start/line")
+            .and_then(Value::as_u64)
+        {
+            assert_eq!(range, 7, "completion edit mapped to line 7: {item}");
+        }
+    }
+
+    // Go-to-definition for a function defined in the same block maps the
+    // virtual document URI back to the note URI.
+    let definition = client.result(
+        "textDocument/definition",
+        json!({
+            "textDocument": {"uri": uri},
+            "position": position(10, lines[10], "helper", 2)
+        }),
+    );
+    let locations: Vec<Value> = definition
+        .as_array()
+        .cloned()
+        .unwrap_or_else(|| vec![definition.clone()]);
+    assert!(
+        locations.iter().any(|location| {
+            location["uri"] == json!(uri)
+                && location
+                    .pointer("/range/start/line")
+                    .and_then(Value::as_u64)
+                    == Some(8)
+        }),
+        "definition maps back to note line 8: {definition}"
+    );
+
+    // Definitions on injected variables/types jump to their note directives
+    // instead of leaking virtual header line numbers.
+    let header_def = client.result(
+        "textDocument/definition",
+        json!({
+            "textDocument": {"uri": uri},
+            "position": position(7, lines[7], "greeting", 3)
+        }),
+    );
+    let header_locations: Vec<Value> = header_def
+        .as_array()
+        .cloned()
+        .unwrap_or_else(|| vec![header_def.clone()]);
+    assert!(
+        header_locations.iter().any(|location| {
+            location["uri"] == json!(uri)
+                && location
+                    .pointer("/range/start/line")
+                    .and_then(Value::as_u64)
+                    == Some(3)
+        }),
+        "injected @input definition maps to its directive line 3: {header_def}"
+    );
+    let field_def = client.result(
+        "textDocument/definition",
+        json!({
+            "textDocument": {"uri": uri},
+            "position": position(11, lines[11], "title", 2)
+        }),
+    );
+    let field_locations: Vec<Value> = field_def
+        .as_array()
+        .cloned()
+        .unwrap_or_else(|| vec![field_def.clone()]);
+    assert!(
+        field_locations.iter().any(|location| {
+            location["uri"] == json!(uri)
+                && location
+                    .pointer("/range/start/line")
+                    .and_then(Value::as_u64)
+                    == Some(4)
+        }),
+        "TypedDict field definition maps to the first @query line 4: {field_def}"
+    );
+
+    // Methods outside the proxy whitelist do not leak virtual .md.py URIs.
+    let references = client.request(
+        "textDocument/references",
+        json!({
+            "textDocument": {"uri": uri},
+            "position": position(10, lines[10], "helper", 2),
+            "context": {"includeDeclaration": true}
+        }),
+    );
+    assert_eq!(references["error"]["code"], -32601, "{references}");
+
+    // NoteE hover on a directive still wins outside @py blocks.
+    let hover = client.result(
+        "textDocument/hover",
+        json!({
+            "textDocument": {"uri": uri},
+            "position": position(0, lines[0], "@property", 2)
+        }),
+    );
+    assert!(hover
+        .pointer("/contents/value")
+        .and_then(Value::as_str)
+        .unwrap()
+        .contains("只支持 `collection`"));
+
+    // Fixing the Python error clears Python diagnostics while NoteE updates
+    // its own.
+    let fixed_lines: Vec<&str> = lines
+        .iter()
+        .map(|line| {
+            if *line == "print(helper(\"bad\"))" {
+                "print(helper(1))"
+            } else if *line == "@unknown thing" {
+                "# fixed"
+            } else {
+                line
+            }
+        })
+        .collect();
+    let fixed = format!("{}\n", fixed_lines.join("\n"));
+    client.change(&uri, 2, &fixed);
+    let cleared = client.wait_diagnostics_where(&uri, |diags| diags.is_empty());
+    assert!(diagnostics_of(&cleared).is_empty());
+
+    client.shutdown();
+}
+
+#[test]
+fn lsp_python_diagnostics_stay_inside_code_lines() {
+    if !python_lsp_available() {
+        eprintln!("skipping: basedpyright-langserver/pyright-langserver not installed");
+        return;
+    }
+    let vault = setup_vault();
+    let root = vault.path();
+    let mut client = Client::start(Some(root));
+    client.initialize(None);
+    let uri = uri_of(root, "unclosed.md");
+    let text = "# T\n@py\nx = (\n@end\n\nprose line\n";
+    client.open(&uri, 1, text);
+    let published = client.wait_diagnostics_where(&uri, |diags| {
+        diags.iter().any(|diag| diag["source"] == "basedpyright")
+    });
+    let diags = diagnostics_of(&published);
+    let py_diags: Vec<&Value> = diags
+        .iter()
+        .filter(|diag| diag["source"] == "basedpyright")
+        .collect();
+    assert!(!py_diags.is_empty(), "{diags:?}");
+    for diag in &py_diags {
+        assert_eq!(
+            diag["range"]["start"]["line"], 2,
+            "Python diagnostic must stay on the @py code line: {diag}"
+        );
+        assert_eq!(
+            diag["range"]["end"]["line"], 2,
+            "Python diagnostic end must stay on the @py code line: {diag}"
+        );
+    }
+    client.change(&uri, 2, "# T\n@py\nx = 1\n@end\n\nprose line\n");
+    let cleared = client.wait_diagnostics_where(&uri, |diags| diags.is_empty());
+    assert!(diagnostics_of(&cleared).is_empty());
+    client.shutdown();
+}
+
+#[test]
+fn lsp_python_crash_clears_stale_diagnostics_and_warns() {
+    let vault = setup_vault();
+    let root = vault.path();
+    let script = root.join("fake_crash.py");
+    let script_text = r#"
+import json, sys, time
+def read():
+    headers = {}
+    while True:
+        line = sys.stdin.buffer.readline()
+        if not line:
+            return None
+        line = line.decode().strip()
+        if not line:
+            break
+        key, value = line.split(":", 1)
+        headers[key.lower()] = value.strip()
+    return json.loads(sys.stdin.buffer.read(int(headers["content-length"])))
+def send(message):
+    body = json.dumps(message).encode()
+    sys.stdout.buffer.write(b"Content-Length: %d\r\n\r\n" % len(body) + body)
+    sys.stdout.buffer.flush()
+while True:
+    message = read()
+    if message is None:
+        break
+    method = message.get("method")
+    msg_id = message.get("id")
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": msg_id, "result": {"capabilities": {}}})
+    elif method == "initialized":
+        pass
+    elif method == "textDocument/didOpen":
+        uri = message["params"]["textDocument"]["uri"]
+        send({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": {
+            "uri": uri, "version": 1,
+            "diagnostics": [{"range": {"start": {"line": 3, "character": 0},
+                                       "end": {"line": 3, "character": 3}},
+                             "message": "FAKE-STALE-ERROR", "severity": 1, "source": "fake"}]
+        }})
+        time.sleep(0.2)
+        sys.exit(0)
+    elif msg_id is not None:
+        send({"jsonrpc": "2.0", "id": msg_id, "result": None})
+"#;
+    fs::write(&script, script_text).unwrap();
+    let env_value = format!("python3 {}", script.display());
+    let mut client = Client::start_with_env(Some(root), &[("NOTEE_PY_LSP", &env_value)]);
+    client.initialize(None);
+    let uri = uri_of(root, "crash.md");
+    let text = "@py\nprint(1)\n@end\n";
+    let first = client.open(&uri, 1, text);
+    assert!(diagnostics_of(&first).is_empty());
+    let with_fake = client.wait_diagnostics_where(&uri, |diags| {
+        diags.iter().any(|diag| diag["source"] == "fake")
+    });
+    assert_eq!(diagnostics_of(&with_fake).len(), 1);
+
+    // After the fake Python server exits, stale diagnostics are cleared and a
+    // single degradation warning is shown.
+    let cleared = client.wait_diagnostics_where(&uri, |diags| diags.is_empty());
+    assert!(diagnostics_of(&cleared).is_empty());
+    let warning = client.wait_notification("window/showMessage");
+    assert_eq!(warning["params"]["type"], 2);
+    assert!(warning["params"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("basedpyright"));
+
+    let changed = client.change(&uri, 2, "@py\nprint(2)\n@end\n");
+    assert!(diagnostics_of(&changed).is_empty());
+    client.shutdown();
+}
+
+#[test]
+fn lsp_python_spawn_does_not_block_note_lsp() {
+    let vault = setup_vault();
+    let root = vault.path();
+    let script = root.join("fake_hang.py");
+    fs::write(
+        &script,
+        "import sys\nfor _ in sys.stdin.buffer:\n    pass\n",
+    )
+    .unwrap();
+    let env_value = format!("python3 {}", script.display());
+    let mut client = Client::start_with_env(Some(root), &[("NOTEE_PY_LSP", &env_value)]);
+    client.initialize(None);
+    let uri = uri_of(root, "hang.md");
+    let text = "@property collection=\"学习\"\n@py\nprint(1)\n@end\n";
+    let started = std::time::Instant::now();
+    let published = client.open(&uri, 1, text);
+    assert!(diagnostics_of(&published).is_empty());
+    let hover = client.result(
+        "textDocument/hover",
+        json!({
+            "textDocument": {"uri": uri},
+            "position": position(0, "@property collection=\"学习\"", "@property", 2)
+        }),
+    );
+    assert!(hover
+        .pointer("/contents/value")
+        .and_then(Value::as_str)
+        .unwrap()
+        .contains("只支持 `collection`"));
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "NoteE LSP was blocked by a hanging Python server: {:?}",
+        started.elapsed()
+    );
+    let py_hover = client.result(
+        "textDocument/hover",
+        json!({
+            "textDocument": {"uri": uri},
+            "position": {"line": 2, "character": 1}
+        }),
+    );
+    assert_eq!(py_hover, Value::Null);
+    client.shutdown();
+}
+
+#[test]
+fn lsp_python_proxy_degrades_without_server() {
+    let vault = setup_vault();
+    let root = vault.path();
+    let mut client = Client::start_with_env(Some(root), &[("NOTEE_PY_LSP", "")]);
+    client.initialize(None);
+    let uri = uri_of(root, "nopy.md");
+    let text = "@property collection=\"学习\"\n@py\nprint(1)\n@end\n";
+    let published = client.open(&uri, 1, text);
+    assert!(diagnostics_of(&published).is_empty());
+    let warning = client.wait_notification("window/showMessage");
+    assert_eq!(warning["params"]["type"], 2);
+    assert!(warning["params"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("basedpyright"));
+
+    // Python requests return null, NoteE hover still works, and the warning
+    // is only emitted once per session.
+    let hover = client.result(
+        "textDocument/hover",
+        json!({
+            "textDocument": {"uri": uri},
+            "position": {"line": 2, "character": 1}
+        }),
+    );
+    assert_eq!(hover, Value::Null);
+    let hover = client.result(
+        "textDocument/hover",
+        json!({
+            "textDocument": {"uri": uri},
+            "position": position(0, "@property collection=\"学习\"", "@property", 2)
+        }),
+    );
+    assert!(hover
+        .pointer("/contents/value")
+        .and_then(Value::as_str)
+        .unwrap()
+        .contains("只支持 `collection`"));
+    client.change(
+        &uri,
+        2,
+        "@property collection=\"学习\"\n@py\nprint(2)\n@end\n",
+    );
+    // Drain messages queued after the change up to the next response.
+    client.result(
+        "textDocument/hover",
+        json!({
+            "textDocument": {"uri": uri},
+            "position": position(0, "@property collection=\"学习\"", "@property", 2)
+        }),
+    );
+    assert!(
+        !client
+            .pending
+            .iter()
+            .any(|message| message.get("method") == Some(&json!("window/showMessage"))),
+        "warning should only be sent once"
+    );
+    client.shutdown();
 }

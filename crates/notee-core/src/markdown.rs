@@ -60,6 +60,51 @@ pub(crate) fn is_py_open(line: &str) -> bool {
     keyword == "py" && rest.trim().is_empty()
 }
 
+/// Per-line flags (0-based) marking lines that are Python code inside an
+/// `@py ... @end` block. Lines holding `@py`/`@end`, Markdown fences and prose
+/// are false; an unclosed `@py` block runs to the end of the file so editing
+/// completions keep working before `@end` is typed. Used by the language
+/// server to build a virtual Python document whose line numbers line up with
+/// the note.
+pub fn py_code_flags(source: &str) -> Vec<bool> {
+    let mut flags = Vec::new();
+    let mut fence: Option<Fence> = None;
+    let mut in_py = false;
+    for (idx, raw_line) in source.lines().enumerate() {
+        let line = if idx == 0 {
+            raw_line.strip_prefix('\u{feff}').unwrap_or(raw_line)
+        } else {
+            raw_line
+        };
+        if in_py {
+            if line.trim_end() == "@end" {
+                in_py = false;
+                flags.push(false);
+            } else {
+                flags.push(true);
+            }
+            continue;
+        }
+        if let Some(open) = fence {
+            if fence_close(line, open) {
+                fence = None;
+            }
+            flags.push(false);
+            continue;
+        }
+        if let Some(open) = fence_open(line) {
+            fence = Some(open);
+            flags.push(false);
+            continue;
+        }
+        if is_py_open(line) {
+            in_py = true;
+        }
+        flags.push(false);
+    }
+    flags
+}
+
 pub(crate) fn is_indented_code(line: &str) -> bool {
     line.starts_with("    ") || line.starts_with('\t')
 }
@@ -290,5 +335,20 @@ mod tests {
             lines,
             vec![(0, "# Head"), (2, "---"), (4, "para"), (5, "    [[lazy]]")]
         );
+    }
+
+    #[test]
+    fn py_code_flags_handle_bom_fences_and_unclosed_blocks() {
+        let text = "\u{feff}@py\nx = 1\n@end\n```md\n@py\nnot code\n```\n@py\ny = 2\n";
+        assert_eq!(
+            py_code_flags(text),
+            vec![false, true, false, false, false, false, false, false, true]
+        );
+    }
+
+    #[test]
+    fn py_code_flags_match_parser_end_rules() {
+        let text = "@py\n  @end\nz = 1\n@end  \nw\n";
+        assert_eq!(py_code_flags(text), vec![false, true, true, false, false]);
     }
 }

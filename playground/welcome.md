@@ -183,6 +183,9 @@
 - [ ] 再新起一行写 `@py` 但不写 `@end`，观察报错；然后删掉这一行。
 - [ ] 把光标移到一行 `@property` 的 `@` 附近按 `K`；把光标移到 [[guide]] 上按 `K`。
 - [ ] 新起一行输入 `@` 等补全（或按 `<C-Space>`），选 `property` 后按空格，再按 `<C-Space>` 补全 `collection`，输入 `=` 补全值 `学习`。
+- [ ] 在文末写 `@input greeting="hi"` 和一个 `@py ... @end` 块，在块里输入 `greeting.` 等 Python 补全弹出，打 `up` 后按 `Tab` 接受 `upper`。
+- [ ] 在块里写 `print(greeting.`（或停在 `greeting` 上按 `K`）看 Python hover；再写 `def helper(x: int) -> str:` 和 `print(helper("bad"))`，观察报错后把 `"bad"` 改成 `1`。
+- [ ] 把光标放在 `@py` 块内新起一行的空行上按 `<C-Space>`，确认也能弹 Python 补全；回到普通正文行输入 `greeting.`，确认不弹补全。
 
 **预期**
 
@@ -190,7 +193,9 @@
 - `@py` 缺 `@end` 时在 `@py` 那行提示 unclosed `@py`（同样的实时诊断）。
 - `K` 在指令上显示该指令的语法说明；在双链上显示目标笔记（`guide.md`）的路径/标题（断链会说明目标不存在）。
 - 补全菜单给出指令名、`collection`/`tag` 键和当前库里的合集名；`[[...]]` 的候选补全仍是原来的 blink 来源。
-- 诊断只检查 NoteE 指令语法；`@py` 的 Python 语法在 `:ck`/`:ce` 时才检查。
+- `@py` 里 `greeting.` 弹出 Python 方法补全，`Tab` 后写成 `greeting.upper()`；hover 显示 `(variable) greeting: str`；在 `greeting` 上按 `gd` 跳到 `@input greeting="hi"` 那一行；`@py` 里的类型错误实时标出（来源 `basedpyright`），改成 `1` 后立刻消失；普通正文里不弹 Python 补全。
+- `@py` 缺 `@end` 时块内仍可补全；若没装 basedpyright/pyright，会提示一次「未找到 Python 语言服务器」，NoteE 的诊断/hover/补全照常。
+- 诊断同时检查 NoteE 指令语法和 `@py` 里的 Python（basedpyright basic）；`:ck`/`:ce` 仍做整篇编译检查。
 
 ## 重置用例
 

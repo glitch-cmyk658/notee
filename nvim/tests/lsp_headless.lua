@@ -184,7 +184,8 @@ end
 check(labels["学习"] == true, "collection value completion: " .. vim.inspect(labels))
 
 -- Blink configs can ask `notee.complete.lsp_active*` whether the cursor is in
--- a directive line served by the LSP (so markdown can stay quiet elsewhere).
+-- a context served by the LSP: directive lines and Python code in @py blocks
+-- (so markdown can stay quiet elsewhere).
 local complete = require("notee.complete")
 vim.api.nvim_win_set_cursor(0, { 1, 2 })
 check(complete.lsp_active() == true, "lsp_active on a directive line")
@@ -196,10 +197,14 @@ require("notee").config.lsp = false
 check(complete.lsp_active_at(buf, 1, 1) == false, "lsp_active_at false when lsp disabled")
 require("notee").config.lsp = true
 
--- Directives inside @py or fenced code blocks are not directive lines.
+-- Directives and Python code inside @py are served by the LSP; fenced code
+-- stays quiet.
 local code = write("code.md", {
+  '@input greeting="hi"',
   "@py",
-  '@property collection="in-python"',
+  "print(greeting.upper())",
+  "def helper(x: int) -> str:",
+  "    return str(x)",
   "@end",
   "```md",
   '@property collection="in-fence"',
@@ -215,20 +220,109 @@ vim.wait(150, function()
   return #notee_diags(code_buf) > 0
 end, 10)
 check(#notee_diags(code_buf) == 0, "code blocks have no directive diagnostics")
-check(complete.lsp_active_at(code_buf, 1, 1) == true, "lsp_active on @py opener")
-check(complete.lsp_active_at(code_buf, 2, 1) == false, "lsp_active_at false inside @py")
-check(complete.lsp_active_at(code_buf, 5, 1) == false, "lsp_active_at false inside fence")
+check(complete.lsp_active_at(code_buf, 1, 1) == true, "lsp_active on @input directive")
+check(complete.lsp_active_at(code_buf, 2, 1) == true, "lsp_active on @py opener")
+check(complete.lsp_active_at(code_buf, 3, 0) == true, "lsp_active_at true on @py code col 0")
+check(complete.lsp_active_at(code_buf, 4, 1) == true, "lsp_active_at true in @py code")
+check(complete.lsp_active_at(code_buf, 5, 0) == true, "lsp_active_at true on indented @py code")
+check(complete.lsp_active_at(code_buf, 6, 1) == true, "lsp_active_at on @end directive")
+check(complete.lsp_active_at(code_buf, 7, 1) == false, "lsp_active_at false on fence opener")
+check(complete.lsp_active_at(code_buf, 8, 1) == false, "lsp_active_at false inside fence")
+check(complete.lsp_active_at(code_buf, 9, 1) == false, "lsp_active_at false on fence closer")
+check(complete.lsp_active_at(code_buf, 10, 1) == false, "lsp_active_at false on prose/heading")
+vim.api.nvim_win_set_cursor(0, { 4, 4 })
+check(complete.lsp_active() == true, "lsp_active inside @py code")
 local code_uri = vim.uri_from_bufnr(code_buf)
 for _, method in ipairs({ "textDocument/hover", "textDocument/completion" }) do
-  local response = client:request_sync(method, {
-    textDocument = { uri = code_uri },
-    position = { line = 1, character = 1 },
-  }, 3000, code_buf)
+  for _, line in ipairs({ 6, 7 }) do
+    local response = client:request_sync(method, {
+      textDocument = { uri = code_uri },
+      position = { line = line, character = 1 },
+    }, 3000, code_buf)
+    check(
+      response ~= nil and response.err == nil and response.result == nil,
+      method .. " inside fence (line " .. line .. "): " .. vim.inspect(response)
+    )
+  end
+end
+
+local function has_python_lsp()
+  if vim.fn.executable("basedpyright-langserver") == 1 or vim.fn.executable("pyright-langserver") == 1 then
+    return true
+  end
+  local home = vim.env.HOME or ""
+  return vim.uv.fs_stat(home .. "/.local/bin/basedpyright-langserver") ~= nil
+    or vim.uv.fs_stat(home .. "/.local/bin/pyright-langserver") ~= nil
+end
+
+if has_python_lsp() then
+  local py_line = "print(greeting.upper())"
+  local greeting_col = py_line:find("greeting", 1, true) + 1
+  -- The Python server starts asynchronously; poll until it is ready.
+  local response
+  vim.wait(8000, function()
+    response = client:request_sync("textDocument/hover", {
+      textDocument = { uri = code_uri },
+      position = { line = 2, character = greeting_col },
+    }, 8000, code_buf)
+    return response ~= nil and response.err == nil and response.result ~= nil
+  end, 150)
+  local value = response
+    and response.result
+    and response.result.contents
+    and response.result.contents.value
+    or ""
   check(
-    response ~= nil and response.err == nil and response.result == nil,
-    method .. " inside @py: " .. vim.inspect(response)
+    response ~= nil and response.err == nil and type(value) == "string" and value:find("greeting", 1, true) ~= nil,
+    "python hover inside @py: " .. vim.inspect(response)
+  )
+  local dot_col = py_line:find("greeting.", 1, true) - 1 + #"greeting."
+  local completion
+  vim.wait(8000, function()
+    completion = client:request_sync("textDocument/completion", {
+      textDocument = { uri = code_uri },
+      position = { line = 2, character = dot_col },
+    }, 5000, code_buf)
+    local items = completion and completion.result
+    if type(items) == "table" and items.items then
+      items = items.items
+    end
+    for _, item in ipairs(type(items) == "table" and items or {}) do
+      if item.label == "upper" then
+        return true
+      end
+    end
+    return false
+  end, 150)
+  local items = completion and completion.result
+  if type(items) == "table" and items.items then
+    items = items.items
+  end
+  local labels = {}
+  for _, item in ipairs(type(items) == "table" and items or {}) do
+    labels[item.label] = true
+  end
+  check(
+    completion ~= nil and completion.err == nil and labels["upper"] == true,
+    "python completion inside @py: " .. vim.inspect(completion)
   )
 end
+
+-- An unclosed trailing @py block is Python code up to EOF (blank lines too).
+vim.api.nvim_buf_set_lines(code_buf, -1, -1, false, { "", "@py", "", "print(1)" })
+check(complete.lsp_active_at(code_buf, 13, 0) == true, "lsp_active_at true on blank line in unclosed @py")
+check(complete.lsp_active_at(code_buf, 14, 0) == true, "lsp_active_at true in unclosed @py")
+
+-- First-line BOM is stripped before directive checks (matching the parser/LSP).
+vim.api.nvim_buf_set_lines(code_buf, 0, -1, false, {
+  "\239\187\191@property collection=\"学习\"",
+  "# bom",
+})
+vim.wait(50)
+check(complete.lsp_active_at(code_buf, 1, 4) == true, "lsp_active_at on BOM directive line")
+check(complete.lsp_active_at(code_buf, 1, 3) == false, "lsp_active_at on @ after BOM at col 0 is false")
+check(complete.lsp_active_at(code_buf, 1, 1) == false, "lsp_active_at inside BOM bytes is false")
+check(complete.lsp_active_at(code_buf, 1, 0) == false, "lsp_active_at col 0 on BOM directive is false")
 
 -- Diagnostics for a note that fails to parse on open (didOpen path).
 local client_id = client.id

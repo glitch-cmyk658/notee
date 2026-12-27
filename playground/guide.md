@@ -15,7 +15,7 @@
 | `<C-o>` | 回到跳转前 |
 | `n`（未解析链接上） | 选择合集（可新建/不归类）后新建目标笔记 |
 | `<C-b>` | 反向链接浮窗（当前笔记被谁引用） |
-| `K` | LSP hover：看指令语法说明 / 双链目标信息 |
+| `K` | LSP hover：看指令语法说明 / 双链目标信息 / `@py` Python 类型与文档 |
 | `:links` | 链接统计浮窗（按合集统计 + 坏链列表） |
 | `:ce` | 运行当前笔记的 Python 块 |
 | `:ck` | 只做语法检查 |
@@ -28,9 +28,10 @@
 在 `.notee` 库内打开 Markdown 笔记时，nvim 插件会自动启动 `notee lsp`：
 
 1. 写错指令（例如行首 `@propery`、`@trigger cron="99 99 * * *"`、没写 `@end` 的 `@py` 块）时，对应行会立刻标红并进入 `vim.diagnostic`（LazyVim 下显示为虚拟文本/符号列）；改对后马上消失，不用保存，一次会报出全部错误。
-2. 光标移到行首的 `@` 指令上按 `K` 看该指令的语法说明；移到 `[[双链]]` 上按 `K` 看目标路径、标题和锚点（断链/多义会给原因）。
+2. 光标移到行首的 `@` 指令上按 `K` 看该指令的语法说明；移到 `[[双链]]` 上按 `K` 看目标路径、标题和锚点（断链/多义会给原因）；移到 `@py` 代码上按 `K` 看 Python hover（`@input`/`@query` 变量也带类型）。
 3. 行首输入 `@` 会补全指令名；`@property`/`@query` 后补全 `collection`/`tag`（`@query` 还有 `sort`）参数和取值（合集/标签来自库内笔记，包括未保存的内容；等号/引号/逗号会自动触发，空格后的键名菜单按 `<C-Space>`）。
-4. 想关掉自动启动：`require("notee").setup({ lsp = false })`。`@py` 里 Python 代码的语法仍在 `:ck` 检查；断链高亮由插件自己负责。
+4. `@py` 块里写 Python：输入 `.`、`[`、`"`、`'` 会自动弹补全（`<C-Space>` 手动弹），`Tab` 接受；`gd` 跳到同块里定义的函数（对注入的 `@input`/`@query` 变量或查询结果字段会跳回对应指令行）；类型/语法错误实时标出（来源 `basedpyright`），和 NoteE 自己的诊断一起显示，改对就消失。只对 `@py` 代码行生效，块外和普通 Markdown 不会弹 Python 补全；没写 `@end` 的未闭合 `@py` 块也能补全。
+5. Python 代理用 basedpyright（`uv tool install basedpyright` 装到 `~/.local/bin`，也会自动找 `pyright-langserver`）；没装时只提示一次，NoteE 原有功能照常。`NOTEE_PY_LSP` 可覆盖启动命令，`NOTEE_PY_LSP=""` 禁用。想关掉整个 LSP 自动启动：`require("notee").setup({ lsp = false })`；`:ck` 仍是整篇离线语法检查，断链高亮由插件自己负责。
 
 ## TUI 与随手记
 

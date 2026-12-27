@@ -7,17 +7,20 @@
 //!   directive errors, not just the first one);
 //! - hover for directives and `[[wikilinks]]`;
 //! - go-to-definition for `[[wikilinks]]`;
-//! - completion for `@` directives and `@property`/`@query` arguments.
+//! - completion for `@` directives and `@property`/`@query` arguments;
+//! - proxying a Python language server (basedpyright/pyright) for `@py`
+//!   blocks: completion, hover, definition and live Python diagnostics.
 //!
 //! Positions use LSP's default UTF-16 columns. Documents are synced in full
 //! (`TextDocumentSyncKind::Full`); NoteE notes are small and full sync keeps
-//! the server robust. Python syntax checking for `@py` blocks stays in
-//! `notee check` / `:NoteeCheck`, not in the live path.
+//! the server robust.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
-use std::io::{self, BufRead, BufReader, ErrorKind, Write};
+use std::io::{self, BufReader, ErrorKind, Write};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use notee_core::markdown::content_lines;
@@ -27,7 +30,11 @@ use notee_core::{
 };
 use serde_json::{json, Map, Value};
 
+use crate::lsp_py::{self, DocMap, PyEvent, PyServer};
+use crate::lsp_rpc::{read_message, write_message, Frame};
+
 const INDEX_TTL: Duration = Duration::from_secs(2);
+const PY_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 
 const KIND_PROPERTY: u32 = 10;
 const KIND_VALUE: u32 = 12;
@@ -83,13 +90,28 @@ const SORTS: &[&str] = &["-mtime", "mtime", "title", "-title", "path", "-path"];
 
 pub fn run(root: Option<&Path>) -> Result<(), NoteeError> {
     let mut server = Server::new(root.map(Path::to_path_buf));
-    let stdin = io::stdin();
+    let (tx, rx) = mpsc::channel::<Event>();
+    let client_tx = tx.clone();
+    thread::spawn(move || {
+        let stdin = io::stdin();
+        let mut reader = BufReader::new(stdin.lock());
+        loop {
+            let result = read_message(&mut reader);
+            let stop = matches!(&result, Ok(None))
+                || matches!(&result, Err(error) if error.kind() == ErrorKind::InvalidData);
+            if client_tx.send(Event::Client(result)).is_err() {
+                break;
+            }
+            if stop {
+                break;
+            }
+        }
+    });
     let stdout = io::stdout();
-    let mut reader = BufReader::new(stdin.lock());
     let mut writer = stdout.lock();
-    let code = server
-        .serve(&mut reader, &mut writer)
-        .map_err(|source| NoteeError::io("<lsp>", source))?;
+    let result = server.serve(rx, tx, &mut writer);
+    server.close_py();
+    let code = result.map_err(|source| NoteeError::io("<lsp>", source))?;
     if code != 0 {
         std::process::exit(code);
     }
@@ -108,6 +130,36 @@ struct CachedIndex {
     index: Option<LinkIndex>,
 }
 
+#[derive(Clone)]
+struct PyDocState {
+    map: DocMap,
+    version: i64,
+    virtual_text: String,
+    sent: bool,
+}
+
+#[derive(Clone)]
+struct PendingPy {
+    client_id: Value,
+    method: String,
+    map: DocMap,
+    deadline: Instant,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PyStatus {
+    Idle,
+    Starting,
+    Ready,
+    Failed,
+}
+
+enum Event {
+    Client(io::Result<Option<Frame>>),
+    Py(PyEvent),
+    PySpawned(io::Result<(PyServer, Receiver<PyEvent>)>),
+}
+
 struct Server {
     root: Option<PathBuf>,
     docs: BTreeMap<String, OpenDoc>,
@@ -115,6 +167,15 @@ struct Server {
     cache: Option<CachedIndex>,
     initialized: bool,
     shutdown_requested: bool,
+    event_tx: Option<Sender<Event>>,
+    py: Option<PyServer>,
+    py_status: PyStatus,
+    py_warned: bool,
+    py_docs: HashMap<String, PyDocState>,
+    pending_py: HashMap<i64, PendingPy>,
+    next_py_id: i64,
+    parse_diags: HashMap<String, Vec<Value>>,
+    py_diags: HashMap<String, Vec<Value>>,
 }
 
 impl Server {
@@ -128,58 +189,133 @@ impl Server {
             cache: None,
             initialized: false,
             shutdown_requested: false,
+            event_tx: None,
+            py: None,
+            py_status: PyStatus::Idle,
+            py_warned: false,
+            py_docs: HashMap::new(),
+            pending_py: HashMap::new(),
+            next_py_id: 1,
+            parse_diags: HashMap::new(),
+            py_diags: HashMap::new(),
         }
     }
 
-    fn serve(&mut self, reader: &mut impl BufRead, writer: &mut impl Write) -> io::Result<i32> {
+    fn serve(
+        &mut self,
+        rx: Receiver<Event>,
+        tx: Sender<Event>,
+        writer: &mut impl Write,
+    ) -> io::Result<i32> {
+        self.event_tx = Some(tx);
         loop {
-            let message = match read_message(reader) {
-                Ok(Some(Frame::Message(message))) => message,
-                Ok(Some(Frame::ParseError)) => {
-                    let response = json!({
-                        "jsonrpc": "2.0",
-                        "id": null,
-                        "error": {"code": -32700, "message": "parse error"}
-                    });
-                    write_message(writer, &response)?;
-                    continue;
-                }
-                Ok(None) => return Ok(0),
-                Err(error) if error.kind() == ErrorKind::InvalidData => return Ok(1),
-                Err(error) => return Err(error),
-            };
-            let Some(method) = message
-                .get("method")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-            else {
-                continue;
-            };
-            let params = message.get("params").cloned().unwrap_or(Value::Null);
-            if let Some(id) = message.get("id").cloned() {
-                let result = if self.shutdown_requested {
-                    Err((-32600, "server is shutting down".to_string()))
-                } else if !self.initialized && method != "initialize" {
-                    Err((-32002, "server not initialized".to_string()))
-                } else {
-                    self.handle_request(&method, &params)
-                };
-                let response = match result {
-                    Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
-                    Err((code, message)) => {
-                        json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
+            let event = match self.next_py_deadline() {
+                Some(deadline) => {
+                    let timeout = deadline.saturating_duration_since(Instant::now());
+                    if timeout.is_zero() {
+                        self.expire_py_pending(writer)?;
+                        continue;
                     }
-                };
-                write_message(writer, &response)?;
-            } else {
-                if method == "exit" {
-                    return Ok(if self.shutdown_requested { 0 } else { 1 });
+                    match rx.recv_timeout(timeout) {
+                        Ok(event) => event,
+                        Err(RecvTimeoutError::Timeout) => {
+                            self.expire_py_pending(writer)?;
+                            continue;
+                        }
+                        Err(RecvTimeoutError::Disconnected) => return Ok(0),
+                    }
                 }
-                if self.shutdown_requested {
-                    continue;
+                None => match rx.recv() {
+                    Ok(event) => event,
+                    Err(_) => return Ok(0),
+                },
+            };
+            match event {
+                Event::Py(PyEvent::Message(message)) => {
+                    self.handle_py_message(&message, writer)?;
                 }
-                for notification in self.handle_notification(&method, &params) {
-                    write_message(writer, &notification)?;
+                Event::Py(PyEvent::Closed) => {
+                    self.handle_py_closed(writer)?;
+                }
+                Event::PySpawned(result) => {
+                    self.handle_py_spawned(result, writer)?;
+                }
+                Event::Client(result) => {
+                    let frame = match result {
+                        Ok(Some(frame)) => frame,
+                        Ok(None) => return Ok(0),
+                        Err(error) if error.kind() == ErrorKind::InvalidData => return Ok(1),
+                        Err(error) => return Err(error),
+                    };
+                    let message = match frame {
+                        Frame::Message(message) => message,
+                        Frame::ParseError => {
+                            let response = json!({
+                                "jsonrpc": "2.0",
+                                "id": null,
+                                "error": {"code": -32700, "message": "parse error"}
+                            });
+                            write_message(writer, &response)?;
+                            continue;
+                        }
+                    };
+                    let Some(method) = message
+                        .get("method")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                    else {
+                        continue;
+                    };
+                    let params = message.get("params").cloned().unwrap_or(Value::Null);
+                    if let Some(id) = message.get("id").cloned() {
+                        if self.shutdown_requested {
+                            let response = json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "error": {"code": -32600, "message": "server is shutting down"}
+                            });
+                            write_message(writer, &response)?;
+                            continue;
+                        }
+                        if !self.initialized && method != "initialize" {
+                            let response = json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "error": {"code": -32002, "message": "server not initialized"}
+                            });
+                            write_message(writer, &response)?;
+                            continue;
+                        }
+                        if self.forward_py_request(&id, &method, &params, writer)? {
+                            continue;
+                        }
+                        if method == "shutdown" {
+                            self.answer_pending_py(writer)?;
+                        }
+                        let result = self.handle_request(&method, &params);
+                        let response = match result {
+                            Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
+                            Err((code, message)) => {
+                                json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
+                            }
+                        };
+                        write_message(writer, &response)?;
+                    } else {
+                        if method == "exit" {
+                            self.close_py();
+                            return Ok(if self.shutdown_requested { 0 } else { 1 });
+                        }
+                        if self.shutdown_requested {
+                            continue;
+                        }
+                        if method == "$/cancelRequest" {
+                            self.cancel_py_request(&params, writer)?;
+                            continue;
+                        }
+                        for notification in self.handle_notification(&method, &params) {
+                            write_message(writer, &notification)?;
+                        }
+                    }
                 }
             }
         }
@@ -196,11 +332,13 @@ impl Server {
             }
             "shutdown" => {
                 self.shutdown_requested = true;
+                self.close_py();
                 Ok(Value::Null)
             }
             "textDocument/hover" => Ok(self.hover(params).unwrap_or(Value::Null)),
             "textDocument/definition" => Ok(self.definition(params).unwrap_or(Value::Null)),
             "textDocument/completion" => Ok(self.completion(params).unwrap_or(Value::Null)),
+            "completionItem/resolve" => Ok(params.clone()),
             _ => Err((-32601, format!("method not found: {method}"))),
         }
     }
@@ -215,7 +353,7 @@ impl Server {
                 self.generation += 1;
                 Vec::new()
             }
-            // initialized, exit, $/cancelRequest, $/setTrace, didChangeConfiguration, ...
+            // initialized, exit, $/setTrace, didChangeConfiguration, ...
             _ => Vec::new(),
         }
     }
@@ -236,7 +374,8 @@ impl Server {
                 "hoverProvider": true,
                 "definitionProvider": true,
                 "completionProvider": {
-                    "triggerCharacters": ["@", "=", "\"", ","]
+                    "triggerCharacters": ["@", "=", "\"", ",", ".", "[", "'"],
+                    "resolveProvider": true
                 }
             },
             "serverInfo": {
@@ -271,6 +410,7 @@ impl Server {
                 self.adopt_root(root);
             }
         }
+        let py_path = path.clone();
         self.docs.insert(
             uri.to_string(),
             OpenDoc {
@@ -279,8 +419,14 @@ impl Server {
                 version,
             },
         );
+        self.parse_diags
+            .insert(uri.to_string(), diagnostics_for(text));
         self.generation += 1;
-        vec![diagnostic_notification(uri, version, text)]
+        let mut out = vec![self.merged_diagnostic_notification(uri, version)];
+        if let Some(path) = py_path {
+            out.extend(self.sync_py_doc(uri, &path, text));
+        }
+        out
     }
 
     fn did_change(&mut self, params: &Value) -> Vec<Value> {
@@ -307,8 +453,17 @@ impl Server {
         };
         doc.text = text.to_string();
         doc.version = version;
+        let path = self.docs.get(uri).and_then(|doc| doc.path.clone());
         self.generation += 1;
-        vec![diagnostic_notification(uri, version, text)]
+        self.parse_diags
+            .insert(uri.to_string(), diagnostics_for(text));
+        let mut extras = Vec::new();
+        if let Some(path) = path {
+            extras = self.sync_py_doc(uri, &path, text);
+        }
+        let mut out = vec![self.merged_diagnostic_notification(uri, version)];
+        out.extend(extras);
+        out
     }
 
     fn did_save(&mut self, params: &Value) -> Vec<Value> {
@@ -320,17 +475,31 @@ impl Server {
             return Vec::new();
         };
         let text = params.get("text").and_then(Value::as_str);
-        let Some(doc) = self.docs.get_mut(uri) else {
+        {
+            let Some(doc) = self.docs.get_mut(uri) else {
+                return Vec::new();
+            };
+            if let Some(text) = text {
+                doc.text = text.to_string();
+            }
+        }
+        let Some(doc) = self.docs.get(uri) else {
             return Vec::new();
         };
-        if let Some(text) = text {
-            doc.text = text.to_string();
-        }
         let version = doc.version;
         let text = doc.text.clone();
+        let path = doc.path.clone();
         // The save may have changed links/headings seen by other notes.
         self.generation += 1;
-        vec![diagnostic_notification(uri, version, &text)]
+        self.parse_diags
+            .insert(uri.to_string(), diagnostics_for(&text));
+        let mut extras = Vec::new();
+        if let Some(path) = path {
+            extras = self.sync_py_doc(uri, &path, &text);
+        }
+        let mut out = vec![self.merged_diagnostic_notification(uri, version)];
+        out.extend(extras);
+        out
     }
 
     fn did_close(&mut self, params: &Value) -> Vec<Value> {
@@ -341,9 +510,545 @@ impl Server {
         else {
             return Vec::new();
         };
-        self.docs.remove(uri);
+        let uri = uri.to_string();
+        self.docs.remove(&uri);
+        self.parse_diags.remove(&uri);
+        self.py_diags.remove(&uri);
+        if let Some(state) = self.py_docs.remove(&uri) {
+            let virtual_uri = state.map.virtual_uri;
+            if state.sent {
+                if let Some(py) = self.py.as_mut() {
+                    let _ = py.send_notification(
+                        "textDocument/didClose",
+                        json!({"textDocument": {"uri": virtual_uri}}),
+                    );
+                }
+            }
+        }
         self.generation += 1;
-        vec![diagnostic_notification(uri, None, "")]
+        vec![json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/publishDiagnostics",
+            "params": {"uri": uri, "diagnostics": []}
+        })]
+    }
+
+    fn virtual_uri_for(&self, uri: &str, path: &Path) -> String {
+        if let Some(state) = self.py_docs.get(uri) {
+            return state.map.virtual_uri.clone();
+        }
+        let path_uri = path_to_uri(path);
+        let mut candidate = format!("{path_uri}.py");
+        let mut n = 1;
+        while self
+            .py_docs
+            .iter()
+            .any(|(other, state)| other != uri && state.map.virtual_uri == candidate)
+        {
+            candidate = format!("{path_uri}.note{n}.py");
+            n += 1;
+        }
+        candidate
+    }
+
+    fn sync_py_doc(&mut self, uri: &str, path: &Path, text: &str) -> Vec<Value> {
+        let mut extras = Vec::new();
+        let virtual_doc = lsp_py::build_virtual(text);
+        if virtual_doc.code_lines.is_empty() {
+            if let Some(state) = self.py_docs.remove(uri) {
+                if state.sent {
+                    if let Some(py) = self.py.as_mut() {
+                        let _ = py.send_notification(
+                            "textDocument/didClose",
+                            json!({"textDocument": {"uri": state.map.virtual_uri}}),
+                        );
+                    }
+                }
+            }
+            self.py_diags.remove(uri);
+            return extras;
+        }
+        let virtual_uri = self.virtual_uri_for(uri, path);
+        match self.py_status {
+            PyStatus::Failed => return extras,
+            PyStatus::Idle => {
+                if self.shutdown_requested {
+                    return extras;
+                }
+                let Some(tx) = self.event_tx.clone() else {
+                    return extras;
+                };
+                self.py_status = PyStatus::Starting;
+                let root = self.root.clone().unwrap_or_else(|| {
+                    path.parent()
+                        .map(Path::to_path_buf)
+                        .unwrap_or_else(|| path.to_path_buf())
+                });
+                thread::spawn(move || {
+                    let (ev_tx, ev_rx) = mpsc::channel::<PyEvent>();
+                    let result = PyServer::spawn(&root, move |event| ev_tx.send(event).is_ok());
+                    let payload = result.map(|server| (server, ev_rx));
+                    let _ = tx.send(Event::PySpawned(payload));
+                });
+            }
+            PyStatus::Starting | PyStatus::Ready => {}
+        }
+        if self.py_status != PyStatus::Ready {
+            self.py_docs.insert(
+                uri.to_string(),
+                PyDocState {
+                    map: DocMap::new(uri, &virtual_uri, &virtual_doc),
+                    version: 0,
+                    virtual_text: virtual_doc.text,
+                    sent: false,
+                },
+            );
+            return extras;
+        }
+        let existing = self.py_docs.get(uri).cloned();
+        if let Some(state) = &existing {
+            if state.sent
+                && state.map.virtual_uri == virtual_uri
+                && state.virtual_text == virtual_doc.text
+            {
+                return extras;
+            }
+        }
+        let map = DocMap::new(uri, &virtual_uri, &virtual_doc);
+        let (method, params, next_version) = match &existing {
+            Some(state) if state.sent => {
+                let next = state.version + 1;
+                (
+                    "textDocument/didChange",
+                    json!({
+                        "textDocument": {"uri": virtual_uri, "version": next},
+                        "contentChanges": [{"text": virtual_doc.text}]
+                    }),
+                    next,
+                )
+            }
+            _ => (
+                "textDocument/didOpen",
+                json!({
+                    "textDocument": {
+                        "uri": virtual_uri,
+                        "languageId": "python",
+                        "version": 1,
+                        "text": virtual_doc.text
+                    }
+                }),
+                1,
+            ),
+        };
+        let sent = match self.py.as_mut() {
+            Some(py) => py.send_notification(method, params).is_ok(),
+            None => false,
+        };
+        if !sent {
+            let warn = self.warn_once(py_exit_warning);
+            extras.extend(self.py_degrade(warn));
+            return extras;
+        }
+        self.py_docs.insert(
+            uri.to_string(),
+            PyDocState {
+                map,
+                version: next_version,
+                virtual_text: virtual_doc.text,
+                sent: true,
+            },
+        );
+        extras
+    }
+
+    fn close_py(&mut self) {
+        self.pending_py.clear();
+        self.py_status = PyStatus::Idle;
+        if let Some(py) = self.py.take() {
+            py.close();
+        }
+    }
+
+    fn warn_once(&mut self, make: fn() -> Value) -> Option<Value> {
+        if self.py_warned {
+            None
+        } else {
+            self.py_warned = true;
+            Some(make())
+        }
+    }
+
+    /// Drop the Python server state, clear stale Python diagnostics and
+    /// re-publish pure NoteE diagnostics for affected open notes.
+    fn py_degrade(&mut self, warning: Option<Value>) -> Vec<Value> {
+        self.py = None;
+        self.py_status = PyStatus::Failed;
+        self.py_docs.clear();
+        let stale: Vec<String> = self.py_diags.keys().cloned().collect();
+        self.py_diags.clear();
+        let mut out = Vec::new();
+        if let Some(warning) = warning {
+            out.push(warning);
+        }
+        for uri in stale {
+            if self.docs.contains_key(&uri) {
+                let version = self.docs.get(&uri).and_then(|doc| doc.version);
+                out.push(self.merged_diagnostic_notification(&uri, version));
+            }
+        }
+        out
+    }
+
+    fn write_py_degrade(
+        &mut self,
+        writer: &mut impl Write,
+        warning: fn() -> Value,
+    ) -> io::Result<()> {
+        let warn = self.warn_once(warning);
+        for message in self.py_degrade(warn) {
+            write_message(writer, &message)?;
+        }
+        Ok(())
+    }
+
+    fn answer_pending_py(&mut self, writer: &mut impl Write) -> io::Result<()> {
+        let pending: Vec<PendingPy> = self.pending_py.drain().map(|(_, p)| p).collect();
+        for pending in pending {
+            let response = json!({
+                "jsonrpc": "2.0",
+                "id": pending.client_id,
+                "result": Value::Null
+            });
+            write_message(writer, &response)?;
+        }
+        Ok(())
+    }
+
+    fn cancel_py_request(&mut self, params: &Value, writer: &mut impl Write) -> io::Result<()> {
+        let Some(id) = params.get("id") else {
+            return Ok(());
+        };
+        let Some(py_id) = self
+            .pending_py
+            .iter()
+            .find(|(_, pending)| &pending.client_id == id)
+            .map(|(py_id, _)| *py_id)
+        else {
+            return Ok(());
+        };
+        let Some(pending) = self.pending_py.remove(&py_id) else {
+            return Ok(());
+        };
+        if let Some(py) = self.py.as_mut() {
+            let _ = py.send_notification("$/cancelRequest", json!({"id": py_id}));
+        }
+        let response = json!({
+            "jsonrpc": "2.0",
+            "id": pending.client_id,
+            "error": {"code": -32800, "message": "request cancelled"}
+        });
+        write_message(writer, &response)
+    }
+
+    fn next_py_deadline(&self) -> Option<Instant> {
+        self.pending_py
+            .values()
+            .map(|pending| pending.deadline)
+            .min()
+    }
+
+    fn expire_py_pending(&mut self, writer: &mut impl Write) -> io::Result<()> {
+        let now = Instant::now();
+        let expired: Vec<i64> = self
+            .pending_py
+            .iter()
+            .filter(|(_, pending)| pending.deadline <= now)
+            .map(|(py_id, _)| *py_id)
+            .collect();
+        for py_id in expired {
+            let Some(pending) = self.pending_py.remove(&py_id) else {
+                continue;
+            };
+            if let Some(py) = self.py.as_mut() {
+                let _ = py.send_notification("$/cancelRequest", json!({"id": py_id}));
+            }
+            let response = json!({
+                "jsonrpc": "2.0",
+                "id": pending.client_id,
+                "result": Value::Null
+            });
+            write_message(writer, &response)?;
+        }
+        Ok(())
+    }
+
+    fn merged_diagnostic_notification(&self, uri: &str, version: Option<i64>) -> Value {
+        let mut diagnostics = self.parse_diags.get(uri).cloned().unwrap_or_default();
+        diagnostics.extend(self.py_diags.get(uri).cloned().unwrap_or_default());
+        let mut params = Map::new();
+        params.insert("uri".to_string(), json!(uri));
+        if let Some(version) = version {
+            params.insert("version".to_string(), json!(version));
+        }
+        params.insert("diagnostics".to_string(), Value::Array(diagnostics));
+        json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/publishDiagnostics",
+            "params": Value::Object(params)
+        })
+    }
+
+    fn py_map_for_virtual(&self, virtual_uri: &str) -> Option<DocMap> {
+        self.py_docs
+            .values()
+            .find(|state| state.map.virtual_uri == virtual_uri)
+            .map(|state| state.map.clone())
+    }
+
+    fn forward_py_request(
+        &mut self,
+        id: &Value,
+        method: &str,
+        params: &Value,
+        writer: &mut impl Write,
+    ) -> io::Result<bool> {
+        match method {
+            "textDocument/hover"
+            | "textDocument/definition"
+            | "textDocument/completion"
+            | "completionItem/resolve" => {}
+            _ => return Ok(false),
+        }
+        if method == "completionItem/resolve" {
+            let Some(virtual_uri) = params
+                .get("data")
+                .and_then(|data| data.get("uri"))
+                .and_then(Value::as_str)
+            else {
+                return Ok(false);
+            };
+            let Some(map) = self.py_map_for_virtual(virtual_uri) else {
+                return Ok(false);
+            };
+            if self.py.is_none() {
+                return Ok(false);
+            }
+            let py_id = self.next_py_id;
+            self.next_py_id += 1;
+            let sent = match self.py.as_mut() {
+                Some(py) => py.send_request(py_id, method, params.clone()).is_ok(),
+                None => false,
+            };
+            if !sent {
+                let response = json!({"jsonrpc": "2.0", "id": id, "result": params.clone()});
+                write_message(writer, &response)?;
+                self.write_py_degrade(writer, py_exit_warning)?;
+                return Ok(true);
+            }
+            self.pending_py.insert(
+                py_id,
+                PendingPy {
+                    client_id: id.clone(),
+                    method: method.to_string(),
+                    map,
+                    deadline: Instant::now() + PY_REQUEST_TIMEOUT,
+                },
+            );
+            return Ok(true);
+        }
+        let Some((uri, line0, character)) = position_params(params) else {
+            return Ok(false);
+        };
+        let Some(map) = self.py_docs.get(&uri).map(|state| state.map.clone()) else {
+            return Ok(false);
+        };
+        if !map.code_line(line0) {
+            return Ok(false);
+        }
+        if self.py.is_none() {
+            let response = json!({"jsonrpc": "2.0", "id": id, "result": Value::Null});
+            write_message(writer, &response)?;
+            return Ok(true);
+        }
+        let Some((py_line, py_char)) = map.to_python_position(line0, character) else {
+            return Ok(false);
+        };
+        let mut mapped = params.clone();
+        if let Some(object) = mapped.as_object_mut() {
+            if let Some(text_document) = object
+                .get_mut("textDocument")
+                .and_then(Value::as_object_mut)
+            {
+                text_document.insert("uri".to_string(), json!(map.virtual_uri));
+            }
+            if let Some(position) = object.get_mut("position").and_then(Value::as_object_mut) {
+                position.insert("line".to_string(), json!(py_line));
+                position.insert("character".to_string(), json!(py_char));
+            }
+        }
+        let py_id = self.next_py_id;
+        self.next_py_id += 1;
+        let sent = match self.py.as_mut() {
+            Some(py) => py.send_request(py_id, method, mapped).is_ok(),
+            None => false,
+        };
+        if !sent {
+            let response = json!({"jsonrpc": "2.0", "id": id, "result": Value::Null});
+            write_message(writer, &response)?;
+            self.write_py_degrade(writer, py_exit_warning)?;
+            return Ok(true);
+        }
+        self.pending_py.insert(
+            py_id,
+            PendingPy {
+                client_id: id.clone(),
+                method: method.to_string(),
+                map,
+                deadline: Instant::now() + PY_REQUEST_TIMEOUT,
+            },
+        );
+        Ok(true)
+    }
+
+    fn handle_py_spawned(
+        &mut self,
+        result: io::Result<(PyServer, Receiver<PyEvent>)>,
+        writer: &mut impl Write,
+    ) -> io::Result<()> {
+        if self.py_status != PyStatus::Starting || self.shutdown_requested {
+            // A spawn finished after shutdown or after we already degraded;
+            // dropping the result kills the child (PyServer's Drop).
+            return Ok(());
+        }
+        match result {
+            Ok((server, rx)) => {
+                self.py = Some(server);
+                self.py_status = PyStatus::Ready;
+                if let Some(tx) = self.event_tx.clone() {
+                    thread::spawn(move || {
+                        while let Ok(event) = rx.recv() {
+                            if tx.send(Event::Py(event)).is_err() {
+                                break;
+                            }
+                        }
+                    });
+                }
+                let uris: Vec<String> = self
+                    .py_docs
+                    .iter()
+                    .filter(|(_, state)| !state.sent)
+                    .map(|(uri, _)| uri.clone())
+                    .collect();
+                for uri in uris {
+                    let Some((virtual_uri, text)) = self
+                        .py_docs
+                        .get(&uri)
+                        .map(|state| (state.map.virtual_uri.clone(), state.virtual_text.clone()))
+                    else {
+                        continue;
+                    };
+                    let sent = match self.py.as_mut() {
+                        Some(py) => py
+                            .send_notification(
+                                "textDocument/didOpen",
+                                json!({
+                                    "textDocument": {
+                                        "uri": virtual_uri,
+                                        "languageId": "python",
+                                        "version": 1,
+                                        "text": text
+                                    }
+                                }),
+                            )
+                            .is_ok(),
+                        None => false,
+                    };
+                    if !sent {
+                        self.write_py_degrade(writer, py_exit_warning)?;
+                        return Ok(());
+                    }
+                    if let Some(state) = self.py_docs.get_mut(&uri) {
+                        state.sent = true;
+                        state.version = 1;
+                    }
+                }
+            }
+            Err(_) => {
+                let warn = self.warn_once(py_missing_warning);
+                for message in self.py_degrade(warn) {
+                    write_message(writer, &message)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn handle_py_message(&mut self, message: &Value, writer: &mut impl Write) -> io::Result<()> {
+        if let Some(method) = message.get("method").and_then(Value::as_str) {
+            if message.get("id").is_some() {
+                if let Some(py) = self.py.as_mut() {
+                    let _ = py.reply_to_server_request(message);
+                }
+            } else if method == "textDocument/publishDiagnostics" {
+                self.handle_py_diagnostics(message.get("params").unwrap_or(&Value::Null), writer)?;
+            }
+            return Ok(());
+        }
+        let Some(py_id) = message.get("id").and_then(Value::as_i64) else {
+            return Ok(());
+        };
+        let Some(pending) = self.pending_py.remove(&py_id) else {
+            return Ok(());
+        };
+        let response = finish_py_response(pending, message);
+        write_message(writer, &response)
+    }
+
+    fn handle_py_diagnostics(&mut self, params: &Value, writer: &mut impl Write) -> io::Result<()> {
+        let Some(uri) = params.get("uri").and_then(Value::as_str) else {
+            return Ok(());
+        };
+        let Some((note_uri, map, state_version)) = self
+            .py_docs
+            .iter()
+            .find(|(_, state)| state.sent && state.map.virtual_uri == uri)
+            .map(|(note_uri, state)| (note_uri.clone(), state.map.clone(), state.version))
+        else {
+            return Ok(());
+        };
+        if let Some(version) = params.get("version").and_then(Value::as_i64) {
+            if version != state_version {
+                return Ok(());
+            }
+        }
+        let raw = params
+            .get("diagnostics")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let mapped = lsp_py::translate_diagnostics(&raw, &map);
+        let previous = self
+            .py_diags
+            .insert(note_uri.clone(), mapped.clone())
+            .unwrap_or_default();
+        if mapped == previous {
+            return Ok(());
+        }
+        if !self.docs.contains_key(&note_uri) {
+            return Ok(());
+        }
+        let version = self.docs.get(&note_uri).and_then(|doc| doc.version);
+        let notification = self.merged_diagnostic_notification(&note_uri, version);
+        write_message(writer, &notification)
+    }
+
+    fn handle_py_closed(&mut self, writer: &mut impl Write) -> io::Result<()> {
+        let was_running = self.py.take().is_some();
+        self.answer_pending_py(writer)?;
+        if !was_running {
+            return Ok(());
+        }
+        self.write_py_degrade(writer, py_exit_warning)
     }
 
     fn current_index(&mut self) -> Option<&LinkIndex> {
@@ -573,23 +1278,6 @@ fn position_params(params: &Value) -> Option<(String, u32, u32)> {
     Some((uri, line, character))
 }
 
-fn diagnostic_notification(uri: &str, version: Option<i64>, text: &str) -> Value {
-    let mut params = Map::new();
-    params.insert("uri".to_string(), json!(uri));
-    if let Some(version) = version {
-        params.insert("version".to_string(), json!(version));
-    }
-    params.insert(
-        "diagnostics".to_string(),
-        Value::Array(diagnostics_for(text)),
-    );
-    json!({
-        "jsonrpc": "2.0",
-        "method": "textDocument/publishDiagnostics",
-        "params": Value::Object(params)
-    })
-}
-
 /// Convert all parser errors for a note into LSP diagnostics (whole-line ranges).
 fn diagnostics_for(text: &str) -> Vec<Value> {
     let mut errors = parse_note_errors(text);
@@ -613,48 +1301,42 @@ fn diagnostics_for(text: &str) -> Vec<Value> {
         .collect()
 }
 
-enum Frame {
-    Message(Value),
-    ParseError,
+fn py_missing_warning() -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "method": "window/showMessage",
+        "params": {
+            "type": 2,
+            "message": "NoteE: 未找到或无法启动 Python 语言服务器（basedpyright-langserver / pyright-langserver），@py 代码补全与实时诊断不可用。可运行 `uv tool install basedpyright` 后重开编辑器，或用 NOTEE_PY_LSP 指定命令。"
+        }
+    })
 }
 
-fn read_message(reader: &mut impl BufRead) -> io::Result<Option<Frame>> {
-    let mut length: Option<usize> = None;
-    loop {
-        let mut line = String::new();
-        if reader.read_line(&mut line)? == 0 {
-            return Ok(None);
+fn py_exit_warning() -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "method": "window/showMessage",
+        "params": {
+            "type": 2,
+            "message": "NoteE: Python 语言服务器（basedpyright）已退出或通信失败，@py 代码补全与实时诊断已降级；重新打开编辑器可重试，或用 NOTEE_PY_LSP 指定命令。"
         }
-        let header = line.trim_end_matches(['\r', '\n']);
-        if header.is_empty() {
-            break;
-        }
-        if let Some((name, value)) = header.split_once(':') {
-            if name.eq_ignore_ascii_case("Content-Length") {
-                length = value.trim().parse().ok();
-            }
-        }
+    })
+}
+
+fn finish_py_response(pending: PendingPy, message: &Value) -> Value {
+    let id = pending.client_id;
+    if let Some(error) = message.get("error") {
+        return json!({"jsonrpc": "2.0", "id": id, "error": error});
     }
-    let Some(length) = length else {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "missing Content-Length header",
-        ));
+    let result = message.get("result").cloned().unwrap_or(Value::Null);
+    let translated = match pending.method.as_str() {
+        "textDocument/hover" => lsp_py::translate_hover(result, &pending.map),
+        "textDocument/definition" => lsp_py::translate_definition(result, &pending.map),
+        "textDocument/completion" => lsp_py::translate_completion(result, &pending.map),
+        "completionItem/resolve" => lsp_py::translate_resolved_item(result, &pending.map),
+        _ => result,
     };
-    let mut body = vec![0u8; length];
-    reader.read_exact(&mut body)?;
-    match serde_json::from_slice(&body) {
-        Ok(message) => Ok(Some(Frame::Message(message))),
-        Err(_) => Ok(Some(Frame::ParseError)),
-    }
-}
-
-fn write_message(writer: &mut impl Write, message: &Value) -> io::Result<()> {
-    let body = serde_json::to_vec(message)
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-    write!(writer, "Content-Length: {}\r\n\r\n", body.len())?;
-    writer.write_all(&body)?;
-    writer.flush()
+    json!({"jsonrpc": "2.0", "id": id, "result": translated})
 }
 
 fn percent_decode(input: &str) -> Option<String> {
@@ -681,7 +1363,7 @@ fn uri_to_path(uri: &str) -> Option<PathBuf> {
     percent_decode(rest).map(PathBuf::from)
 }
 
-fn path_to_uri(path: &Path) -> String {
+pub(crate) fn path_to_uri(path: &Path) -> String {
     let raw = path.to_string_lossy();
     let mut out = String::from("file://");
     for byte in raw.as_bytes() {
