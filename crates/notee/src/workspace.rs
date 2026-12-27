@@ -349,11 +349,11 @@ fn read_state(path: &Path) -> Result<WorkspaceState, NoteeError> {
     Ok(state)
 }
 
-struct FileLock {
+pub(crate) struct FileLock {
     _file: fs::File,
 }
 
-fn lock_path_for(path: &Path) -> PathBuf {
+pub(crate) fn lock_path_for(path: &Path) -> PathBuf {
     let mut name = path
         .file_name()
         .map(|name| name.to_os_string())
@@ -362,7 +362,7 @@ fn lock_path_for(path: &Path) -> PathBuf {
     path.with_file_name(name)
 }
 
-fn acquire_file_lock(path: &Path) -> Result<FileLock, NoteeError> {
+pub(crate) fn acquire_file_lock(path: &Path) -> Result<FileLock, NoteeError> {
     let parent = path.parent().ok_or_else(|| {
         NoteeError::Invalid(format!("invalid workspace path: {}", path.display()))
     })?;
@@ -664,7 +664,7 @@ pub fn remove_workspace_cli(path: &Path, json_mode: bool) -> Result<(), NoteeErr
     Ok(())
 }
 
-fn atomic_write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), NoteeError> {
+pub(crate) fn atomic_write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), NoteeError> {
     let parent = path.parent().ok_or_else(|| {
         NoteeError::Invalid(format!("invalid workspace path: {}", path.display()))
     })?;

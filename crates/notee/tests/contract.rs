@@ -733,3 +733,78 @@ fn contract_global_multi_workspace_shapes() {
         assert!(workspace["warnings"].is_array());
     }
 }
+
+#[test]
+fn contract_remind_shapes() {
+    let dir = tempdir().unwrap();
+    let base = dir.path();
+    let config = base.join("config");
+    let state = base.join("state");
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_notee"))
+            .args(args)
+            .current_dir(base)
+            .env("XDG_CONFIG_HOME", &config)
+            .env("XDG_STATE_HOME", &state)
+            .env_remove("NOTEE_ROOT")
+            .output()
+            .unwrap()
+    };
+    let reminder_keys = &[
+        "id",
+        "text",
+        "kind",
+        "time",
+        "date",
+        "schedule",
+        "created_ms",
+        "last_fired_minute",
+    ];
+    let daemon_keys = &["running", "heartbeat_ms"];
+
+    let add = parse_json(&run(&["--json", "remind", "daily", "08:00", "吃药"]));
+    let add_obj = assert_keys(
+        &add,
+        &["ok", "command", "action", "reminder", "daemon"],
+        "remind add",
+    );
+    assert_eq!(add_obj["ok"], true);
+    assert_eq!(add_obj["command"], "remind");
+    assert_eq!(add_obj["action"], "add");
+    assert_keys(&add_obj["reminder"], reminder_keys, "remind add.reminder");
+    assert_keys(&add_obj["daemon"], daemon_keys, "remind add.daemon");
+
+    let list = parse_json(&run(&["--json", "remind"]));
+    let list_obj = assert_keys(
+        &list,
+        &["ok", "command", "action", "daemon", "reminders"],
+        "remind list",
+    );
+    assert_eq!(list_obj["action"], "list");
+    assert_keys(&list_obj["daemon"], daemon_keys, "remind list.daemon");
+    assert_array_keys(
+        &list_obj["reminders"],
+        reminder_keys,
+        "remind list.reminders",
+    );
+
+    let cancel = parse_json(&run(&["--json", "remind", "cancel", "1"]));
+    let cancel_obj = assert_keys(
+        &cancel,
+        &["ok", "command", "action", "id", "reminder"],
+        "remind cancel",
+    );
+    assert_eq!(cancel_obj["action"], "cancel");
+    assert_eq!(cancel_obj["id"], 1);
+    assert_keys(
+        &cancel_obj["reminder"],
+        reminder_keys,
+        "remind cancel.reminder",
+    );
+
+    let error = parse_json(&run(&["--json", "remind", "cancel", "99"]));
+    let error_obj = assert_keys(&error, &["ok", "command", "error"], "remind error");
+    assert_eq!(error_obj["ok"], false);
+    assert_eq!(error_obj["command"], "remind");
+    assert_keys(&error_obj["error"], ERROR_KEYS, "remind error.error");
+}

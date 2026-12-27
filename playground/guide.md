@@ -45,6 +45,20 @@ end
 
 `notee quick` 会在当前终端里用 nvim 写随手记；不带 `--root` 时退出后先选工作区再选合集（草稿放全局状态目录 `~/.local/state/notee/quick-draft.md`），`notee quick --root ~/notee-playground` 跳过工作区选择直接选合集。
 
+## 一行提醒
+
+`notee remind` 不需要库也不需要建笔记，任何目录都能用：
+
+```text
+notee remind 17:00 去看电路实验
+notee remind tomorrow 09:30 交作业
+notee remind daily 08:00 吃药
+notee remind
+notee remind cancel 3
+```
+
+到点由常驻 daemon 弹桌面通知；`notee remind` 顶部会显示提醒服务是否在运行；睡眠/关机后错过的一次性提醒会补发一次，每天提醒只补最近一次（通知带 `补发 · `）。
+
 ## 定时触发与执行历史
 
 在任意目录运行 `notee triggers` 会列出所有已登记工作区的 `@trigger`、状态、下次运行时间、每条 trigger 自己的上次结果和笔记标题（按工作区分组；`--root ~/notee-playground` 只看本库），最上面一行显示 daemon 是否在运行、心跳多久前、有没有监听当前工作区——没在跑时会明确警告 `@trigger` 不会自动触发。常驻的 `notee daemon` 默认盯所有已登记工作区并每分钟重读登记表；想在 playground 试触发，先看 `notee triggers --root ~/notee-playground` 顶部：如果已经显示「运行中」且监听本库（例如全局 systemd 服务已经把它纳入），就直接等到点，不要再另起 daemon；只有显示未运行/没有心跳时，才在另一个终端运行 `notee daemon --root ~/notee-playground`（等下一分钟或到点，看完 `<C-c>` 停止）。同一个库同时只跑一个 daemon。想立刻验证动作和通知，用 `notee run 笔记.md --notify`，它走和定时触发相同的 `notify-send` 链路，但不消耗 trigger 状态，手动不加 `--notify` 则不弹通知。睡眠/关机或 daemon 停了一阵后，唤醒/重启会补发最近 24 小时内错过的最近一次触发（通知带 `补发 · `，历史来源带 `（补发）`）。`notee history` 默认聚合所有工作区（`--root` 可缩小范围）。示例见 [[trigger-demo]]。

@@ -2,7 +2,7 @@
 
 > 可编译 Markdown 笔记工具：正文就是正文，只有显式标出的 `@py ... @end` 块会被编译执行。
 >
-> 当前状态：**v0.1（core + CLI）+ v0.2 nvim 插件 + v0.3 ratatui TUI / 随手记 + v0.4 `@trigger` 调度 daemon / 桌面通知 / 执行历史**。显示名 **NoteE**，命令与包名 `notee`。
+> 当前状态：**v0.1（core + CLI）+ v0.2 nvim 插件 + v0.3 ratatui TUI / 随手记 + v0.4 `@trigger` 调度 daemon / 桌面通知 / 执行历史 + 一行提醒 `notee remind`**。显示名 **NoteE**，命令与包名 `notee`。
 
 ## 它是什么
 
@@ -82,6 +82,7 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [<command>]
 不带子命令直接运行 `notee` 会打开 TUI（等同于 `notee tui`）。常用命令：
 
   quick       在当前终端用 nvim 写随手记；退出后选工作区（--root 时跳过）再选合集
+  remind      一行设提醒/查提醒/取消提醒：notee remind 17:00 吃药；daily 08:00 吃药；tomorrow 09:30 交作业；remind；remind cancel 3
   tui         打开工作区选择页 / 合集总览 / 只读阅读器（任意目录都能运行）
   run         编译并执行整篇笔记；--input KEY=VALUE 可重复；--notify 按 @trigger 的同一链路发桌面通知（不消耗 trigger 状态）
   check       解析并语法检查 @py 块，不执行
@@ -92,14 +93,34 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [<command>]
 ```
 
 - `run`/`check` 的 `--root` 默认取笔记祖先里最近的 `.notee` 目录，否则取笔记所在目录；`run` 要求笔记在库内。
+- `remind` 是全局的（存在 `~/.local/state/notee/reminders.json`），不需要在笔记库里，也不受 `--root` 影响；详见下面「一行提醒」。
 - `triggers`/`history` **默认作用于所有已登记工作区**，不论 cwd 在哪（库内跑也不会缩窄）；`--root DIR`（或 `NOTEE_ROOT`）只作用于指定库。单库时保持原来的输出/JSON 形状；多库时人类输出按工作区分组/带路径前缀，JSON 顶层多出 `roots`，每条记录带 `root`。`daemon` 默认盯所有登记工作区，`--root`/`NOTEE_ROOT` 只盯单库。
 - 给 nvim 插件和测试用的机器接口（`inspect`、`links --stdin-note`、`--json`、`tui --cwd-file`、`daemon --once`）仍然保留，但已从 `--help` 隐藏，属于内部 API；人类日常只需要上面这组命令。
 - 工作区登记表在 `~/.config/notee/config.json`，最近使用/上次合集在 `~/.local/state/notee/state.json`（遵循 `XDG_CONFIG_HOME`/`XDG_STATE_HOME`）；daemon 心跳写在各库自己的 `.state/daemon.json`（每个库独立，同一个库只跑一个 daemon，不同库可以各跑各的）。配置和状态文件带 `version: 1` 字段（读取兼容缺失/`0`/`1`，`>1` 报错拒绝）；保存时加锁并重新读盘合并外部改动（例如 TUI 开着时另开终端 `notee workspace add` 不会丢），再原子写回。`notee workspace` 每行打印一个绝对路径（方便复制）；`notee workspace add DIR` 登记一个目录（目录里没有 `.notee` 时会自动创建标记），`notee workspace remove DIR` 只移出登记表、不动文件。不再扫描 home 自动发现库；`notee tui --root DIR`、TUI 工作区选择页按 `a` 新建/添加、或 `quick` 收纳进某库时会把打开的库自动登记。
 - 笔记读取/解析失败（包括仍使用已移除 `@notify` 的旧笔记）会被跳过而不是静默吞掉：`links`/`triggers`/`daemon` 的 JSON 与 stderr、TUI 状态栏、触发器浮层都会带 `warnings`/警告。Markdown 围栏代码块、`@py...@end` 和缩进代码块里的 `[[...]]`/`#` 不算链接或标题。
 - `tui` 优先取 `--root` → `NOTEE_ROOT` → cwd 祖先里的 `.notee` 直接进库；三者都没有时打开**工作区选择页**。`quick` 显式给出 `--root`/`NOTEE_ROOT` 时直接写进指定库并跳过工作区选择；否则写完先选工作区再选合集。
 - 超时默认 30 秒；超出平台可表示范围（如 `--timeout 1e300`）会返回 `invalid` 错误而不是 panic。Unix 上超时会杀掉整个子进程组，非 Unix 只杀直接子进程。`@py` 输出通过临时文件捕获，不会因孙进程持有 stdout/stderr 而挂起。
-- 退出码：0 成功；1 解析/输入/编译/运行失败；2 命令行用法错误。
-- `--json` 输出单行 JSON（内部机器接口，仍保留）。`run`/`check` 包含 `ok`、`command`、`note`、`blocks`、`stdout`、`stderr`、`exit_code`、`duration_ms`、`state_path`、`output_path`、`output_written`、`inputs`、`error`；`inspect` 包含 `title`、`blocks`、`collection`、`tags`、`inputs`（`name`/`required`/`default`/`line`）、`queries`（`var`/`collections`/`tags`/`sort`/`line`）、`triggers`、`output`；`links` 单库时包含 `root`、`notes`（`path`/`rel_path`/`stem`/`title`/`collection`/`headings`/`preview`/`links`/`backlinks`）、`lookup`（`stems`/`titles`）、`stats`（`collections`/`broken_links` 等）和 `warnings`（解析跳过提示），详见 DESIGN §5，多库时为 `roots` + `workspaces`（每项是一个 `LinkIndex`，也含 `warnings`）+ `warnings`；`history`/`triggers` 单库输出原形状（`triggers` 顶层多一个 `daemon` 对象：`alive`/`heartbeat_ms`/`roots`/`watching`），多库时为 `roots` + 每条带 `root` 的条目 + `daemon` + `warnings`；`daemon --once`（内部测试钩子）单库输出 `root`/`fired`/`warnings`，多库为 `roots` + 每条带 `root` 的 `fired` + `warnings`（`fired` 每条含 `late_minutes`，0 为准点、>0 为补发分钟数），常驻 `daemon --json` 输出 JSON Lines 事件（多库还会在登记表变化时发 `workspaces` 事件）。`workspace --json` 返回 `workspaces` 数组（`path`/`last_opened_ms`/`notes`/`collections`/`last_collection`/`valid`）。`links --stdin-note NOTE` 会从 stdin 读取当前笔记全文作为该笔记的 overlay（编辑器未保存 buffer），只影响本次输出，不写回文件或缓存。各命令的 JSON 键集合由 `crates/notee/tests/contract.rs` 契约测试固定。
+- 退出码：0 成功；1 解析/输入/编译/运行失败，以及直接命令（`remind`/`workspace`/`triggers` 等）校验出的参数错误（如 `remind cancel` 缺编号、取消不存在的编号）；2 clap 层面的命令行用法错误（未知子命令、缺必填位置参数等）。
+- `--json` 输出单行 JSON（内部机器接口，仍保留）。`run`/`check` 包含 `ok`、`command`、`note`、`blocks`、`stdout`、`stderr`、`exit_code`、`duration_ms`、`state_path`、`output_path`、`output_written`、`inputs`、`error`；`inspect` 包含 `title`、`blocks`、`collection`、`tags`、`inputs`（`name`/`required`/`default`/`line`）、`queries`（`var`/`collections`/`tags`/`sort`/`line`）、`triggers`、`output`；`links` 单库时包含 `root`、`notes`（`path`/`rel_path`/`stem`/`title`/`collection`/`headings`/`preview`/`links`/`backlinks`）、`lookup`（`stems`/`titles`）、`stats`（`collections`/`broken_links` 等）和 `warnings`（解析跳过提示），详见 DESIGN §5，多库时为 `roots` + `workspaces`（每项是一个 `LinkIndex`，也含 `warnings`）+ `warnings`；`history`/`triggers` 单库输出原形状（`triggers` 顶层多一个 `daemon` 对象：`alive`/`heartbeat_ms`/`roots`/`watching`），多库时为 `roots` + 每条带 `root` 的条目 + `daemon` + `warnings`；`daemon --once`（内部测试钩子）单库输出 `root`/`fired`/`warnings`，多库为 `roots` + 每条带 `root` 的 `fired` + `warnings`（`fired` 每条含 `late_minutes`，0 为准点、>0 为补发分钟数），常驻 `daemon --json` 输出 JSON Lines 事件（多库还会在登记表变化时发 `workspaces` 事件）。`remind --json` 的 add/list/cancel 形状见 DESIGN §5/§7.10（add 带 `action`/`reminder`/`daemon`，list 带 `daemon`/`reminders`，cancel 带 `action`/`id`/`reminder`）；常驻 `daemon --json` 还会在投递提醒时输出 `{"event":"remind","id":…,"text":…,"kind":…,"schedule":…,"scheduled_ms":…,"late_minutes":…,"notified":…}` 事件。`workspace --json` 返回 `workspaces` 数组（`path`/`last_opened_ms`/`notes`/`collections`/`last_collection`/`valid`）。`links --stdin-note NOTE` 会从 stdin 读取当前笔记全文作为该笔记的 overlay（编辑器未保存 buffer），只影响本次输出，不写回文件或缓存。各命令的 JSON 键集合由 `crates/notee/tests/contract.rs` 契约测试固定。
+
+## 一行提醒（remind）
+
+不想建笔记、不想进库，只想要个闹钟：
+
+```bash
+notee remind 17:00 去看电路实验        # 今天 17:00；已经过点就自动算明天
+notee remind tomorrow 09:30 交作业      # 明天 09:30（也可以写「明天 09:30 交作业」）
+notee remind daily 08:00 吃药           # 每天 08:00（也可以写「每天 08:00 吃药」）
+notee remind                            # 查看当前提醒（带编号）和提醒服务状态
+notee remind cancel 3                   # 取消编号 3 那条
+```
+
+- 时间用 24 小时制 `HH:MM`（`8:00` 也行），并且必须放在最前面（`daily`/`tomorrow`/`每天`/`明天` 可选地放在时间前）；时间后面的词都算提醒内容，通常不用额外加引号（想保留多余空格或词里带 `-` 等特殊字符时按 shell 习惯加引号）。如果内容里有像选项一样的词（以 `-` 开头）或字面量 `--json`，在内容前加 `--` 分隔：`notee remind 17:00 -- -x内容`。不带前缀的是“下一个 `HH:MM`”：今天还没到就是今天，已经过了就自动算明天。
+- 提醒独立保存在 `~/.local/state/notee/reminders.json`（遵循 `XDG_STATE_HOME`），不依赖任何笔记库/工作区；跟笔记的 `@trigger` 是两套东西，互不影响。
+- 到点由常驻 daemon（`notee-daemon.service` 或 `notee daemon`）发桌面通知，走和 `@trigger` 同一套 `notify-send` 链路：标题是提醒内容，正文是 `定时提醒 · 每天 08:00` / `定时提醒 · 今天 17:00`。`notee remind` 顶部显示提醒服务是否在运行，没运行会明确提示到点不会弹；加提醒时若服务没在跑也会在 stderr 提醒。
+- 错过会补发：电脑睡眠/关机或 daemon 停了一阵后，一次性提醒会在 daemon 下次运行时补一次；每天提醒只补最近一次（不会把漏掉的几天都刷一遍）。补发通知正文以 `补发 · ` 开头；`notee remind` 列表里的每天提醒会带「上次 时间」。如果当时 `notify-send` 失败（通知服务没就绪等），提醒不会被吞掉：daemon 会告警并在下一分钟重试，直到发出去才把一次性提醒移除/记上次时间。
+- 一次性提醒触发后自动从列表消失；每天提醒保留，编号稳定不重用（取消 #2 后剩下的还是 #1/#3/#4）。
+- 多个 daemon 同时运行时，提醒的读取→通知→回写全程用文件锁串行，不会重复弹。daemon 每分钟把提醒服务心跳写到 `~/.local/state/notee/remind-daemon.json`。
 
 ## TUI 与随手记（v0.3）
 
@@ -189,7 +210,7 @@ print(f"早上好，{who}")
   journalctl --user -u notee-daemon.service -f
   ```
 
-  一个服务实例就够：不带 `--root` 时 daemon 每分钟重读工作区登记表，盯住所有已登记库（新登记的库下一分钟自动纳入，移出登记表则停止盯）；想只盯单库就加 `--root DIR`。`notee workspace` 可随时查看/增删登记表。
+  一个服务实例就够：不带 `--root` 时 daemon 每分钟重读工作区登记表，盯住所有已登记库（新登记的库下一分钟自动纳入，移出登记表则停止盯）；想只盯单库就加 `--root DIR`。`notee workspace` 可随时查看/增删登记表。同一个 daemon 也负责投递 `notee remind` 的提醒；提醒不依赖工作区，即使没有登记任何库，daemon 也会继续投递提醒（只是会提示还没有登记工作区）。
 
 ## nvim 插件（v0.2 基础版）
 

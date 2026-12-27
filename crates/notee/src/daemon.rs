@@ -216,9 +216,22 @@ pub fn run_daemon(
         return Ok(());
     }
 
-    let initial = scope_for_fixed(fixed.as_ref())?;
+    let (initial, initial_error) = match scope_for_fixed(fixed.as_ref()) {
+        Ok(scope) => (scope, None),
+        // Reminders are global and must keep working even if the workspace
+        // registry is unreadable; the per-tick scope resolution below retries
+        // and reports the error.
+        Err(error) if fixed.is_none() => (
+            Scope::default(),
+            Some(format!("读取工作区登记表失败：{error}")),
+        ),
+        Err(error) => return Err(error),
+    };
     let mut watched_roots = initial.roots.clone();
     let mut seen_warnings = BTreeSet::new();
+    if let Some(message) = &initial_error {
+        emit_warning(json_mode, message, &mut seen_warnings);
+    }
     for warning in &initial.warnings {
         emit_warning(json_mode, warning, &mut seen_warnings);
     }
@@ -289,6 +302,12 @@ pub fn run_daemon(
         let minute = minute_of_ms(now);
         if last_minute != Some(minute) {
             last_minute = Some(minute);
+            {
+                let mut warn = |message: String| {
+                    emit_warning(json_mode, &message, &mut seen_warnings);
+                };
+                crate::remind::daemon_tick(json_mode, now, &mut warn);
+            }
             let scope = match scope_for_fixed(fixed.as_ref()) {
                 Ok(scope) => scope,
                 Err(error) => {
@@ -586,7 +605,7 @@ fn daemon_view(scope_roots: &[PathBuf], now: u64) -> DaemonView {
     }
 }
 
-fn format_age(ms: u64) -> String {
+pub(crate) fn format_age(ms: u64) -> String {
     if ms < 60_000 {
         format!("{} 秒", ms / 1000)
     } else if ms < 3_600_000 {

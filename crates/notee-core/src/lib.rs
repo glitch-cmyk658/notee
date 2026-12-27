@@ -7,6 +7,7 @@ pub mod link_index;
 pub mod links;
 pub mod markdown;
 pub mod parser;
+pub mod remind;
 pub mod schedule;
 pub mod vault;
 
@@ -30,6 +31,10 @@ pub use links::{
     LinkOccurrence, LinkResolution, LinkSpan, ResolutionStatus, WikiLink,
 };
 pub use parser::{note_title, parse_note, parse_note_lenient, ParseError};
+pub use remind::{
+    due_reminders, mark_fired, parse_remind_words, schedule_label, DueReminder, NewReminder,
+    Reminder, ReminderKind, ReminderStore, REMINDER_FORMAT_VERSION,
+};
 pub use schedule::{
     content_fingerprint, format_local_minute, format_local_ms, local_time, minute_of_ms,
     next_run_ms, now_ms, trigger_display, trigger_matches, Cron, FiredRecord, LocalTime,

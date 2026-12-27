@@ -10,11 +10,31 @@ use notee_core::TriggerRun;
 /// the body instead.
 pub fn notify_fired(run: &TriggerRun) -> bool {
     let (summary, body) = notification_for(run);
+    notify_raw(&summary, &body)
+}
+
+/// Send a desktop notification for a standalone `notee remind` reminder.
+pub fn notify_reminder(text: &str, schedule: &str, late_minutes: u64) -> bool {
+    let (summary, body) = reminder_notification(text, schedule, late_minutes);
+    notify_raw(&summary, &body)
+}
+
+fn reminder_notification(text: &str, schedule: &str, late_minutes: u64) -> (String, String) {
+    let body = if late_minutes > 0 {
+        format!("补发 · 定时提醒 · {schedule}")
+    } else {
+        format!("定时提醒 · {schedule}")
+    };
+    (text.to_string(), body)
+}
+
+fn notify_raw(summary: &str, body: &str) -> bool {
     Command::new("notify-send")
         .arg("--app-name=NoteE")
         .arg("--icon=dialog-information")
-        .arg(&summary)
-        .arg(&body)
+        .arg("--")
+        .arg(summary)
+        .arg(body)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
@@ -147,6 +167,18 @@ mod tests {
         assert_eq!(
             notification_for(&run).1,
             "运行失败：line 1: unknown directive"
+        );
+    }
+
+    #[test]
+    fn reminder_notification_marks_schedule_and_catch_up() {
+        assert_eq!(
+            reminder_notification("吃药", "每天 08:00", 0),
+            ("吃药".into(), "定时提醒 · 每天 08:00".into())
+        );
+        assert_eq!(
+            reminder_notification("交作业", "昨天 17:00", 5),
+            ("交作业".into(), "补发 · 定时提醒 · 昨天 17:00".into())
         );
     }
 

@@ -320,16 +320,18 @@ fn cli_daemon_notifies_every_triggered_note() {
     );
     let logged = fs::read_to_string(&log).unwrap();
     let lines: Vec<&str> = logged.lines().collect();
-    assert_eq!(lines.len(), 8, "log: {logged}");
+    assert_eq!(lines.len(), 10, "log: {logged}");
     assert_eq!(
         lines,
         vec![
             "--app-name=NoteE",
             "--icon=dialog-information",
+            "--",
             "今日复习",
             "今日复习 · 2026-12-24",
             "--app-name=NoteE",
             "--icon=dialog-information",
+            "--",
             "去看一下电路实验吧",
             "定时提醒 · cron=\"* * * * *\"",
         ],
@@ -340,7 +342,7 @@ fn cli_daemon_notifies_every_triggered_note() {
     let output = run_notee(root, &["run", root.join("reminder.md").to_str().unwrap()]);
     assert_eq!(output.status.code(), Some(0));
     let logged = fs::read_to_string(&log).unwrap();
-    assert_eq!(logged.lines().count(), 8, "log: {logged}");
+    assert_eq!(logged.lines().count(), 10, "log: {logged}");
 
     // Reminder-only notes (no @py) succeed without a Python interpreter.
     let output = Command::new(env!("CARGO_BIN_EXE_notee"))
@@ -1009,6 +1011,7 @@ fn cli_help_lists_human_commands_and_hides_internal_interface() {
     let stdout = String::from_utf8_lossy(&help.stdout);
     for command in [
         "quick",
+        "remind",
         "tui",
         "run",
         "check",
@@ -1280,6 +1283,7 @@ fn cli_run_notify_uses_desktop_notification_without_consuming_triggers() {
         vec![
             "--app-name=NoteE",
             "--icon=dialog-information",
+            "--",
             "去看一下电路实验吧",
             "定时提醒 · at 17:00",
         ]
@@ -1706,5 +1710,610 @@ fn cli_triggers_last_run_is_per_trigger() {
     assert!(
         mixed_21.contains("ok") && mixed_21.contains("（补发）"),
         "{mixed_21}"
+    );
+}
+
+#[test]
+fn cli_remind_add_list_cancel_without_a_vault() {
+    let dir = tempdir().unwrap();
+    let base = fs::canonicalize(dir.path()).unwrap();
+    let config = base.join("config");
+    let state = base.join("state");
+    let cwd = base.join("cwd");
+    fs::create_dir_all(&cwd).unwrap();
+
+    let output = run_global(&config, &state, &cwd, &["remind"]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("未运行"), "stdout: {stdout}");
+    assert!(stdout.contains("还没有提醒"), "stdout: {stdout}");
+
+    let output = run_global(&config, &state, &cwd, &["remind", "17:00", "去看电路实验"]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("已添加提醒 #1"), "stdout: {stdout}");
+    assert!(stdout.contains("17:00"), "stdout: {stdout}");
+    assert!(stdout.contains("去看电路实验"), "stdout: {stdout}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("提醒服务没在运行"), "stderr: {stderr}");
+
+    let output = run_global(&config, &state, &cwd, &["remind", "daily", "08:00", "吃药"]);
+    assert_eq!(output.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("已添加提醒 #2"));
+    let output = run_global(
+        &config,
+        &state,
+        &cwd,
+        &["remind", "tomorrow", "09:30", "交作业"],
+    );
+    assert_eq!(output.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("已添加提醒 #3"), "stdout: {stdout}");
+    assert!(stdout.contains("明天 09:30"), "stdout: {stdout}");
+
+    let output = run_global(&config, &state, &cwd, &["remind"]);
+    assert_eq!(output.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let first_line = stdout
+        .lines()
+        .find(|line| line.starts_with("#1  "))
+        .unwrap_or_else(|| panic!("missing #1 line:\n{stdout}"));
+    assert!(
+        first_line.contains("17:00") && first_line.contains("去看电路实验"),
+        "{first_line}"
+    );
+    assert!(stdout.contains("#2  每天 08:00  吃药"), "stdout: {stdout}");
+    let third_line = stdout
+        .lines()
+        .find(|line| line.starts_with("#3  "))
+        .unwrap_or_else(|| panic!("missing #3 line:\n{stdout}"));
+    assert!(
+        third_line.contains("09:30") && third_line.contains("交作业"),
+        "{third_line}"
+    );
+    assert!(
+        stdout.contains("取消某条：notee remind cancel <编号>"),
+        "stdout: {stdout}"
+    );
+
+    let output = run_global(&config, &state, &cwd, &["--json", "remind"]);
+    assert_eq!(output.status.code(), Some(0));
+    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["ok"], true);
+    assert_eq!(json["command"], "remind");
+    assert_eq!(json["action"], "list");
+    assert_eq!(json["daemon"]["running"], false);
+    assert_eq!(json["daemon"]["heartbeat_ms"], Value::Null);
+    let reminders = json["reminders"].as_array().unwrap();
+    assert_eq!(reminders.len(), 3);
+    assert_eq!(reminders[0]["id"], 1);
+    assert_eq!(reminders[0]["kind"], "once");
+    assert_eq!(reminders[0]["time"], "17:00");
+    assert_eq!(reminders[0]["text"], "去看电路实验");
+    assert!(reminders[0]["date"].is_string());
+    assert!(reminders[0]["schedule"].as_str().unwrap().contains("17:00"));
+    assert_eq!(reminders[1]["kind"], "daily");
+    assert_eq!(reminders[1]["date"], Value::Null);
+    assert_eq!(reminders[1]["schedule"], "每天 08:00");
+    assert!(reminders[2]["schedule"].as_str().unwrap().contains("09:30"));
+
+    // Add with --json reports the new reminder.
+    let output = run_global(
+        &config,
+        &state,
+        &cwd,
+        &["--json", "remind", "18:00", "买牛奶"],
+    );
+    assert_eq!(output.status.code(), Some(0));
+    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["action"], "add");
+    assert_eq!(json["reminder"]["id"], 4);
+    assert_eq!(json["reminder"]["text"], "买牛奶");
+
+    let output = run_global(&config, &state, &cwd, &["remind", "cancel", "2"]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("已取消提醒 #2"), "stdout: {stdout}");
+    assert!(stdout.contains("吃药"), "stdout: {stdout}");
+    let output = run_global(&config, &state, &cwd, &["remind"]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(!stdout.contains("吃药"), "stdout: {stdout}");
+    assert!(stdout.contains("#1  "), "stdout: {stdout}");
+    assert!(stdout.contains("#3  "), "stdout: {stdout}");
+    assert!(stdout.contains("#4  "), "stdout: {stdout}");
+
+    // Unknown ids and bad input produce clear errors.
+    let output = run_global(&config, &state, &cwd, &["remind", "cancel", "9"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("没有编号为 9 的提醒"));
+    let output = run_global(&config, &state, &cwd, &["remind", "cancel", "abc"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("编号要是数字"));
+    let output = run_global(&config, &state, &cwd, &["remind", "25:00", "x"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("24 小时制"));
+    let output = run_global(&config, &state, &cwd, &["remind", "17:00"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("内容不能为空"));
+
+    // Service status reflects fresh / stale / future / corrupt heartbeat files.
+    let beat = state.join("notee/remind-daemon.json");
+    let now = notee_core::now_ms();
+    write(
+        &beat,
+        &serde_json::to_string(&serde_json::json!({
+            "version": 1, "pid": 1, "heartbeat_ms": now
+        }))
+        .unwrap(),
+    );
+    let output = run_global(&config, &state, &cwd, &["remind"]);
+    assert!(String::from_utf8_lossy(&output.stdout).contains("提醒服务：运行中"));
+    write(
+        &beat,
+        &serde_json::to_string(&serde_json::json!({
+            "version": 1, "pid": 1, "heartbeat_ms": now.saturating_sub(300_000)
+        }))
+        .unwrap(),
+    );
+    let output = run_global(&config, &state, &cwd, &["remind"]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("最后心跳"), "stdout: {stdout}");
+    write(
+        &beat,
+        &serde_json::to_string(&serde_json::json!({
+            "version": 1, "pid": 1, "heartbeat_ms": now + 86_400_000
+        }))
+        .unwrap(),
+    );
+    let output = run_global(&config, &state, &cwd, &["remind"]);
+    assert!(String::from_utf8_lossy(&output.stdout).contains("心跳时间在未来"));
+    write(&beat, "{broken");
+    let output = run_global(&config, &state, &cwd, &["remind"]);
+    assert!(String::from_utf8_lossy(&output.stdout).contains("未运行"));
+
+    // `--json` is still recognized after positional values.
+    let output = run_global(
+        &config,
+        &state,
+        &cwd,
+        &["remind", "19:00", "晚上跑步", "--json"],
+    );
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["action"], "add");
+    assert_eq!(json["reminder"]["text"], "晚上跑步");
+    assert_eq!(json["reminder"]["time"], "19:00");
+
+    // A corrupt reminders file fails cleanly instead of silently dropping data.
+    write(&state.join("notee/reminders.json"), "{broken");
+    let output = run_global(&config, &state, &cwd, &["remind"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("提醒文件损坏"));
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_remind_daemon_notifies_catches_up_and_does_not_repeat() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    let dir = tempdir().unwrap();
+    let base = fs::canonicalize(dir.path()).unwrap();
+    let config = base.join("config");
+    let state = base.join("state");
+    let cwd = base.join("cwd");
+    fs::create_dir_all(&cwd).unwrap();
+    let bin_dir = base.join("bin");
+    fs::create_dir_all(&bin_dir).unwrap();
+    let fake = bin_dir.join("notify-send");
+    fs::write(
+        &fake,
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$NOTEE_TEST_NOTIFY_LOG\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+    let log = base.join("notify.log");
+    let path = format!(
+        "{}:{}",
+        bin_dir.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+
+    let now = notee_core::now_ms();
+    let missed = now.saturating_sub(2 * 60_000);
+    let local = notee_core::local_time((missed / 1000) as i64);
+    let time = format!("{:02}:{:02}", local.hour, local.minute);
+    let date = format!("{:04}-{:02}-{:02}", local.year, local.month, local.day);
+    let reminders_path = state.join("notee/reminders.json");
+    let store = serde_json::json!({
+        "version": 1,
+        "next_id": 3,
+        "reminders": [
+            {
+                "id": 1,
+                "text": "去看电路实验",
+                "kind": "once",
+                "time": time,
+                "date": date,
+                "created_ms": now.saturating_sub(600_000),
+                "last_fired_minute": null,
+            },
+            {
+                "id": 2,
+                "text": "吃药",
+                "kind": "daily",
+                "time": time,
+                "date": null,
+                "created_ms": now.saturating_sub(86_400_000),
+                "last_fired_minute": null,
+            },
+        ],
+    });
+    write(&reminders_path, &serde_json::to_string(&store).unwrap());
+
+    let spawn_daemon = |json: bool| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_notee"));
+        if json {
+            command.arg("--json");
+        }
+        command
+            .arg("daemon")
+            .current_dir(&cwd)
+            .env("PATH", &path)
+            .env("XDG_CONFIG_HOME", &config)
+            .env("XDG_STATE_HOME", &state)
+            .env_remove("NOTEE_ROOT")
+            .env("NOTEE_TEST_NOTIFY_LOG", &log)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+
+    let deadline = Instant::now() + Duration::from_secs(6);
+    let mut child = spawn_daemon(false);
+    let mut ready = false;
+    while Instant::now() < deadline {
+        let store_now: Option<Value> = fs::read_to_string(&reminders_path)
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok());
+        let log_ready = fs::read_to_string(&log)
+            .map(|text| text.contains("去看电路实验") && text.contains("吃药"))
+            .unwrap_or(false);
+        let heartbeat_ready = state.join("notee/remind-daemon.json").exists();
+        if log_ready
+            && heartbeat_ready
+            && store_now
+                .as_ref()
+                .and_then(|value| value["reminders"].as_array())
+                .is_some_and(|list| list.len() == 1 && list[0]["id"] == 2)
+        {
+            ready = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    if ready {
+        // Let the daemon flush its event lines after saving the updated store.
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    let _ = child.kill();
+    let output = child.wait_with_output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        ready,
+        "daemon did not deliver reminders\nstdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(stdout.contains("remind #1"), "stdout: {stdout}");
+    assert!(stdout.contains("remind #2"), "stdout: {stdout}");
+    assert!(stdout.contains("补发 "), "stdout: {stdout}");
+    assert!(stdout.contains("分钟]"), "stdout: {stdout}");
+
+    let logged = fs::read_to_string(&log).unwrap();
+    let lines: Vec<&str> = logged.lines().collect();
+    assert!(
+        lines.contains(&"去看电路实验") && lines.contains(&"吃药"),
+        "notify log: {logged}"
+    );
+    assert!(
+        lines.contains(&format!("补发 · 定时提醒 · 每天 {time}").as_str()),
+        "notify log: {logged}"
+    );
+    assert!(
+        lines.contains(&format!("补发 · 定时提醒 · 今天 {time}").as_str())
+            || lines.contains(&format!("补发 · 定时提醒 · 昨天 {time}").as_str()),
+        "notify log: {logged}"
+    );
+    assert!(lines.contains(&"--app-name=NoteE"));
+    assert!(lines.contains(&"--icon=dialog-information"));
+
+    let after: Value = serde_json::from_str(&fs::read_to_string(&reminders_path).unwrap()).unwrap();
+    let remaining = after["reminders"].as_array().unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0]["id"], 2);
+    assert!(remaining[0]["last_fired_minute"].is_i64());
+
+    // The list command sees the daemon heartbeat, remaining reminder and last run.
+    let output = run_global(&config, &state, &cwd, &["remind"]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("提醒服务：运行中"), "stdout: {stdout}");
+    assert!(stdout.contains("#2  每天"), "stdout: {stdout}");
+    assert!(stdout.contains("上次 "), "stdout: {stdout}");
+    assert!(!stdout.contains("去看电路实验"), "stdout: {stdout}");
+
+    // Restarting the daemon in the same minute must not fire the daily reminder again.
+    let log_before = fs::read_to_string(&log).unwrap();
+    let mut child = spawn_daemon(false);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut beaten = false;
+    while Instant::now() < deadline {
+        let beat: Option<Value> = fs::read_to_string(state.join("notee/remind-daemon.json"))
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok());
+        if beat
+            .and_then(|beat| beat["heartbeat_ms"].as_u64())
+            .is_some_and(|ms| ms >= now)
+        {
+            beaten = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    let _ = child.kill();
+    let _ = child.wait_with_output().unwrap();
+    assert!(beaten, "daemon did not write remind heartbeat");
+    assert_eq!(
+        fs::read_to_string(&log).unwrap(),
+        log_before,
+        "daily reminder fired twice in the same minute"
+    );
+
+    // JSON mode emits a structured remind event when another reminder is due.
+    let mut store: Value = store;
+    store["reminders"] = serde_json::json!([
+        {
+            "id": 3,
+            "text": "交作业",
+            "kind": "daily",
+            "time": time,
+            "date": null,
+            "created_ms": now.saturating_sub(86_400_000),
+            "last_fired_minute": null,
+        }
+    ]);
+    write(&reminders_path, &serde_json::to_string(&store).unwrap());
+    let mut child = spawn_daemon(true);
+    let deadline = Instant::now() + Duration::from_secs(6);
+    let mut event = false;
+    while Instant::now() < deadline {
+        let fired = fs::read_to_string(&reminders_path)
+            .ok()
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+            .and_then(|store| {
+                store["reminders"]
+                    .as_array()
+                    .and_then(|list| list.first().cloned())
+            })
+            .is_some_and(|entry| entry["last_fired_minute"].is_i64());
+        if fired {
+            event = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    if event {
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    let _ = child.kill();
+    let output = child.wait_with_output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        event,
+        "json daemon did not consume reminder\nstdout: {stdout}"
+    );
+    let remind_event = stdout
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|value| value["event"] == "remind")
+        .unwrap_or_else(|| panic!("missing remind event in JSON output:\n{stdout}"));
+    assert_eq!(remind_event["id"], 3);
+    assert_eq!(remind_event["text"], "交作业");
+    assert_eq!(remind_event["kind"], "daily");
+    let late = remind_event["late_minutes"].as_u64().unwrap();
+    assert!((2..=3).contains(&late), "late_minutes: {late}");
+    assert_eq!(remind_event["notified"], true);
+    assert!(remind_event["schedule"].as_str().unwrap().contains(&time));
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_remind_daemon_retries_failed_notifications_and_survives_bad_registry() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    let dir = tempdir().unwrap();
+    let base = fs::canonicalize(dir.path()).unwrap();
+    let config = base.join("config");
+    let state = base.join("state");
+    let cwd = base.join("cwd");
+    fs::create_dir_all(&cwd).unwrap();
+    // A corrupt workspace registry must not stop standalone reminders.
+    write(&config.join("notee/config.json"), "{broken");
+    let bin_dir = base.join("bin");
+    fs::create_dir_all(&bin_dir).unwrap();
+    let fake = bin_dir.join("notify-send");
+    let write_notify = |exit_code: i32| {
+        fs::write(
+            &fake,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$NOTEE_TEST_NOTIFY_LOG\"\nexit {exit_code}\n"
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    write_notify(1);
+    let log = base.join("notify.log");
+    let path = format!(
+        "{}:{}",
+        bin_dir.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+
+    let now = notee_core::now_ms();
+    let missed = now.saturating_sub(2 * 60_000);
+    let local = notee_core::local_time((missed / 1000) as i64);
+    let time = format!("{:02}:{:02}", local.hour, local.minute);
+    let date = format!("{:04}-{:02}-{:02}", local.year, local.month, local.day);
+    let reminders_path = state.join("notee/reminders.json");
+    let store = serde_json::json!({
+        "version": 1,
+        "next_id": 2,
+        "reminders": [{
+            "id": 1,
+            "text": "去看电路实验",
+            "kind": "once",
+            "time": time,
+            "date": date,
+            "created_ms": now.saturating_sub(600_000),
+            "last_fired_minute": null,
+        }],
+    });
+    write(&reminders_path, &serde_json::to_string(&store).unwrap());
+
+    let spawn = || {
+        Command::new(env!("CARGO_BIN_EXE_notee"))
+            .args(["--json", "daemon"])
+            .current_dir(&cwd)
+            .env("PATH", &path)
+            .env("XDG_CONFIG_HOME", &config)
+            .env("XDG_STATE_HOME", &state)
+            .env_remove("NOTEE_ROOT")
+            .env("NOTEE_TEST_NOTIFY_LOG", &log)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let read_store = || -> Option<Value> {
+        fs::read_to_string(&reminders_path)
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+    };
+    let event_with = |stdout: &str, notified: bool| -> bool {
+        stdout
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .any(|value| value["event"] == "remind" && value["notified"] == notified)
+    };
+
+    // First tick fails to notify: the one-shot reminder must stay queued.
+    let deadline = Instant::now() + Duration::from_secs(6);
+    let mut child = spawn();
+    let mut attempted = false;
+    while Instant::now() < deadline {
+        let logged = fs::read_to_string(&log).unwrap_or_default();
+        let heartbeats = state.join("notee/remind-daemon.json").exists();
+        if logged.contains("去看电路实验")
+            && heartbeats
+            && read_store().and_then(|store| store["reminders"].as_array().map(|list| list.len()))
+                == Some(1)
+        {
+            attempted = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    if attempted {
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    let _ = child.kill();
+    let output = child.wait_with_output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        attempted,
+        "daemon did not attempt failed notification\nstdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(
+        event_with(&stdout, false),
+        "missing failed remind event:\n{stdout}"
+    );
+    assert!(
+        stderr.contains("读取工作区登记表失败") || stdout.contains("读取工作区登记表失败"),
+        "missing registry warning:\nstdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(stdout.contains("下一分钟重试"), "stdout: {stdout}");
+    assert!(stdout.contains("\"notified\":false"), "stdout: {stdout}");
+    assert!(
+        read_store().and_then(|store| store["reminders"].as_array().map(|list| list.len()))
+            == Some(1),
+        "failed notification consumed the one-shot reminder"
+    );
+
+    // Next tick succeeds: the reminder fires and is removed. Clear the log so
+    // a retry that happened right at a minute boundary in phase one cannot
+    // affect this phase's count.
+    write(&log, "");
+    write_notify(0);
+    let deadline = Instant::now() + Duration::from_secs(6);
+    let mut child = spawn();
+    let mut delivered = false;
+    while Instant::now() < deadline {
+        if read_store().and_then(|store| store["reminders"].as_array().map(|list| list.is_empty()))
+            == Some(true)
+        {
+            delivered = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    if delivered {
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    let _ = child.kill();
+    let output = child.wait_with_output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        delivered,
+        "daemon did not deliver after notify-send recovered\nstdout: {stdout}"
+    );
+    assert!(
+        event_with(&stdout, true),
+        "missing delivered remind event:\n{stdout}"
+    );
+    assert!(
+        !stdout.contains("\"notified\":false"),
+        "unexpected failed event:\n{stdout}"
+    );
+    let logged = fs::read_to_string(&log).unwrap();
+    assert_eq!(
+        logged.matches("去看电路实验").count(),
+        1,
+        "notify log: {logged}"
     );
 }

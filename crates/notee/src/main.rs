@@ -19,6 +19,7 @@ mod links;
 mod note_file;
 mod notify;
 mod quick;
+mod remind;
 mod tui;
 mod ui;
 mod workspace;
@@ -55,6 +56,15 @@ struct Cli {
 enum Command {
     /// Write a quick note in the current terminal, then file it into a collection
     Quick,
+    /// Set a reminder in one line, list reminders, or cancel one
+    #[command(
+        after_help = "Examples:\n  notee remind 17:00 去看电路实验\n  notee remind tomorrow 09:30 交作业\n  notee remind daily 08:00 吃药\n  notee remind\n  notee remind cancel 3"
+    )]
+    Remind {
+        /// 17:00 内容 | tomorrow 09:30 内容 | daily 08:00 内容 | cancel <编号>
+        #[arg(value_name = "ARGS", num_args = 0..)]
+        args: Vec<String>,
+    },
     /// Open the interactive terminal UI (workspace picker, collection overview, reader)
     Tui {
         /// Write the current workspace root here on exit (for shell integration)
@@ -192,6 +202,7 @@ fn main() -> ExitCode {
             Some(("history", daemon::run_history(root, *limit, cli.json)))
         }
         Command::Triggers => Some(("triggers", daemon::run_triggers(root, cli.json))),
+        Command::Remind { args } => Some(("remind", remind::run_remind(args, cli.json))),
         Command::Links { stdin_note } => Some((
             "links",
             links::run_links(root, stdin_note.as_deref(), cli.json),
@@ -328,6 +339,7 @@ fn execute(cli: &Cli) -> Result<Outcome, NoteeError> {
         }
         Command::Tui { .. }
         | Command::Quick
+        | Command::Remind { .. }
         | Command::Workspace { .. }
         | Command::Inspect { .. }
         | Command::Daemon { .. }
