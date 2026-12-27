@@ -327,7 +327,7 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [<command>]
 - 精简：删除内部命令 `pick-draft`（`quick` 现在在同一进程内直接完成工作区+合集选择）。
 - 测试：workspace 单元测试改为 `mark_used`/`remove_workspace`/排序；CLI 全局测试覆盖默认全部、`--root`、库内 cwd 仍默认全部、history/links/daemon 多库聚合、`workspace` 列表/增删与空登记表；契约测试新增多库 JSON 形状（`triggers`/`history`/`links`/`daemon --once`/`workspace`）；quick 单测覆盖工作区→合集流程与跳过保留草稿；TUI `cwd-file` 单测；tmux 手动验证 `tui --cwd-file` 与全局 `quick` 流程。
 
-### 7.8 独立审查修复（2026-12-25）
+### 7.8 解析与工作区修复（2026-12-25）
 
 - **解析失败不再静默消失**：`Vault::load` 收集读/解析失败文件并通过 `Vault::warnings()` 暴露；`LinkIndex` 新增 `warnings` 字段（单库 `links --json` 顶层与多库 `workspaces[]` 都带，人类输出打到 stderr）；`list_triggers`/`run_due` 把 vault warnings 并入既有 `warnings`（`triggers`/`daemon` 的 JSON 与人类输出都会显示）；TUI 列表/阅读器状态栏与触发器浮层显示解析警告。旧 `@notify` 笔记仍按严格解析跳过，但不再无声失效。nvim `links.refresh` 在笔记不在索引时先清空 extmark 命名空间，避免旧高亮残留。
 - **TUI 退出合并登记表**：`Registry::save` 改为锁文件 + 重读磁盘 + 合并本地改动（`local_added`/`local_removed`/`touched_state`）再原子写入 config 与 state；config/state 恢复 `version` 字段校验（缺失/0/1 接受，>1 拒绝，写 1）。
@@ -396,9 +396,9 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [<command>]
 - 测试：`notee-core` 单测覆盖 `py_code_flags`（fence 内、未闭合块、BOM、`@end` 空白/缩进规则）；`lsp_py` 单测覆盖虚拟文档/注入类型、关键字/保留名跳过、文件头位置映射到指令行/丢弃、非代码行诊断过滤与跨行截断、hover/definition/completion/resolve/diagnostics 映射、BOM；`crates/notee/tests/lsp.rs` 真实 basedpyright 集成测试（合并诊断、类型错误映射、`@input`/`@query` hover、补全 `upper` 与 resolve、定义跳回笔记行号、注入变量/`TypedDict` 字段定义跳到指令行、重复 `didOpen` 保留诊断、`references` 返回 `-32601`、未闭合括号诊断不落到正文行、修好清空）、降级测试（`NOTEE_PY_LSP=""`、警告只发一次、Python hover 为 null、NoteE hover 正常）、假 Python server 崩溃测试（清旧诊断并警告）与挂起启动测试（不阻塞 NoteE hover）；`nvim/tests/lsp_headless.lua` 更新 `lsp_active*` 语义（含 BOM 指令行）、fence 静默、`@py` 下真实 Python hover/completion 和未闭合块；真实 LazyVim + tmux 手动验证补全菜单/Tab 接受、hover、gd、诊断出现/消失、未闭合块补全、正文不弹补全。
 - 限制/不做：不代理 rename、签名帮助、references、documentHighlight（不转发，客户端请求得到 `-32601`）；不做跨 note 的 Python 模块解析（虚拟文件在笔记同目录以 `.md.py` 命名，只用于 LSP 内存文档）；自动 import 等需改文件头的编辑直接丢弃；`@end` 之后恢复正文；`NOTEE_PY_LSP` 里不支持 shell 引号解析；Python 服务器崩溃后需重开编辑器才会重新启动。
 
-### 7.15 独立审查修复（2026-12-28）
+### 7.15 稳定性修复（2026-12-28）
 
-- 起因：另一位 agent 独立审查了代码，按「个人项目、功能扩张期、不急于发布」的原则，本轮只修会影响日常使用的问题并把文档对齐；发布/CI/版本号等推迟。
+- 说明：按「个人项目、功能扩张期、不急于发布」的原则，本轮只修会影响日常使用的问题并把文档对齐；发布/CI/版本号等推迟。
 - 每库 daemon 锁：`workspace::try_acquire_file_lock`（`flock(LOCK_EX | LOCK_NB)`，被占用返回 `Ok(None)`）；`daemon` 的 `--once` 与常驻循环在每库 tick 前抢 `<root>/.state/daemon.lock`，被占用或加锁失败只告警并跳过该库，不退出整个 daemon；心跳改到持锁后写，只有实际评估该库的 daemon 更新 `heartbeat_ms`/`evaluated_ms`。同一库并发两个 tick 只会有一次 `fired`，不同库互不影响；README/DESIGN 原先「不要同时跑两个 daemon」的限制改为安全的自动跳过。
 - 历史不再是关键路径：`run_note` 写状态文件后 `append_history` 失败只在 stderr 告警，不影响 `RunReport`/退出码/`@trigger` 状态（原先 daemon 会把已执行成功的 trigger 当成失败、不记录状态，导致每分钟重复执行）；`append_history` 在 `.state/history.jsonl.lock` 内串行 append+trim，trim 改为超过 `500 + 50` 条才重写一次（原来稳定在 500 条后每条追加都整文件读-解析-重写），`read_history` 因此最多可能看到 500–550 条。
 - TUI/quick 终端恢复：`ui::run_terminal` 的 raw mode + alternate screen 清理抽成 `run_with_terminal_cleanup`：先装一个只做清理的 panic hook，`catch_unwind` 捕获取消展开后恢复原 hook、再清理终端并 `resume_unwind`（panic hook 在 panic 线程里不能改 hook，否则二次 panic abort），panic 信息显示在已恢复的普通屏幕上；正常返回/IO 错误也走同一清理。
@@ -427,7 +427,7 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [<command>]
 | 2026-12-27 TUI 恢复编辑（已完成） | 列表/阅读器 `e` 用 `$VISUAL`/`$EDITOR`（默认 `nvim`）编辑当前笔记；退出后自动重载并保持合集/选中/阅读器滚动；失败提示且 TUI 继续可用 |
 | 2026-12-27 LSP 实时语法检查（已完成） | `notee lsp`（stdio JSON-RPC，无额外依赖）：实时诊断全部 NoteE 语法错误、指令/双链 hover、`@`/`@property`/`@query` 补全、双链定义；解析器新增 `parse_note_errors` 多错误收集；`LinkIndex::build_with_overlays` 多 overlay；nvim 插件在库内自动启动 |
 | 2026-12-28 `@py` Python LSP 代理（已完成） | `notee lsp` 内部代理 basedpyright/pyright：虚拟 Python 文档（`@py` 块含未闭合块、注入 `@input: str` 与 `@query: list[_NoteeQueryNote]`）、行号/URI/诊断/补全编辑映射、文件头定义映射回 `@input`/`@query` 指令行、非代码行诊断过滤、`basic` 模式、后台异步启动（5 秒超时）与崩溃清理、NoteE+Python 诊断合并、请求白名单/取消/超时、缺 server 降级提示一次；nvim `lsp_active*` 覆盖 `@py` 代码行（含 BOM）；`NOTEE_PY_LSP` 覆盖/禁用 |
-| 2026-12-28 审查修复（已完成） | 每库 daemon flock（并发跳过、心跳持锁写）、历史写入降级告警 + 文件锁 + 阈值裁剪、TUI/quick panic 恢复终端、vault-index 加 ctime、安全模型与 notify 文档对齐；发布/CI/版本号暂缓 |
+| 2026-12-28 稳定性修复（已完成） | 每库 daemon flock（并发跳过、心跳持锁写）、历史写入降级告警 + 文件锁 + 阈值裁剪、TUI/quick panic 恢复终端、vault-index 加 ctime、安全模型与 notify 文档对齐；发布/CI/版本号暂缓 |
 | 以后 | 模板系统、AI 会话协议、全文搜索、`@query` 函数式查询、Web/移动端、同步适配、插件安全元数据 |
 
 明确不做（至少现在）：行内计算、实时编译、单行运行、`:ce` 执行单块、内嵌 REPL、自研编辑器、云同步服务、账号体系、Notion 式块编辑器、TUI 图谱视图、一开始做插件市场。
