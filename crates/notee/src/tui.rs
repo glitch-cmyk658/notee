@@ -102,6 +102,11 @@ struct NoteInput {
     message: String,
 }
 
+struct CollectionInput {
+    name: String,
+    message: String,
+}
+
 fn move_sel(selected: &mut usize, len: usize, delta: isize) {
     *selected = if len == 0 {
         0
@@ -137,6 +142,9 @@ struct App {
     reader: Option<ReaderState>,
     trigger_picker: Option<TriggerPicker>,
     note_input: Option<NoteInput>,
+    collection_input: Option<CollectionInput>,
+    declared_collections: BTreeSet<String>,
+    collection_warning: Option<String>,
     status: String,
     status_kind: MessageKind,
     body_height: usize,
@@ -157,13 +165,16 @@ impl App {
             reader: None,
             trigger_picker: None,
             note_input: None,
+            collection_input: None,
+            declared_collections: BTreeSet::new(),
+            collection_warning: None,
             status: String::new(),
             status_kind: MessageKind::Info,
             body_height: 20,
         };
         app.rebuild_tabs();
         app.refresh_visible(None);
-        if let Some(warning) = app.parse_warning_status() {
+        if let Some(warning) = app.warning_status() {
             app.set_status(warning, MessageKind::Warn);
         }
         app
@@ -186,14 +197,28 @@ impl App {
         self.vault = vault;
     }
 
+    fn refresh_declared_collections(&mut self) {
+        match notee_core::load_declared_collections(&self.root) {
+            Ok(names) => {
+                self.declared_collections = names.into_iter().collect();
+                self.collection_warning = None;
+            }
+            Err(error) => {
+                self.collection_warning = Some(format!("合集清单读取失败：{error}"));
+            }
+        }
+    }
+
     fn rebuild_tabs(&mut self) {
+        self.refresh_declared_collections();
         let previous = self.tabs.get(self.tab).map(|tab| tab.collection.clone());
-        let names: BTreeSet<String> = self
+        let mut names: BTreeSet<String> = self
             .vault
             .notes()
             .iter()
             .filter_map(|note| note_collection(note).map(str::to_owned))
             .collect();
+        names.extend(self.declared_collections.iter().cloned());
         let mut tabs: Vec<Tab> = names
             .into_iter()
             .map(|name| Tab {
@@ -339,6 +364,9 @@ impl App {
         if self.note_input.is_some() {
             return self.handle_note_input_key(key);
         }
+        if self.collection_input.is_some() {
+            return self.handle_collection_input_key(key);
+        }
         if self.trigger_picker.is_some() {
             return self.handle_trigger_picker_key(key);
         }
@@ -393,6 +421,14 @@ impl App {
                 self.clear_status();
                 Action::None
             }
+            KeyCode::Char('c') => {
+                self.collection_input = Some(CollectionInput {
+                    name: String::new(),
+                    message: String::new(),
+                });
+                self.clear_status();
+                Action::None
+            }
             _ => Action::None,
         }
     }
@@ -417,6 +453,67 @@ impl App {
             }
         }
         Action::None
+    }
+
+    fn handle_collection_input_key(&mut self, key: KeyEvent) -> Action {
+        let Some(mut input) = self.collection_input.take() else {
+            return Action::None;
+        };
+        match key.code {
+            KeyCode::Esc => self.clear_status(),
+            KeyCode::Enter => match self.create_collection_from_name(&input.name) {
+                Ok(()) => {}
+                Err(error) => {
+                    input.message = error.to_string();
+                    self.collection_input = Some(input);
+                }
+            },
+            _ => {
+                edit_text(&key, &mut input.name);
+                input.message.clear();
+                self.collection_input = Some(input);
+            }
+        }
+        Action::None
+    }
+
+    fn create_collection_from_name(&mut self, raw: &str) -> Result<(), NoteeError> {
+        // Existing collections (including note-derived names that exceed the
+        // creation limit) simply switch tabs without touching the manifest.
+        let existing = raw.trim();
+        let existed = !existing.is_empty()
+            && self
+                .tabs
+                .iter()
+                .any(|tab| tab.collection.as_deref() == Some(existing));
+        let name = if existed {
+            existing.to_string()
+        } else {
+            notee_core::normalize_collection_name(raw)?
+        };
+        if !existed {
+            notee_core::add_declared_collection(&self.root, &name)?;
+            self.declared_collections.insert(name.clone());
+            self.collection_warning = None;
+            self.rebuild_tabs();
+        }
+        if let Some(index) = self
+            .tabs
+            .iter()
+            .position(|tab| tab.collection.as_deref() == Some(name.as_str()))
+        {
+            self.tab = index;
+            self.selected = 0;
+            self.list_scroll = 0;
+            self.refresh_visible(None);
+        }
+        let message = if existed {
+            format!("合集已存在，已切换到：{name}")
+        } else {
+            format!("已创建合集：{name}（按 n 新建笔记）")
+        };
+        self.set_status(message, MessageKind::Info);
+        Ok(())
     }
 
     fn create_note_from_title(&mut self, title: &str) -> Result<(), NoteeError> {
@@ -654,6 +751,9 @@ impl App {
         if self.note_input.is_some() {
             self.render_note_input(frame);
         }
+        if self.collection_input.is_some() {
+            self.render_collection_input(frame);
+        }
     }
 
     fn render_note_input(&self, frame: &mut Frame) {
@@ -688,6 +788,35 @@ impl App {
         lines.push(Line::from(Span::styled(" Enter 创建 · Esc 取消", dim())));
         let height = (lines.len() as u16 + 2).min(area.height);
         draw_popup(frame, width, height, " 新建笔记 ", lines);
+    }
+
+    fn render_collection_input(&self, frame: &mut Frame) {
+        let Some(input) = &self.collection_input else {
+            return;
+        };
+        let area = frame.area();
+        let width = area.width.saturating_sub(6).clamp(40, 72).min(area.width);
+        let inner = width.saturating_sub(2) as usize;
+        let mut lines = vec![
+            Line::from(Span::styled(" 合集名：", Style::default().fg(Color::Gray))),
+            Line::from(Span::styled(
+                fit(&format!("  {}▏", input.name), inner),
+                edit_style(),
+            )),
+            Line::from(Span::styled(
+                fit(" 空合集也会保留，创建后按 n 新建笔记", inner),
+                dim(),
+            )),
+        ];
+        if !input.message.is_empty() {
+            lines.push(Line::from(Span::styled(
+                fit(&format!(" {}", input.message), inner),
+                Style::default().fg(Color::Red),
+            )));
+        }
+        lines.push(Line::from(Span::styled(" Enter 创建 · Esc 取消", dim())));
+        let height = (lines.len() as u16 + 2).min(area.height);
+        draw_popup(frame, width, height, " 新建合集 ", lines);
     }
 
     fn render_trigger_picker(&self, frame: &mut Frame) {
@@ -784,7 +913,16 @@ impl App {
         let mut lines = Vec::new();
         if self.visible.is_empty() {
             lines.push(Line::from(""));
-            lines.push(Line::from(Span::styled("  这个合集里还没有笔记", dim())));
+            let hint = if self
+                .tabs
+                .get(self.tab)
+                .is_some_and(|tab| tab.collection.is_some())
+            {
+                "  这个合集里还没有笔记（按 n 新建）"
+            } else {
+                "  未收纳里还没有笔记（按 n 新建）"
+            };
+            lines.push(Line::from(Span::styled(hint, dim())));
         } else {
             let now = now_ms();
             for (offset, &index) in self
@@ -829,7 +967,7 @@ impl App {
             Paragraph::new(Line::from(Span::styled(fit(&text, width_px), style))),
             status_area,
         );
-        let help = "←/→ 合集 j/k 选择 Enter 阅读 n 新建 t 触发器 w 工作区 q 退出";
+        let help = "←/→ 合集 j/k 选择 Enter 阅读 n 新建 c 新合集 t 触发器 w 工作区 q 退出";
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 fit(&format!(" {help}"), width_px),
@@ -851,10 +989,21 @@ impl App {
             name,
             self.visible.len()
         );
-        match self.parse_warning_status() {
+        match self.warning_status() {
             Some(warning) => format!(" {warning} ·{base}"),
             None => base,
         }
+    }
+
+    fn warning_status(&self) -> Option<String> {
+        let mut warnings = Vec::new();
+        if let Some(warning) = self.parse_warning_status() {
+            warnings.push(warning);
+        }
+        if let Some(warning) = &self.collection_warning {
+            warnings.push(warning.clone());
+        }
+        (!warnings.is_empty()).then(|| warnings.join(" · "))
     }
 
     fn render_reader(
@@ -928,7 +1077,7 @@ impl App {
 
         let (status, style) = if !self.status.is_empty() {
             (format!(" {}", self.status), message_style(self.status_kind))
-        } else if let Some(warning) = self.parse_warning_status() {
+        } else if let Some(warning) = self.warning_status() {
             (format!(" {warning}"), message_style(MessageKind::Warn))
         } else {
             (String::new(), dim())
@@ -1821,6 +1970,261 @@ mod tests {
             fs::read_to_string(app.root.join("散记.md")).unwrap(),
             "# 散记\n"
         );
+    }
+
+    #[test]
+    fn collection_input_creates_persistent_empty_collection() {
+        let (_dir, mut app) = make_app();
+        app.handle_key(key(KeyCode::Char('c')));
+        assert!(app.collection_input.is_some());
+        for ch in "新合集".chars() {
+            app.handle_key(key(KeyCode::Char(ch)));
+        }
+        app.handle_key(key(KeyCode::Enter));
+        assert!(app.collection_input.is_none());
+        assert_eq!(app.current_collection_key(), "新合集");
+        assert!(app.visible.is_empty());
+        assert!(app.status.contains("已创建合集"), "{}", app.status);
+        assert_eq!(app.collections_count(), 3);
+        assert_eq!(
+            notee_core::load_declared_collections(&app.root).unwrap(),
+            vec!["新合集".to_string()]
+        );
+
+        // An empty declared collection survives a fresh TUI session.
+        let root = app.root.clone();
+        let vault = Vault::load(&root).unwrap();
+        let mut reopened = App::new(root.clone(), vault);
+        let index = reopened
+            .tabs
+            .iter()
+            .position(|tab| tab.collection.as_deref() == Some("新合集"))
+            .expect("declared empty collection tab");
+        reopened.select_tab(index);
+        assert!(reopened.visible.is_empty());
+
+        // Creating a note inside the empty collection files it there.
+        reopened.handle_key(key(KeyCode::Char('n')));
+        for ch in "第一篇".chars() {
+            reopened.handle_key(key(KeyCode::Char(ch)));
+        }
+        reopened.handle_key(key(KeyCode::Enter));
+        assert_eq!(
+            fs::read_to_string(root.join("第一篇.md")).unwrap(),
+            "@property collection=\"新合集\"\n\n# 第一篇\n"
+        );
+        assert_eq!(reopened.visible.len(), 1);
+
+        // Re-entering an existing collection just switches to it.
+        app.handle_key(key(KeyCode::Char('c')));
+        for ch in "概念".chars() {
+            app.handle_key(key(KeyCode::Char(ch)));
+        }
+        app.handle_key(key(KeyCode::Enter));
+        assert!(app.collection_input.is_none());
+        assert_eq!(app.current_collection_key(), "概念");
+        assert!(app.status.contains("已存在"), "{}", app.status);
+        // Switching to an existing note-derived collection must not add it to
+        // the explicit list.
+        assert_eq!(
+            notee_core::load_declared_collections(&app.root).unwrap(),
+            vec!["新合集".to_string()]
+        );
+
+        // Collections added externally show up after the tabs are rebuilt.
+        notee_core::add_declared_collection(&root, "外部合集").unwrap();
+        reopened.rebuild_tabs();
+        assert!(reopened
+            .tabs
+            .iter()
+            .any(|tab| tab.collection.as_deref() == Some("外部合集")));
+    }
+
+    #[test]
+    fn collection_input_validates_names_and_reports_corrupt_list() {
+        let (_dir, mut app) = make_app();
+        app.handle_key(key(KeyCode::Char('c')));
+        app.handle_key(key(KeyCode::Enter));
+        assert!(app
+            .collection_input
+            .as_ref()
+            .unwrap()
+            .message
+            .contains("不能为空"));
+        for ch in "未收纳".chars() {
+            app.handle_key(key(KeyCode::Char(ch)));
+        }
+        app.handle_key(key(KeyCode::Enter));
+        assert!(app
+            .collection_input
+            .as_ref()
+            .unwrap()
+            .message
+            .contains("保留"));
+        app.handle_key(key(KeyCode::Esc));
+        assert!(app.collection_input.is_none());
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("vault");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join(".notee"), "").unwrap();
+        fs::write(root.join("a.md"), "# A\n").unwrap();
+        fs::write(
+            root.join("b.md"),
+            "@property collection=\"已有合集\"\n\n# B\n",
+        )
+        .unwrap();
+        fs::write(root.join(".notee-collections.json"), "{broken").unwrap();
+        let vault = Vault::load(&root).unwrap();
+        let mut app = App::new(root, vault);
+        assert!(
+            app.default_list_status().contains("合集清单读取失败"),
+            "{}",
+            app.default_list_status()
+        );
+        app.handle_key(key(KeyCode::Char('c')));
+        for ch in "已有合集".chars() {
+            app.handle_key(key(KeyCode::Char(ch)));
+        }
+        app.handle_key(key(KeyCode::Enter));
+        assert!(app.collection_input.is_none());
+        assert_eq!(app.current_collection_key(), "已有合集");
+        assert!(app.collection_warning.is_some());
+
+        app.handle_key(key(KeyCode::Char('c')));
+        for ch in "学习".chars() {
+            app.handle_key(key(KeyCode::Char(ch)));
+        }
+        app.handle_key(key(KeyCode::Enter));
+        assert!(app.collection_input.is_some());
+        let message = &app.collection_input.as_ref().unwrap().message;
+        assert!(
+            message.contains("损坏") && message.contains(".notee-collections.json"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn collection_input_switches_existing_long_name_but_rejects_new_overlong() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("vault");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join(".notee"), "").unwrap();
+        let long = "长".repeat(61);
+        fs::write(
+            root.join("long.md"),
+            format!("@property collection=\"{long}\"\n\n# 长\n"),
+        )
+        .unwrap();
+        let vault = Vault::load(&root).unwrap();
+        let mut app = App::new(root, vault);
+        assert_eq!(app.current_collection_key(), long);
+        app.handle_key(key(KeyCode::Char('c')));
+        for ch in long.chars() {
+            app.handle_key(key(KeyCode::Char(ch)));
+        }
+        app.handle_key(key(KeyCode::Enter));
+        assert!(
+            app.collection_input.is_none(),
+            "existing long collection should switch: {:?}",
+            app.collection_input.as_ref().map(|input| &input.message)
+        );
+        assert_eq!(app.current_collection_key(), long);
+        assert!(!notee_core::collections_path(&app.root).exists());
+
+        app.handle_key(key(KeyCode::Char('c')));
+        for ch in "另".repeat(61).chars() {
+            app.handle_key(key(KeyCode::Char(ch)));
+        }
+        app.handle_key(key(KeyCode::Enter));
+        assert!(app
+            .collection_input
+            .as_ref()
+            .unwrap()
+            .message
+            .contains("太长"));
+        assert!(!notee_core::collections_path(&app.root).exists());
+    }
+
+    #[test]
+    fn session_persists_empty_collection_tab() {
+        let (dir, root) = temp_vault();
+        let config = dir.path().join("config/notee/config.json");
+        let state = dir.path().join("state/notee/state.json");
+        let mut registry = Registry::load_at(config.clone(), state.clone()).unwrap();
+        registry.add_workspace(&root);
+        registry.save().unwrap();
+
+        let mut session = Session::new(
+            Registry::load_at(config.clone(), state.clone()).unwrap(),
+            Some(root.clone()),
+        )
+        .unwrap();
+        {
+            let app = session.vault.as_mut().unwrap();
+            app.handle_key(key(KeyCode::Char('c')));
+            for ch in "空合集".chars() {
+                app.handle_key(key(KeyCode::Char(ch)));
+            }
+            app.handle_key(key(KeyCode::Enter));
+            assert_eq!(app.current_collection_key(), "空合集");
+            assert!(app.visible.is_empty());
+        }
+        session.finish();
+        session.registry.save().unwrap();
+        let saved = Registry::load_at(config, state).unwrap();
+        assert_eq!(saved.last_collection(&root).as_deref(), Some("空合集"));
+        assert_eq!(
+            saved
+                .entries()
+                .iter()
+                .find(|e| e.path == root)
+                .unwrap()
+                .collections,
+            Some(3)
+        );
+
+        let reopened = Session::new(saved, Some(root)).unwrap();
+        let app = reopened.vault.as_ref().unwrap();
+        assert_eq!(app.current_collection_key(), "空合集");
+        assert!(app.visible.is_empty());
+    }
+
+    #[test]
+    fn collection_names_with_quotes_roundtrip_into_notes() {
+        let (_dir, mut app) = make_app();
+        let name = "学习 \"数学\" \\ 合集";
+        app.handle_key(key(KeyCode::Char('c')));
+        for ch in name.chars() {
+            app.handle_key(key(KeyCode::Char(ch)));
+        }
+        app.handle_key(key(KeyCode::Enter));
+        assert!(app.collection_input.is_none());
+        assert_eq!(app.current_collection_key(), name);
+        app.handle_key(key(KeyCode::Char('n')));
+        for ch in "引号笔记".chars() {
+            app.handle_key(key(KeyCode::Char(ch)));
+        }
+        app.handle_key(key(KeyCode::Enter));
+        assert_eq!(
+            fs::read_to_string(app.root.join("引号笔记.md")).unwrap(),
+            "@property collection=\"学习 \\\"数学\\\" \\\\ 合集\"\n\n# 引号笔记\n"
+        );
+
+        let vault = Vault::load(&app.root).unwrap();
+        let mut reopened = App::new(app.root.clone(), vault);
+        let names: Vec<String> = reopened
+            .tabs
+            .iter()
+            .filter_map(|tab| tab.collection.clone())
+            .collect();
+        assert!(names.contains(&name.to_string()), "{names:?}");
+        assert!(
+            !names.iter().any(|entry| entry.contains("\\\"")),
+            "{names:?}"
+        );
+        reopened.restore_collection(Some(name));
+        assert_eq!(reopened.visible.len(), 1);
     }
 
     #[test]

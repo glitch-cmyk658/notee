@@ -151,6 +151,19 @@ fn parser_accepts_quoted_values_with_spaces() {
 }
 
 #[test]
+fn parser_unescapes_quoted_values() {
+    let doc = parse_note(
+        "@property collection=\"学习 \\\"数学\\\" \\\\ 合集\" tag=\"a\\tb\",\"c\\nd\"\n",
+    )
+    .unwrap();
+    assert_eq!(
+        doc.property.collection.as_deref(),
+        Some("学习 \"数学\" \\ 合集")
+    );
+    assert_eq!(doc.property.tags, vec!["a\tb", "c\nd"]);
+}
+
+#[test]
 fn run_simple_note_writes_state() {
     let dir = tempdir().unwrap();
     let root = dir.path();

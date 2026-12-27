@@ -263,8 +263,8 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [<command>]
 ### 7.2 TUI 与随手记（v0.3，2026-12-23 已实现）
 
 - 入口：`notee tui [--root DIR] [--cwd-file PATH]`；库根取 `--root` → `NOTEE_ROOT` → cwd 祖先含 `.notee`，命中时直接进库，否则打开工作区选择页（见 §7.6）。`--cwd-file` 在退出时若当前有打开的库则写入其根路径（供 shell 包装实现退出后留在工作区目录，见 §7.7）。`--json` 错误格式与其他命令一致。
-- 布局：顶部合集 tab（按 `@property collection` 分组，末尾 `未收纳`）；卡片列表（标题、标签、相对 mtime、正文预览）；底部状态行 + 帮助行。列表按 mtime 倒序，处理同名以路径排序。
-- 列表键位：`←/→/h/l`（`Tab`/`Shift+Tab`）切换合集；`t` 打开触发器浮层（列出全库 `@trigger`：状态、下次运行、标题、表达式，按下次运行时间升序；`j/k`/方向键选择，`g/G` 首尾，`Enter` 打开对应笔记的阅读器，`r` 刷新，`Esc`/`q` 关闭；浮层底部显示所选笔记相对路径与提示信息）；`j/k` 或方向键选择；`g/G` 首尾；`Enter` 只读阅读器；`n` 弹出标题输入框新建笔记（放当前合集 tab；在 `未收纳` tab 则不写 `@property`；复用 `note_file` 的文件名清洗、`-2` 重名唯一化与 `escape_property_value`；只写 `# 标题` 骨架，不自研编辑器）；`w` 打开工作区选择页；`q` 退出。
+- 布局：顶部合集 tab（按 `@property collection` 分组，并合并 TUI 显式创建的空合集，见 §7.11；末尾 `未收纳`）；卡片列表（标题、标签、相对 mtime、正文预览）；底部状态行 + 帮助行。列表按 mtime 倒序，处理同名以路径排序。
+- 列表键位：`←/→/h/l`（`Tab`/`Shift+Tab`）切换合集；`t` 打开触发器浮层（列出全库 `@trigger`：状态、下次运行、标题、表达式，按下次运行时间升序；`j/k`/方向键选择，`g/G` 首尾，`Enter` 打开对应笔记的阅读器，`r` 刷新，`Esc`/`q` 关闭；浮层底部显示所选笔记相对路径与提示信息）；`j/k` 或方向键选择；`g/G` 首尾；`Enter` 只读阅读器；`n` 弹出标题输入框新建笔记（放当前合集 tab；在 `未收纳` tab 则不写 `@property`；复用 `note_file` 的文件名清洗、`-2` 重名唯一化与 `escape_property_value`；只写 `# 标题` 骨架，不自研编辑器）；`c` 弹出合集名输入框创建合集并切到该 tab（见 §7.11）；`w` 打开工作区选择页；`q` 退出。
 - 阅读器（只读）：`j/k`、`PgUp/PgDn`（或 `u`/`d`）、`g/G` 滚动；按显示宽度自动换行（中文宽度用 unicode-width）；内容不足一屏时滚动键在状态行提示「整篇笔记已全部显示，无需滚动」，滚到边界时提示「已在顶部」/「已到底部」；`[[...]]` 高亮，状态栏显示链接数；`t`/`w` 可用，`q`/`Esc` 回列表。阅读器不提供链接跳转、搜索或外部编辑（2026-12-25 精简）。
 - 语法高亮（阅读器）：Markdown 标题（`#` 标记暗灰，1–6 级不同颜色加粗）、围栏代码块、行内代码、粗体/斜体/删除线、引用、列表与任务标记、指令；`@py ... @end` 及 python 围栏代码块用轻量词法高亮（关键字/字符串/跨行三引号/注释/数字，无额外依赖）。链接样式优先于其它高亮；逐字符换行保留 `line_rows`。
 - Rust 核心链接模块：`notee_core::links` 提供 `parse_wikilink` / `parse_line_links` / `parse_links` / `headings` / `find_heading`，以及 `Vault::resolve_link`（方案 A）、`Vault::backlinks`；`notee_core::link_index` 提供面向编辑器的 `LinkIndex`（标题/合集/标题锚点/解析/反链/统计/lookup 与 overlay）；带解析、多义、本地标题、索引与 overlay 单元测试。
@@ -350,6 +350,16 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [<command>]
 - 已知限制：一次性提醒只存本地日期 + `HH:MM`（不存具体 occurrence）；在 DST 秋季回拨的重复小时（例如 01:30 出现两次）里，用无前缀形式在该小时第二次经过时新建的 `01:30` 提醒会按第一次 01:30 计算而立即到期一次（仅影响有 DST 的时区；本机 Asia/Shanghai 无此问题）。
 - 文档/测试：README 新增「一行提醒（remind）」章节与 CLI/JSON 说明，DESIGN §5/§7.10，playground `guide.md`/`reference.md` 同步；core 单测覆盖时间解析、今天/明天/每天解析、相对计划文案、本地日期跨月/跨年、每天只触发一次/补最近一次、创建时刻去重、一次性迟到/移除、编号不重用；CLI 测试覆盖无库环境下 add/list/cancel、编号稳定、错误输入、`--json` 后置、提醒文件损坏、心跳新鲜/过期/未来/损坏、真实 daemon 在无工作区下投递一次性与每天提醒（假 `notify-send`、补发文案、每天不重复、JSON 事件）、通知失败保留提醒并在恢复后重试成功（同时覆盖工作区登记表损坏时 daemon 仍投递提醒）；契约测试固定 `remind --json` 形状。
 
+### 7.11 TUI 创建合集（2026-12-27）
+
+- 起因：合集此前完全由笔记的 `@property collection` 派生，没有“空合集”的概念；TUI 只有 `n` 新建笔记，没法起一个新合集，只能先在别处（`quick`/nvim）建带合集的笔记或手写 `@property`。
+- 数据：库根新增显式合集清单 `.notee-collections.json`（`{"version":1,"collections":["…"]}`，原子写）。缺文件视为空；读取时 trim、去重并过滤空项、保留名 `未收纳` 与控制字符；JSON 损坏或 `version > 1` 返回错误，不静默覆盖原文件。合集集合 = 笔记里的 `@property collection` ∪ 显式清单；有笔记的合集仍以笔记为准，显式清单只负责让空合集存在（也保留删掉最后一篇笔记后的合集名）。隐藏文件不参与 `Vault` 扫描与 `@query`。`notee_core::collections` 提供 `collections_path`、`normalize_collection_name`、`load_declared_collections`、`save_declared_collections`、`add_declared_collection` 与 `COLLECTIONS_FILE`/`INBOX_COLLECTION_NAME`。
+- TUI 列表按 `c` 弹出合集名输入框（`Enter` 创建、`Esc` 取消）。新建时可输入的名字 trim 后不能为空、不能是 `未收纳`、不能含换行/控制字符、最多 60 个字符（已有笔记派生/清单中的超长名字仍允许通过 `c` 切换）；同名合集已存在时（无论是笔记派生还是显式清单）直接切换并提示「合集已存在，已切换到：…」，不写清单文件；只有新建合集才写入清单、重建 tabs 并切到该合集，状态栏提示「已创建合集：X（按 n 新建笔记）」。空合集的列表提示「这个合集里还没有笔记（按 n 新建）」，在里面按 `n` 新建的笔记照常写入 `@property collection="X"`。空合集在退出重开 TUI 后仍在，上次停留的合集通过登记表 `last_collection` 恢复。每次 `rebuild_tabs`（启动、新建笔记、打开触发器笔记等）会重新读取清单以吸收外部改动；清单损坏时状态栏/阅读器显示「合集清单读取失败：…」（与笔记解析警告合并显示），此时按 `c` 创建新合集会在弹窗内报错并保留输入、不覆盖原文件（切到已有笔记派生合集不受影响）。
+- 其它读取方：`quick` 的 `existing_collections` 合并显式清单，所以 quick 收纳时也能选到 TUI 创建的空合集；`workspace::vault_meta`（`notee workspace`/选择页的合集计数）同样合并显式清单（清单损坏时降级为只算笔记合集）。nvim 插件与 `notee links` 统计仍只按笔记统计合集（不显示空合集，不改变既有契约）。
+- 相关修复：parser 的 `unquote` 之前没有按 §2 约定把 `\"` 还原成 `"`（会保留反斜杠），带引号的合集名经 `escape_property_value` 写入笔记后再解析会变成不同的名字、多出一个合集 tab；现已还原 `\"`，并加 core 测试 `parser_unescapes_quoted_values` 与 TUI 往返测试。
+- 测试：core `collections` 单测（缺文件、规范化/幂等、拒绝空名/保留名/控制字符/超长名、损坏或未来版本报错且不覆盖、加载时清理空项/重复项/保留名/控制字符/超长项、损坏错误带文件名与原因）；TUI 单测（`c` 创建空合集并切 tab、写清单、重开仍在、空合集内 `n` 新建带 `@property`、同名切换且不写清单、外部改动重建 tabs 可见、空/保留名弹窗报错、损坏清单状态栏与弹窗错误、会话退出/重开恢复空合集 tab、带引号/反斜杠合集名往返）；quick 合集选择包含显式空合集并能实际收纳进去；workspace `vault_meta` 合并显式清单计数；tmux 实机验证创建空合集→里面新建笔记→退出重开仍在、损坏清单与目录只读时的错误保留输入且不覆盖文件、带引号名字不分裂合集。
+- 已知限制：显式清单的读-改-写没有文件锁（`load → push → save`），单用户桌面顺序操作没问题；两个进程恰好同时创建不同合集时可能丢失其中一个名字（文件不会损坏）。TUI 只在重建 tabs 时重读清单，空闲期间外部改动要重启或触发一次重建才显示。合集名上限按字符数（60）而非终端显示宽度计；tab 栏本身不截断/滚动（既有行为），很长的合集名会把后面的 tab 挤出屏幕。
+
 ## 8. 路线图
 
 | 版本 | 内容 |
@@ -366,6 +376,7 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [<command>]
 | 2026-12-25 TUI 新建（已完成） | 工作区选择页 `a` 新建/添加工作区（`~`/相对路径、缺目录递归创建、缺 `.notee` 自动补标记，登记并打开）；列表 `n` 弹窗输入标题在当前合集/未收纳新建笔记（抽出 `note_file` 复用 quick 的文件名清洗/唯一化）；`prepare_workspace` 共享给 CLI `workspace add` |
 | 2026-12-27 命令分层与触发器可靠性（已完成） | 隐藏内部机器接口（`inspect`/`links`/`--json`/`--cwd-file`/`daemon --once`）、移除 `--last`、裸 `notee` 开 TUI；`triggers` 显示 daemon 心跳与上次结果；`run --notify` 提前试通知；daemon 写心跳并补发 24h 内错过的最近一次触发 |
 | 2026-12-27 一行提醒（已完成） | `notee remind 17:00 内容` / `tomorrow` / `daily` / 列表 / `cancel <编号>`；全局提醒文件与独立心跳；daemon 投递并补发最近一次；不依赖笔记库/工作区 |
+| 2026-12-27 TUI 创建合集（已完成） | 列表 `c` 输入名字创建合集并切过去；空合集持久化在库根 `.notee-collections.json`；`quick` 合集选择与 `workspace` 计数合并空合集 |
 | 以后 | 模板系统、AI 会话协议、全文搜索、`@query` 函数式查询、Web/移动端、同步适配、插件安全元数据 |
 
 明确不做（至少现在）：行内计算、实时编译、单行运行、`:ce` 执行单块、内嵌 REPL、自研编辑器、云同步服务、账号体系、Notion 式块编辑器、TUI 图谱视图、一开始做插件市场。
@@ -374,7 +385,7 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [<command>]
 
 当前 `cargo test --workspace` 覆盖：
 
-- 解析器：块/元数据/标题/查询/输入/触发器/输出的解析，引号与空格值，围栏代码块和 `\@` 转义，未知指令/未闭合块/非法 cron/非法输出路径等的行号报错。
+- 解析器：块/元数据/标题/查询/输入/触发器/输出的解析，引号与空格值及 `\"`/`\\`/`\n`/`\t` 转义，围栏代码块和 `\@` 转义，未知指令/未闭合块/非法 cron/非法输出路径等的行号报错。
 - 执行：简单运行、多块共享上下文、traceback 行号映射、`@input` 默认值/覆盖/缺失/未知、`@query` 过滤排序与注入字段（含隐藏目录/`.state`/`node_modules` 排除）、语法错误阻止所有块执行（`check` 不执行）、`@output` 仅成功时原子写入、超时杀进程并记录状态、后台孙进程继承 stdout/stderr 时仍立即返回；Vault 缓存命中/失效/损坏重建/删除清理。
 - 调度与历史：cron 字段/列表/范围/步长/周日别名/日周 OR 语义与错误信息；`next_run_ms`（每分钟 cron、本地每天、不可能日期 9 年上限）；本地时间格式；触发器状态往返/损坏/空文件容错；内容指纹；`run_due` 同分钟去重、下分钟再次触发、默认 `@input` 注入、缺默认值跳过并告警、`at` 一次性且改内容重新武装、`every day`/`impossible cron` 列表状态；手动/定时/失败历史记录、执行前错误不记录、500 条截断、坏行跳过、输出截断；无 `@py` 提醒笔记直接成功；daemon 对每次定时触发调用 `notify-send`（假命令记录参数、手动 run 不通知）；通知正文（stdout 首行/输出文件回退/`定时提醒 · <trigger>`/失败与执行前错误文案）。
 - 一行提醒：`notee_core::remind` 单测（`HH:MM` 解析、今天/明天/每天相对日期与文案、每天提醒创建时刻守卫/只触发一次/补最近一次、一次性提醒迟到后移除/未来不触发、编号不重用）；CLI 覆盖无库环境 add/list/cancel 与错误输入、损坏提醒文件、服务心跳新鲜/过期/未来/损坏、真实 daemon 无工作区投递提醒（假 notify-send、补发文案、同分钟不重复、`--json` `remind` 事件）；契约测试固定 `remind --json` 键集合。
@@ -382,7 +393,7 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [<command>]
 - CLI：`run --json --input`、`check` 静默成功/语法错误退出码与 stderr、运行失败转发 stdout/stderr、缺失输入的结构化错误、`inspect --json` 元数据字段与不执行保证/错误结构化；`daemon --once --json` 触发与同分钟不重复、`history --json` 含定时/手动来源、`triggers --json` 状态与下次运行、三者人类输出；`--help` 隐藏内部接口与无子命令非交互报错、`triggers` 心跳状态/上次结果、`run --notify`、真实 daemon 进程借旧心跳补发并刷新心跳。
 - Rust 链接索引：`LinkIndex` 的方案 A 解析（文件名/标题兜底/歧义/本地标题/缺标题）、`lookup` 映射、backlinks 排序、统计与 collections 分组、overlay 覆盖（含不存在的 draft 路径、宽松解析、不写盘不污染缓存）、越界拒绝；`Vault` 哈希查询表；`notee links` JSON 契约与 human 错误；`scripts/check.sh` 串联全部检查。
 - nvim 插件（`nvim/tests/headless.lua`、`nvim/tests/run_headless.lua`、`nvim/tests/complete_headless.lua`）：链接解析（经 Rust `notee links`：文件名优先/标题兜底/歧义/缺失/本地标题）、extmark 高亮、`<CR>` 跳转与标题锚点、`n` 新建（不归类/已有合集/新建合集、`@property` 写入与跳转行号）、反向链接浮窗与 `<CR>` 跳转；`link_stats` 统计与 `open_stats` 浮窗；未保存 buffer overlay 链接/本地标题/坏链与不污染磁盘索引；命令 `NoteeRun`/`NoteeCheck`/`NoteeClear`、输出分屏、语法错误 quickfix、`ce`/`ck`/`co`/`links` 缩写注册；补全上下文解析、文件名候选与重名目录提示、已有 `]]`/锚点保留、标题候选与当前笔记标题、空格归一化、自动补 `]]` 标记、blink adapter 返回值；`line_links` 与 marksman 诊断过滤（只过滤已解析链接的误报，坏链保留）；`required_inputs`/`inspect` 消费 CLI JSON、无 blink 时不安装插入键位、`LspAttach` 后两层 schedule 重挂且 `CursorMoved` 不再重挂键位。真实终端里的 `:ce`/`:ck`/`:co`、输入提示、补全菜单与 Tab 接受、↑/↓ 只选不写、marksman 误报消失、LazyVim 键位和 tmux 交互另做手动验证。
-- Rust TUI / quick（`cargo test --workspace`）：TUI 纯函数（宽度截断、预览提取、阅读器换行/标题滚动、语法高亮分类与样式优先级）；工作区登记表读写/去重/排序、`prepare_workspace`（缺目录/缺标记/非目录）、`mark_used`/`remove_workspace`、计数；恢复上次合集（含未收纳）、`t` 触发器浮层（排序、刷新、空库、打开对应笔记、阅读器内可用）、`w` 键与阅读器优先级、选择页导航/退出/`a` 输入校验、`n` 输入新建笔记（当前合集/未收纳/空标题报错/取消）、`Session` 打开库/新建并登记工作区/切回工作区/持久化上次合集、`cwd-file` 写入；`note_file` 合集写入与重名唯一化；quick 草稿标题与文件名清洗（跳过 `@` 指令）、`@property` 写入与保留已有合集、同名唯一化、空草稿拒绝、工作区→合集选择流程与跳过保留草稿、非交互终端下 `quick` 明确报错且不改动草稿；tmux 手动验证工作区选择页、`w`/`Esc` 切换、恢复上次合集、触发器浮层、全局 TUI 启动、合集切换、阅读器滚动/语法高亮、当前终端内的 `quick` 编辑/自动保存/退出后选工作区与合集流程、用户自身 nvim 配置加载与自动保存。playground `welcome.md` 为全部功能的「操作 / 预期」用例手册（含定时触发与历史用例）。
+- Rust TUI / quick（`cargo test --workspace`）：TUI 纯函数（宽度截断、预览提取、阅读器换行/标题滚动、语法高亮分类与样式优先级）；工作区登记表读写/去重/排序、`prepare_workspace`（缺目录/缺标记/非目录）、`mark_used`/`remove_workspace`、计数；恢复上次合集（含未收纳）、`t` 触发器浮层（排序、刷新、空库、打开对应笔记、阅读器内可用）、`w` 键与阅读器优先级、选择页导航/退出/`a` 输入校验、`n` 输入新建笔记（当前合集/未收纳/空标题报错/取消）、`c` 输入创建合集（空合集持久化与重开保留、清单写入、空合集内新建笔记、同名切换、空名/保留名报错、损坏清单状态与弹窗错误）、`Session` 打开库/新建并登记工作区/切回工作区/持久化上次合集、`cwd-file` 写入；`note_file` 合集写入与重名唯一化；quick 草稿标题与文件名清洗（跳过 `@` 指令）、`@property` 写入与保留已有合集、同名唯一化、空草稿拒绝、工作区→合集选择流程与跳过保留草稿、非交互终端下 `quick` 明确报错且不改动草稿；tmux 手动验证工作区选择页、`w`/`Esc` 切换、恢复上次合集、触发器浮层、全局 TUI 启动、合集切换、阅读器滚动/语法高亮、当前终端内的 `quick` 编辑/自动保存/退出后选工作区与合集流程、用户自身 nvim 配置加载与自动保存。playground `welcome.md` 为全部功能的「操作 / 预期」用例手册（含定时触发与历史用例）。
 - v0.4 手动验证：playground 中实际运行 `notee triggers`、临时 `notee daemon --root`、`notee history`；主库 systemd 用户服务 `notee-daemon.service` 启动并检查日志与 `triggers` 心跳；`trigger-demo` 按分钟触发与历史追加。
 
 提交前检查：直接运行 `./scripts/check.sh`（依次执行 `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`、`cargo build --workspace` 以及下面的 headless 测试）。手动分步执行：

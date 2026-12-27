@@ -254,6 +254,7 @@ fn unquote(raw: &str, line: usize) -> Result<String, ParseError> {
                     'n' => out.push('\n'),
                     't' => out.push('\t'),
                     '\\' => out.push('\\'),
+                    '"' => out.push('"'),
                     other => {
                         out.push('\\');
                         out.push(other);

@@ -87,6 +87,10 @@ fn existing_collections(root: &Path) -> Vec<String> {
             }
         }
     }
+    // Collections explicitly created from the TUI may have no notes yet.
+    if let Ok(declared) = notee_core::load_declared_collections(root) {
+        names.extend(declared);
+    }
     names.into_iter().collect()
 }
 
@@ -604,6 +608,7 @@ mod tests {
             )
             .unwrap();
         }
+        notee_core::add_declared_collection(&b, "空合集").unwrap();
         let draft_file = dir.path().join("draft.md");
         fs::write(&draft_file, "# 新笔记\n正文\n").unwrap();
         let workspaces = vec![workspace_entry(&a), workspace_entry(&b)];
@@ -622,7 +627,10 @@ mod tests {
         ));
         assert_eq!(picker.mode, PickMode::Collection);
         assert_eq!(picker.root.as_deref(), Some(b.as_path()));
-        assert_eq!(picker.collections, vec!["工作".to_string()]);
+        assert_eq!(
+            picker.collections,
+            vec!["工作".to_string(), "空合集".to_string()]
+        );
         assert!(matches!(
             handle_picker_key(key(KeyCode::Char('h')), &mut picker),
             PickResult::StillRunning
@@ -643,6 +651,41 @@ mod tests {
         ));
         assert_eq!(picker.filed_root.as_deref(), Some(a.as_path()));
         assert!(a.join("新笔记.md").exists());
+        assert!(!draft_file.exists());
+    }
+
+    #[test]
+    fn picker_files_draft_into_declared_empty_collection() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("a");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join(".notee"), "").unwrap();
+        notee_core::add_declared_collection(&root, "空合集").unwrap();
+        let draft_file = dir.path().join("draft.md");
+        fs::write(&draft_file, "# 新笔记\n正文\n").unwrap();
+        let mut picker = Picker::new(
+            None,
+            vec![workspace_entry(&root)],
+            Some(root.clone()),
+            "# 新笔记\n正文\n",
+            draft_file.clone(),
+        );
+        assert_eq!(picker.mode, PickMode::Workspace);
+        assert!(matches!(
+            handle_picker_key(key(KeyCode::Enter), &mut picker),
+            PickResult::StillRunning
+        ));
+        assert_eq!(picker.mode, PickMode::Collection);
+        assert_eq!(picker.collections, vec!["空合集".to_string()]);
+        assert_eq!(picker.selected, 0);
+        assert!(matches!(
+            handle_picker_key(key(KeyCode::Enter), &mut picker),
+            PickResult::Filed
+        ));
+        assert_eq!(
+            fs::read_to_string(root.join("新笔记.md")).unwrap(),
+            "@property collection=\"空合集\"\n\n# 新笔记\n正文\n"
+        );
         assert!(!draft_file.exists());
     }
 

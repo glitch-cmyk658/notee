@@ -434,13 +434,17 @@ pub fn default_state_dir() -> Result<PathBuf, NoteeError> {
 /// Note count and distinct collection count for an existing vault.
 pub fn vault_meta(root: &Path) -> Option<(usize, usize)> {
     let vault = Vault::load(root).ok()?;
-    let collections: BTreeSet<&str> = vault
+    let mut collections: BTreeSet<String> = vault
         .notes()
         .iter()
         .filter_map(|n| n.collection.as_deref())
         .map(str::trim)
         .filter(|c| !c.is_empty())
+        .map(str::to_string)
         .collect();
+    if let Ok(declared) = notee_core::load_declared_collections(root) {
+        collections.extend(declared);
+    }
     Some((vault.notes().len(), collections.len()))
 }
 
@@ -706,6 +710,21 @@ mod tests {
             "@property collection=\"学习\"\n\n# A\n\n正文\n",
         )
         .unwrap();
+    }
+
+    #[test]
+    fn vault_meta_counts_declared_empty_collections() {
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("vault");
+        make_vault(&root);
+        assert_eq!(vault_meta(&root), Some((1, 1)));
+        notee_core::add_declared_collection(&root, "空合集").unwrap();
+        assert_eq!(vault_meta(&root), Some((1, 2)));
+        // Declaring a collection that notes already provide does not double count.
+        notee_core::add_declared_collection(&root, "学习").unwrap();
+        assert_eq!(vault_meta(&root), Some((1, 2)));
+        fs::write(root.join(".notee-collections.json"), "{broken").unwrap();
+        assert_eq!(vault_meta(&root), Some((1, 1)));
     }
 
     fn paths(dir: &Path) -> (PathBuf, PathBuf) {

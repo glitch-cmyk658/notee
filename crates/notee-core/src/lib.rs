@@ -1,4 +1,5 @@
 pub mod ast;
+pub mod collections;
 pub mod daemon;
 pub mod error;
 pub mod exec;
@@ -12,6 +13,11 @@ pub mod schedule;
 pub mod vault;
 
 pub use ast::*;
+pub use collections::{
+    add_declared_collection, collections_path, load_declared_collections,
+    normalize_collection_name, save_declared_collections, CollectionList, COLLECTIONS_FILE,
+    COLLECTIONS_FORMAT_VERSION, INBOX_COLLECTION_NAME,
+};
 pub use daemon::{
     list_triggers, run_due, run_due_since, ScheduleOptions, TickReport, TriggerInfo, TriggerList,
     TriggerRun, CATCHUP_WINDOW_MS,
