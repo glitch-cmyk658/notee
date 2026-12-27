@@ -39,6 +39,10 @@ pub struct IndexedNote {
     pub stem: String,
     pub title: String,
     pub collection: Option<String>,
+    /// Tags from `@property`; kept for editor completion only and not part of
+    /// the pinned `links --json` contract.
+    #[serde(skip)]
+    pub tags: Vec<String>,
     pub headings: Vec<HeadingItem>,
     /// First two prose lines after the title (same text used by hover).
     pub preview: Vec<String>,
@@ -129,9 +133,22 @@ impl LinkIndex {
     /// (unsaved changes). The override is in-memory only and never touches the
     /// on-disk vault cache.
     pub fn build_with_overlay(root: &Path, note: &Path, text: &str) -> Result<Self, NoteeError> {
-        let vault = Vault::load(root)?;
-        let abs_path = resolve_overlay_path(vault.root(), note)?;
-        let vault = vault.with_overlay(&abs_path, text);
+        Self::build_with_overlays(root, &[(note.to_path_buf(), text.to_string())])
+    }
+
+    /// Build the index with several notes' text overridden by editor buffers
+    /// (unsaved changes). Used by the language server, which can have multiple
+    /// notes with unsaved edits at once.
+    pub fn build_with_overlays(
+        root: &Path,
+        notes: &[(PathBuf, String)],
+    ) -> Result<Self, NoteeError> {
+        let mut vault = Vault::load(root)?;
+        let root_abs = vault.root().to_path_buf();
+        for (note, text) in notes {
+            let abs_path = resolve_overlay_path(&root_abs, note)?;
+            vault = vault.with_overlay(&abs_path, text);
+        }
         Ok(Self::from_vault(&vault))
     }
 
@@ -279,6 +296,7 @@ impl LinkIndex {
                 stem,
                 title: note.title.clone(),
                 collection: note.collection.clone(),
+                tags: note.tags.clone(),
                 headings: headings(&note.text)
                     .into_iter()
                     .map(|(line, text)| HeadingItem { line, text })

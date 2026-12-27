@@ -36,7 +36,9 @@ pub use links::{
     find_heading, headings, parse_line_links, parse_links, parse_wikilink, Backlink,
     LinkOccurrence, LinkResolution, LinkSpan, ResolutionStatus, WikiLink,
 };
-pub use parser::{note_title, parse_note, parse_note_lenient, ParseError};
+pub use parser::{
+    directive_lines, note_title, parse_note, parse_note_errors, parse_note_lenient, ParseError,
+};
 pub use remind::{
     due_reminders, mark_fired, parse_remind_words, schedule_label, DueReminder, NewReminder,
     Reminder, ReminderKind, ReminderStore, REMINDER_FORMAT_VERSION,

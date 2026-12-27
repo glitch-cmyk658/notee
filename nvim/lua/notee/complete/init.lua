@@ -153,6 +153,118 @@ function M.active(buf)
   return M.active_at(buf)
 end
 
+local function fence_open(line)
+  local spaces, rest = line:match("^( *)(.*)$")
+  if #spaces > 3 or rest == "" then
+    return nil
+  end
+  local ch = rest:sub(1, 1)
+  if ch ~= "`" and ch ~= "~" then
+    return nil
+  end
+  local count = 0
+  while rest:sub(count + 1, count + 1) == ch do
+    count = count + 1
+  end
+  if count < 3 then
+    return nil
+  end
+  if ch == "`" and rest:sub(count + 1):find("`", 1, true) then
+    return nil
+  end
+  return { ch = ch, len = count }
+end
+
+local function fence_close(line, fence)
+  local spaces, rest = line:match("^( *)(.*)$")
+  if #spaces > 3 then
+    return false
+  end
+  local count = 0
+  while rest:sub(count + 1, count + 1) == fence.ch do
+    count = count + 1
+  end
+  return count >= fence.len and rest:sub(count + 1):match("^%s*$") ~= nil
+end
+
+local function py_open(line)
+  local body = line:match("^@(.*)$")
+  if not body then
+    return false
+  end
+  local keyword, rest = body:match("^([^%s]*)(.*)$")
+  return keyword == "py" and rest:match("^%s*$") ~= nil
+end
+
+local function in_code_context(buf, row)
+  local lines = vim.api.nvim_buf_get_lines(buf, 0, row - 1, false)
+  local fence, in_py = nil, false
+  for idx, line in ipairs(lines) do
+    if idx == 1 then
+      line = line:match("^\239\187\191(.*)$") or line
+    end
+    if in_py then
+      if line:match("^@end%s*$") then
+        in_py = false
+      end
+    elseif fence then
+      if fence_close(line, fence) then
+        fence = nil
+      end
+    else
+      local open = fence_open(line)
+      if open then
+        fence = open
+      elseif py_open(line) then
+        in_py = true
+      end
+    end
+  end
+  return fence ~= nil or in_py
+end
+
+--- True when the cursor is on a NoteE directive line (`@...`) whose
+--- completion is served by `notee lsp`. Used by blink.cmp configs that
+--- otherwise keep markdown completion quiet.
+function M.lsp_active_at(buf, row, col)
+  buf = buf or vim.api.nvim_get_current_buf()
+  if
+    not vim.api.nvim_buf_is_valid(buf)
+    or not vim.b[buf].notee_attached
+    or not vim.bo[buf].filetype:match("^markdown")
+  then
+    return false
+  end
+  local ok, notee = pcall(require, "notee")
+  if ok and notee.config and notee.config.lsp == false then
+    return false
+  end
+  if
+    type(vim.lsp.get_clients) ~= "function"
+    or #vim.lsp.get_clients({ bufnr = buf, name = "notee" }) == 0
+  then
+    return false
+  end
+  if not row or not col then
+    if vim.api.nvim_get_current_buf() ~= buf then
+      return false
+    end
+    row, col = unpack(vim.api.nvim_win_get_cursor(0))
+  end
+  local line = vim.api.nvim_buf_get_lines(buf, row - 1, row, false)[1]
+  if not line or line:sub(1, 1) ~= "@" then
+    return false
+  end
+  if col < 1 or col > #line then
+    return false
+  end
+  return not in_code_context(buf, row)
+end
+
+function M.lsp_active(buf)
+  return M.lsp_active_at(buf)
+end
+
 function M.suppress(ms)
   suppress_until = math.max(suppress_until, (vim.uv or vim.loop).now() + (ms or 150))
   suppress_keys = true
@@ -243,8 +355,13 @@ function M.apply_keymaps(buf)
       if ok then
         pcall(blink.show, { providers = { "notee" } })
       end
+    elseif M.lsp_active_at(buf) then
+      local ok, blink = pcall(require, "blink.cmp")
+      if ok then
+        pcall(blink.show)
+      end
     end
-  end, { buffer = buf, desc = "NoteE: 打开链接补全" })
+  end, { buffer = buf, desc = "NoteE: 打开链接/指令补全" })
 end
 
 return M

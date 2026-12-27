@@ -35,19 +35,75 @@ struct BlockBuilder {
 /// Parse an NoteE Markdown note. Directives start at column 0; lines inside
 /// Markdown fences are ignored, and `\@` escapes a literal directive line.
 pub fn parse_note(source: &str) -> Result<Document, ParseError> {
-    parse_note_with(source, true)
+    let (doc, errors) = parse_note_with_errors(source);
+    match errors.into_iter().next() {
+        Some(error) => Err(error),
+        None => Ok(doc),
+    }
 }
 
 /// Best-effort parse for the editor link index: recoverable directive errors
 /// are ignored so a half-edited note still has a title, collection and links.
 pub fn parse_note_lenient(source: &str) -> Document {
-    parse_note_with(source, false).unwrap_or_default()
+    parse_note_with_errors(source).0
 }
 
-fn parse_note_with(source: &str, strict: bool) -> Result<Document, ParseError> {
+/// Every directive syntax error in the note, in source order. Used by the
+/// language server for live diagnostics; [`parse_note`] still fails on the
+/// first error and [`parse_note_lenient`] ignores them all.
+pub fn parse_note_errors(source: &str) -> Vec<ParseError> {
+    parse_note_with_errors(source).1
+}
+
+/// Per-line flags marking lines the parser treats as directives: 0-based line
+/// index → whether it starts at column 0 with `@` outside Markdown fences and
+/// outside `@py ... @end` bodies. Editor tooling (hover/completion) uses this
+/// so code inside `@py` blocks or fences is never mistaken for directives.
+pub fn directive_lines(source: &str) -> Vec<bool> {
+    let mut flags = Vec::new();
+    let mut fence: Option<crate::markdown::Fence> = None;
+    let mut in_py = false;
+    for (idx, raw_line) in source.lines().enumerate() {
+        let line = if idx == 0 {
+            raw_line.strip_prefix('\u{feff}').unwrap_or(raw_line)
+        } else {
+            raw_line
+        };
+        if in_py {
+            if line.trim_end() == "@end" {
+                in_py = false;
+                flags.push(true);
+            } else {
+                flags.push(false);
+            }
+            continue;
+        }
+        if let Some(open) = fence {
+            if fence_close(line, open) {
+                fence = None;
+            }
+            flags.push(false);
+            continue;
+        }
+        if let Some(open) = fence_open(line) {
+            fence = Some(open);
+            flags.push(false);
+            continue;
+        }
+        let directive = line.starts_with('@');
+        if directive && crate::markdown::is_py_open(line) {
+            in_py = true;
+        }
+        flags.push(directive);
+    }
+    flags
+}
+
+fn parse_note_with_errors(source: &str) -> (Document, Vec<ParseError>) {
     let mut doc = Document::default();
     let mut fence: Option<crate::markdown::Fence> = None;
     let mut code: Option<BlockBuilder> = None;
+    let mut errors = Vec::new();
 
     for (idx, raw_line) in source.lines().enumerate() {
         let line_no = idx + 1;
@@ -121,25 +177,20 @@ fn parse_note_with(source: &str, strict: bool) -> Result<Document, ParseError> {
                 )),
             };
             if let Err(error) = result {
-                if strict {
-                    return Err(error);
-                }
+                errors.push(error);
             }
             continue;
         }
     }
 
     if let Some(builder) = code {
-        let error = ParseError::new(
+        errors.push(ParseError::new(
             builder.start_line.saturating_sub(1),
             format!("unclosed `@{}` code block (missing `@end`)", builder.lang),
-        );
-        if strict {
-            return Err(error);
-        }
+        ));
     }
     doc.title = document_title(source);
-    Ok(doc)
+    (doc, errors)
 }
 
 /// First ordinary Markdown content line that can serve as the note title,

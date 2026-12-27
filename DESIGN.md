@@ -187,6 +187,7 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [<command>]
   history [--limit N]
   workspace | workspace add DIR | workspace remove DIR
   daemon
+  lsp
 
 内部机器接口（clap `hide`，不出现在 --help / README 主流程；供 nvim 插件、测试与包装脚本调用）：
   --json（所有子命令单行 JSON 输出）
@@ -211,6 +212,7 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [<command>]
 - `links`（隐藏内部命令）：库根解析同 daemon（`--root`/`NOTEE_ROOT`/默认全部）；单库 `--json` 顶层字段 `ok`、`command`、`root`、`notes`、`lookup`、`stats`、`warnings`，多库为 `ok`、`command`、`roots`、`workspaces`（每项一个 `LinkIndex`，也含 `warnings`）、`warnings`。`notes` 每项：`path`、`rel_path`、`stem`、`title`、`collection`（可空）、`headings`（`line` 1-based、`text`）、`preview`（最多两行正文预览）、`links`、`backlinks`（`source`、`line`、`text`）。`links` 每项：`line`（1-based）、`start_col`/`end_col`（行内 0-based 字节偏移，结束为开区间）、`raw`/`target`/`anchor`/`display`/`label`、`status`（`ok`/`broken`/`ambiguous`）、`target_path`、`matches`（歧义候选路径）、`heading`、`heading_line`、`heading_missing`。`lookup` 为 `stems`/`titles`（小写键 → 路径数组，供补全按方案 A 查找）；`stats` 为 `root`/`notes`/`links`/`resolved`/`broken`/`ambiguous`/`missing_heading`/`orphans`/`collections`/`broken_links`。`--stdin-note NOTE` 仅配合编辑器 overlay 使用，路径可为绝对路径、相对 cwd 或相对库根；note 必须落在库根内；多库默认范围下若给了 `--stdin-note`，按其祖先 `.notee` 解析为单库。所有 `--json` 输出的键集合由 `crates/notee/tests/contract.rs` 固定为契约测试，改动需同步更新测试与本节。
 - `workspace`：无子命令时每行打印一个已登记工作区路径（按最近使用排序）；`workspace add DIR` 规范化并登记（缺少 `.notee` 自动创建），`workspace remove DIR` 只移出登记表和状态、不删文件；`--json` 输出 `ok`/`command`/`workspaces`（每项 `path`/`last_opened_ms`/`notes`/`collections`/`last_collection`/`valid`）或 add/remove 的 `action`/`path`/`added`/`created_marker`。
 - `remind`：全局轻量提醒，不进笔记库，不受 `--root` 影响。`notee remind ...` 的 `args` 由核心 `parse_remind_words` 解析：`17:00 内容`（下一次 17:00，即今天未过则今天、已过则明天）、`tomorrow/明天 09:30 内容`、`daily/每天/每日 08:00 内容`；时间为 24 小时制 `HH:MM`（允许 `H:MM`），其余词以空格拼成内容。无参数或 `list`/`ls`/`列表` 列出提醒与提醒服务状态；`cancel <编号>` 取消（编号为稳定 id，不重用）。提醒保存在 `~/.local/state/notee/reminders.json`（`version`/`next_id`/`reminders`；每条含 `id`/`text`/`kind`（`once`/`daily`）/`time`/`date`（仅一次性，`YYYY-MM-DD`）/`created_ms`/`last_fired_minute`），读取时版本 `>1` 报错、损坏报明确错误；写文件加锁（锁整个读→通知→回写周期）并原子写。`--json`：add 为 `ok`/`command`/`action:"add"`/`reminder`/`daemon`；list 为 `ok`/`command`/`action:"list"`/`daemon`/`reminders`；cancel 为 `ok`/`command`/`action:"cancel"`/`id`/`reminder`；错误沿用 `ok:false`/`command`/`error`。`reminder` 字段：`id`/`text`/`kind`/`time`/`date`/`schedule`/`created_ms`/`last_fired_minute`；`daemon` 字段：`running`/`heartbeat_ms`（提醒心跳在 `~/.local/state/notee/remind-daemon.json`，120 秒内且不在未来为运行中；daemon 只在成功读到提醒文件后才刷新这个心跳，提醒文件损坏时不会假装在正常投递）。人类输出顶部显示提醒服务状态，每条显示 `#编号 计划 内容`（每天提醒有上次时间时附加 `· 上次 <时间>`）；添加时若提醒服务没在运行会往 stderr 提示。
+- `lsp`：在 stdin/stdout 上运行语言服务器（JSON-RPC 2.0，LSP 3.17 子集），详见 §7.13；通常由 nvim 插件自动启动，无需手工运行。库根取 `--root`/`NOTEE_ROOT`，其次 `initialize` 的 `workspaceFolders`/`rootUri`/`rootPath`，再其次从打开的文件向上找 `.notee`。
 
 ## 6. 安全模型
 
@@ -234,7 +236,7 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [<command>]
 
 ### 7.1 nvim 插件（v0.2 基础版，2026-12-22 已实现）
 
-- 源码：`nvim/lua/notee/{init,run,links}.lua`、`nvim/lua/notee/complete/{init,blink}.lua`；测试：`nvim/tests/{headless,run_headless,complete_headless}.lua`。
+- 源码：`nvim/lua/notee/{init,run,links}.lua`、`nvim/lua/notee/complete/{init,blink}.lua`；测试：`nvim/tests/{headless,run_headless,complete_headless,lsp_headless}.lua`。
 - 库根：最近的含 `.notee` 标记的祖先目录；主库 `~/notes` 已创建 `.notee`。
 - 命令：全局 `NoteeRun` / `NoteeCheck` / `NoteeClear`（另有 `NoteeBacklinks` / `NoteeLinks`）；在 note buffer 内用 buffer-local `cnoreabbrev <buffer> <expr>` 把 `ce` / `ck` / `co` 精确映射到前三个命令（不会影响非 note buffer 或 `:ce[nter]` 全名）。底层调用 `notee --json`。
 - 输入：`:ce` 前会先 `:silent update`；通过 `notee inspect --json` 读取解析后的输入声明（Rust 解析器是唯一解析入口），缺必填 `@input` 时用 `vim.fn.input` 逐个询问；有默认值的输入不询问（由 CLI 补默认值）。
@@ -258,6 +260,7 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [<command>]
 - `:links` / `:NoteeLinks` 链接统计浮窗：统计由 Rust `LinkIndex.stats` 计算（笔记/链接/已解析/坏链/多义/缺标题/孤儿，按 `@property collection` 分组）；Lua 只负责排版，坏链条目按 `<CR>` 跳到来源行。
 - 新建链接笔记：`n` 先弹 `vim.ui.select` 选合集（已有合集、新建合集、不归类）；选了合集时写 `@property collection="..."` 再写标题；文件仍平铺在库根。
 - 反向链接：保持浮窗（不做侧栏）；浮窗内 `j/k` 选择引用、`<CR>` 跳到来源行，底部带提示行。
+- 实时语法检查（LSP，2026-12-27）：`attach` 找到 `.notee` 库根后自动 `vim.lsp.start { name = "notee", cmd = { bin, "--root", root, "lsp" }, root_dir = root }`（在 `nvim_buf_call` 内调用以兼容旧版 nvim；同 root 复用客户端并在新 buffer 上 attach）；`setup({ lsp = false })` 关闭自动启动；`LspAttach` 后插件自己的 `gd`/`<CR>` 键位仍优先接管双链，其余走 nvim 默认（`K` hover 等）。服务端细节见 §7.13。
 - 当前限制：反向链接是浮窗而非侧栏；非当前 buffer 的未保存修改不进入链接索引（按磁盘版本；当前 buffer 有 overlay）；标题锚点预览定位到标题行已做，侧栏滚动联动未做；`n` 新建文件平铺在库根；链接目标仅支持文件名/标题与标题锚点。
 
 ### 7.2 TUI 与随手记（v0.3，2026-12-23 已实现）
@@ -298,7 +301,7 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [<command>]
 - **编辑器 overlay**：`Vault::with_overlay` + `parse_note_lenient` 支持把当前 buffer 全文在内存中替换该笔记并构建索引；编辑中途的非法指令不会让笔记消失，overlay 不写盘也不污染 `.state/vault-index.json`。`--stdin-note` 接受绝对路径、相对 cwd 或相对库根路径，要求落在库根内。
 - **nvim 薄前端**：`links.lua` 删除 Lua 侧的扫描、`title_from_lines`、`property_collection`、索引构建、方案 A resolve、反链与统计逻辑；改为消费 Rust JSON + 5 秒缓存 + 当前 buffer overlay，编辑/刷新时命中缓存不反复起进程；`complete/init.lua` 改为消费 `notes`/`lookup`/`headings`。创建笔记合集列表、反向链接、`:links` 统计、marksman 过滤都基于同一份 Rust 索引。
 - **JSON 契约测试**：`crates/notee/tests/contract.rs` 固定 `links`（含 overlay/直接命令错误）、`inspect`、`run`/`check`（执行结果 vs 执行前错误两种 `error` 形状）、`history`/`triggers`/`daemon --once` 的完整键集合和基本类型，改动字段会导致测试失败。
-- **一键检查**：新增 `scripts/check.sh`，串联 `cargo fmt --check`、`cargo clippy -D warnings`、`cargo test --workspace`、构建 debug 二进制与三套 nvim headless 测试；nvim 测试自动优先使用仓库 `target/debug/notee`。
+- **一键检查**：新增 `scripts/check.sh`，串联 `cargo fmt --check`、`cargo clippy -D warnings`、`cargo test --workspace`、构建 debug 二进制与四套 nvim headless 测试；nvim 测试自动优先使用仓库 `target/debug/notee`。
 - 实测参考（release）：`notee links --json` 在 2000 篇中文笔记库上约 90–125ms（debug 约 310ms），主库 12 篇约 2–3ms；nvim 只在缓存失效/写盘/编辑离开插入模式时重建，光标移动不触发子进程。
 
 ### 7.6 全局 TUI 工作区选择（2026-12-24）
@@ -369,6 +372,19 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [<command>]
 - 测试：TUI 单测（列表/阅读器 `e` 返回当前笔记路径、Ctrl-E 不触发、空合集无动作、`reload_after_edit` 刷新内容并保留滚动/选中、阅读器和列表两条路径的删除提示、解析失败关闭阅读器或提示警告、`Session::after_edit` 成功重载/失败报错）；tmux 实测假 `$VISUAL`/`$EDITOR` 编辑后 TUI 刷新（含带参数编辑器、空白 `$VISUAL` 回退）、错误退出显示提示并恢复、阅读器内编辑保持滚动、编辑器期间 Ctrl-C 不杀 TUI、编辑器不读输入时排队按键不误触、无 DSR 应答的 pty 返回不卡顿；`./scripts/check.sh` 全绿。
 - 文档：README TUI 键位/计划、DESIGN §7.2/§7.7/§7.12/§8/§9、playground `guide.md`/`welcome.md`。
 
+### 7.13 语言服务器 `notee lsp`（2026-12-27）
+
+- 起因：写笔记时 NoteE 的指令错误只能等 `:ck`/`notee check` 或 TUI 解析警告才发现；用户要求「搞一个 LSP 这种用于实时检查语法的东西」，对齐后选方案 A：直接做真 LSP，一次到位（详见 `~/notes/decisions/2026-12-27-notee-lsp.md`）。
+- 协议：`notee lsp` 在 stdin/stdout 上手写 JSON-RPC 2.0 的 LSP 3.17 子集（不引入 `lsp-server`/`lsp-types` 依赖）；`Content-Length` 分帧（头名大小写不敏感）；位置按 LSP 默认 UTF-16 列（中文/emoji 正确换算）；文档全量同步（`textDocumentSync = {openClose: true, change: 1, save: true}`）；`shutdown`/`exit` 干净退出，未知请求回 `-32601`，未知通知忽略。库根优先级：`--root`/`NOTEE_ROOT` → `initialize` 的 `workspaceFolders`/`rootUri`/`rootPath` → `didOpen` 时从笔记向上找 `.notee`。
+- 诊断：`parser::parse_note_errors` 扫描整篇收集**全部**指令错误（按行号排序）；`parse_note` 仍返回第一个错误、`parse_note_lenient` 保持宽松恢复，现有调用行为不变。`didOpen`/`didChange`/`didSave` 立即发布 `textDocument/publishDiagnostics`（`source: "notee"`、`code: "parse"`、`severity: 1`、整行范围、带文档 version），`didClose` 发布空诊断清掉；`@py` 的 Python 语法检查仍在 `:ck`/`notee check`（不把 Python 子进程放进实时编辑链路）。
+- hover（`textDocument/hover`）：行首 `@` 指令（含未知指令、孤立 `@` 的转义提示）显示语法说明；`[[wikilink]]` 显示目标相对路径、标题、合集、标题锚点行号，或断链/多义/缺标题原因，并带上链接范围。
+- 定义跳转（`textDocument/definition`）：`[[wikilink]]` 解析成功时返回目标笔记 URI 和标题行（无锚点为第 1 行；本地 `[[#标题]]` 返回当前笔记对应行）；断链/多义返回 `null`。
+- 补全（`textDocument/completion`，trigger characters `@` `=` `"` `,`）：行首 `@` 补全指令名（已输完完整指令名时不重复弹自身）；`@property` 后补全 `collection`/`tag` 键，`@query` 后补全 `collection`/`tag`/`sort`；`collection`/`tag` 值补全来自库内笔记（含空合集/显式清单 `.notee-collections.json` 与未保存 overlay；标签取 `IndexedNote.tags`，`#[serde(skip)]` 不改变 `links --json` 契约），`sort` 补全六种排序；补全项带精确 `textEdit` 范围（替代当前参数/值；带空格、引号或逗号时自动加引号/转义，列表里已用引号时新值也加引号；引号内补全保持闭引号；支持解析器允许的逗号后空格 `tag="a", b`）。`[[` 上下文补全继续由 nvim 插件的 blink 来源负责，不在 LSP 重复。指令 hover/补全按 `parser::directive_lines` 只作用于 fence/`@py` 块外的行首 `@`；`[[...]]` hover/definition 只作用于 `content_lines` 的正文行且右边界为 `[start, end)`（紧贴 `]]` 后一列不算链接），缺标题（`heading_missing`）的 definition 返回 `null`。打开的文件不在当前库根内时不使用索引/库词汇（hover 提示不在库内）。
+- nvim 侧为宿主 blink 配置提供 `notee.complete.lsp_active()` / `lsp_active_at(buf,row,col)`（行首 `@`、不在 fence/`@py` 块内、`lsp` 未关闭且已有 `notee` LSP 客户端），与 `active()` 同理；宿主在 markdown 仅当 `active()` 或 `lsp_active()` 时放行 blink，并把 `@` 行来源限制为 `{ "lsp" }`（否则 markdown 保持默认安静）。
+- 协议生命周期：`initialize` 前请求回 `-32002`，重复 `initialize` 回 `-32600`；`shutdown` 后请求回 `-32600`、通知忽略（`exit` 除外）；未 `shutdown` 就 `exit` 以退出码 1 结束（正常 0）；坏 JSON 回 `-32700` 后继续服务；分帧头损坏时退出 1。
+- 索引：`LinkIndex::build_with_overlays` 一次加载库并应用多个未保存 buffer overlay（语言服务器同时打开多篇笔记），按文档 generation + 2 秒 TTL 缓存失效；路径按 canonical 归一化；旧 API `build_with_overlay` 委托给新 API。打开笔记有解析错误时宽松解析仍进入索引，方便 hover/补全半成品。
+- 限制/不做：全量同步不做增量范围；不发布断链诊断（避免与 `NoteeLinkBroken` 高亮和 marksman 过滤重复）；不检查 `@py` 的 Python 语法与 `@query` 目标是否存在（分别归 `:ck` 和运行期）；非 `file://` URI 只支持语法诊断，不做库索引功能；hover/补全说明为中文。
+
 ## 8. 路线图
 
 | 版本 | 内容 |
@@ -387,6 +403,7 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [<command>]
 | 2026-12-27 一行提醒（已完成） | `notee remind 17:00 内容` / `tomorrow` / `daily` / 列表 / `cancel <编号>`；全局提醒文件与独立心跳；daemon 投递并补发最近一次；不依赖笔记库/工作区 |
 | 2026-12-27 TUI 创建合集（已完成） | 列表 `c` 输入名字创建合集并切过去；空合集持久化在库根 `.notee-collections.json`；`quick` 合集选择与 `workspace` 计数合并空合集 |
 | 2026-12-27 TUI 恢复编辑（已完成） | 列表/阅读器 `e` 用 `$VISUAL`/`$EDITOR`（默认 `nvim`）编辑当前笔记；退出后自动重载并保持合集/选中/阅读器滚动；失败提示且 TUI 继续可用 |
+| 2026-12-27 LSP 实时语法检查（已完成） | `notee lsp`（stdio JSON-RPC，无额外依赖）：实时诊断全部 NoteE 语法错误、指令/双链 hover、`@`/`@property`/`@query` 补全、双链定义；解析器新增 `parse_note_errors` 多错误收集；`LinkIndex::build_with_overlays` 多 overlay；nvim 插件在库内自动启动 |
 | 以后 | 模板系统、AI 会话协议、全文搜索、`@query` 函数式查询、Web/移动端、同步适配、插件安全元数据 |
 
 明确不做（至少现在）：行内计算、实时编译、单行运行、`:ce` 执行单块、内嵌 REPL、自研编辑器、云同步服务、账号体系、Notion 式块编辑器、TUI 图谱视图、一开始做插件市场。
@@ -395,14 +412,15 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [<command>]
 
 当前 `cargo test --workspace` 覆盖：
 
-- 解析器：块/元数据/标题/查询/输入/触发器/输出的解析，引号与空格值及 `\"`/`\\`/`\n`/`\t` 转义，围栏代码块和 `\@` 转义，未知指令/未闭合块/非法 cron/非法输出路径等的行号报错。
+- 解析器：块/元数据/标题/查询/输入/触发器/输出的解析，引号与空格值及 `\"`/`\\`/`\n`/`\t` 转义，围栏代码块和 `\@` 转义，未知指令/未闭合块/非法 cron/非法输出路径等的行号报错；`parse_note_errors` 一次收集全部错误且严格/宽松解析行为不变。
 - 执行：简单运行、多块共享上下文、traceback 行号映射、`@input` 默认值/覆盖/缺失/未知、`@query` 过滤排序与注入字段（含隐藏目录/`.state`/`node_modules` 排除）、语法错误阻止所有块执行（`check` 不执行）、`@output` 仅成功时原子写入、超时杀进程并记录状态、后台孙进程继承 stdout/stderr 时仍立即返回；Vault 缓存命中/失效/损坏重建/删除清理。
 - 调度与历史：cron 字段/列表/范围/步长/周日别名/日周 OR 语义与错误信息；`next_run_ms`（每分钟 cron、本地每天、不可能日期 9 年上限）；本地时间格式；触发器状态往返/损坏/空文件容错；内容指纹；`run_due` 同分钟去重、下分钟再次触发、默认 `@input` 注入、缺默认值跳过并告警、`at` 一次性且改内容重新武装、`every day`/`impossible cron` 列表状态；手动/定时/失败历史记录、执行前错误不记录、500 条截断、坏行跳过、输出截断；无 `@py` 提醒笔记直接成功；daemon 对每次定时触发调用 `notify-send`（假命令记录参数、手动 run 不通知）；通知正文（stdout 首行/输出文件回退/`定时提醒 · <trigger>`/失败与执行前错误文案）。
 - 一行提醒：`notee_core::remind` 单测（`HH:MM` 解析、今天/明天/每天相对日期与文案、每天提醒创建时刻守卫/只触发一次/补最近一次、一次性提醒迟到后移除/未来不触发、编号不重用）；CLI 覆盖无库环境 add/list/cancel 与错误输入、损坏提醒文件、服务心跳新鲜/过期/未来/损坏、真实 daemon 无工作区投递提醒（假 notify-send、补发文案、同分钟不重复、`--json` `remind` 事件）；契约测试固定 `remind --json` 键集合。
 - 库根解析：`--root` 与 `.notee` 标记、越界拒绝。
 - CLI：`run --json --input`、`check` 静默成功/语法错误退出码与 stderr、运行失败转发 stdout/stderr、缺失输入的结构化错误、`inspect --json` 元数据字段与不执行保证/错误结构化；`daemon --once --json` 触发与同分钟不重复、`history --json` 含定时/手动来源、`triggers --json` 状态与下次运行、三者人类输出；`--help` 隐藏内部接口与无子命令非交互报错、`triggers` 心跳状态/上次结果、`run --notify`、真实 daemon 进程借旧心跳补发并刷新心跳。
-- Rust 链接索引：`LinkIndex` 的方案 A 解析（文件名/标题兜底/歧义/本地标题/缺标题）、`lookup` 映射、backlinks 排序、统计与 collections 分组、overlay 覆盖（含不存在的 draft 路径、宽松解析、不写盘不污染缓存）、越界拒绝；`Vault` 哈希查询表；`notee links` JSON 契约与 human 错误；`scripts/check.sh` 串联全部检查。
-- nvim 插件（`nvim/tests/headless.lua`、`nvim/tests/run_headless.lua`、`nvim/tests/complete_headless.lua`）：链接解析（经 Rust `notee links`：文件名优先/标题兜底/歧义/缺失/本地标题）、extmark 高亮、`<CR>` 跳转与标题锚点、`n` 新建（不归类/已有合集/新建合集、`@property` 写入与跳转行号）、反向链接浮窗与 `<CR>` 跳转；`link_stats` 统计与 `open_stats` 浮窗；未保存 buffer overlay 链接/本地标题/坏链与不污染磁盘索引；命令 `NoteeRun`/`NoteeCheck`/`NoteeClear`、输出分屏、语法错误 quickfix、`ce`/`ck`/`co`/`links` 缩写注册；补全上下文解析、文件名候选与重名目录提示、已有 `]]`/锚点保留、标题候选与当前笔记标题、空格归一化、自动补 `]]` 标记、blink adapter 返回值；`line_links` 与 marksman 诊断过滤（只过滤已解析链接的误报，坏链保留）；`required_inputs`/`inspect` 消费 CLI JSON、无 blink 时不安装插入键位、`LspAttach` 后两层 schedule 重挂且 `CursorMoved` 不再重挂键位。真实终端里的 `:ce`/`:ck`/`:co`、输入提示、补全菜单与 Tab 接受、↑/↓ 只选不写、marksman 误报消失、LazyVim 键位和 tmux 交互另做手动验证。
+- Rust 链接索引：`LinkIndex` 的方案 A 解析（文件名/标题兜底/歧义/本地标题/缺标题）、`lookup` 映射、backlinks 排序、统计与 collections 分组、overlay 覆盖（含不存在的 draft 路径、宽松解析、不写盘不污染缓存）、多 overlay（`build_with_overlays`）与 `tags` 不进入 JSON 契约、越界拒绝；`Vault` 哈希查询表；`notee links` JSON 契约与 human 错误；`scripts/check.sh` 串联全部检查。
+- 语言服务器（`notee lsp`）：单元测试（URI 编解码含中文/空格、UTF-16 位置换算含 emoji、全部诊断行范围、未闭合 `@py`、补全指令/键/值/列表/引号/排序、协议消息分帧往返）；集成测试（真实子进程走 `--root`/`rootUri` 两种库根，initialize 能力、未知请求 `-32601`、didOpen/didChange/didSave/didClose 诊断与清空、多条错误、hover 指令/链接/断链、definition 文件名/标题锚点/本地标题/断链、completion 键/collection 值含显式空合集/sort、跨 buffer 未保存 overlay 的标题定义、shutdown/exit）；nvim headless（`lsp_headless.lua`）验证自动 attach、实时诊断更新/清空、hover/definition/completion 与第二个 buffer 复用客户端。
+- nvim 插件（`nvim/tests/headless.lua`、`nvim/tests/run_headless.lua`、`nvim/tests/complete_headless.lua`、`nvim/tests/lsp_headless.lua`）：链接解析（经 Rust `notee links`：文件名优先/标题兜底/歧义/缺失/本地标题）、extmark 高亮、`<CR>` 跳转与标题锚点、`n` 新建（不归类/已有合集/新建合集、`@property` 写入与跳转行号）、反向链接浮窗与 `<CR>` 跳转；`link_stats` 统计与 `open_stats` 浮窗；未保存 buffer overlay 链接/本地标题/坏链与不污染磁盘索引；命令 `NoteeRun`/`NoteeCheck`/`NoteeClear`、输出分屏、语法错误 quickfix、`ce`/`ck`/`co`/`links` 缩写注册；补全上下文解析、文件名候选与重名目录提示、已有 `]]`/锚点保留、标题候选与当前笔记标题、空格归一化、自动补 `]]` 标记、blink adapter 返回值；`line_links` 与 marksman 诊断过滤（只过滤已解析链接的误报，坏链保留）；`required_inputs`/`inspect` 消费 CLI JSON、无 blink 时不安装插入键位、`LspAttach` 后两层 schedule 重挂且 `CursorMoved` 不再重挂键位；LSP 自动启动与实时诊断/hover/definition/completion。真实终端里的 `:ce`/`:ck`/`:co`、输入提示、补全菜单与 Tab 接受、↑/↓ 只选不写、marksman 误报消失、LazyVim 键位和 tmux 交互另做手动验证。
 - Rust TUI / quick（`cargo test --workspace`）：TUI 纯函数（宽度截断、预览提取、阅读器换行/标题滚动、语法高亮分类与样式优先级）；工作区登记表读写/去重/排序、`prepare_workspace`（缺目录/缺标记/非目录）、`mark_used`/`remove_workspace`、计数；恢复上次合集（含未收纳）、`t` 触发器浮层（排序、刷新、空库、打开对应笔记、阅读器内可用）、`w` 键与阅读器优先级、选择页导航/退出/`a` 输入校验、`n` 输入新建笔记（当前合集/未收纳/空标题报错/取消）、`c` 输入创建合集（空合集持久化与重开保留、清单写入、空合集内新建笔记、同名切换、空名/保留名报错、损坏清单状态与弹窗错误）、`e` 编辑（列表/阅读器返回当前笔记路径、空合集无动作、`Session::after_edit` 成功重载/失败报错）、编辑后重载（内容刷新、保留滚动与选中、阅读器/列表删除笔记提示、解析失败关闭阅读器或显示警告）、`Session` 打开库/新建并登记工作区/切回工作区/持久化上次合集、`cwd-file` 写入；`note_file` 合集写入与重名唯一化；quick 草稿标题与文件名清洗（跳过 `@` 指令）、`@property` 写入与保留已有合集、同名唯一化、空草稿拒绝、工作区→合集选择流程与跳过保留草稿、非交互终端下 `quick` 明确报错且不改动草稿；tmux 手动验证工作区选择页、`w`/`Esc` 切换、恢复上次合集、触发器浮层、全局 TUI 启动、合集切换、阅读器滚动/语法高亮、`e` 调起 `$EDITOR` 编辑后自动刷新/错误恢复、当前终端内的 `quick` 编辑/自动保存/退出后选工作区与合集流程、用户自身 nvim 配置加载与自动保存。playground `welcome.md` 为全部功能的「操作 / 预期」用例手册（含定时触发与历史用例）。
 - v0.4 手动验证：playground 中实际运行 `notee triggers`、临时 `notee daemon --root`、`notee history`；主库 systemd 用户服务 `notee-daemon.service` 启动并检查日志与 `triggers` 心跳；`trigger-demo` 按分钟触发与历史追加。
 
@@ -412,4 +430,5 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [<command>]
 nvim --headless -u NONE --cmd 'set rtp+=./nvim' -l nvim/tests/headless.lua
 nvim --headless -u NONE --cmd 'set rtp+=./nvim' -l nvim/tests/run_headless.lua
 nvim --headless -u NONE --cmd 'set rtp+=./nvim' -l nvim/tests/complete_headless.lua
+nvim --headless -u NONE --cmd 'set rtp+=./nvim' -l nvim/tests/lsp_headless.lua
 ```

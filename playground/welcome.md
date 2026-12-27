@@ -173,9 +173,28 @@
 - 每次定时触发后都会弹出标题为笔记标题的桌面通知；正文取 stdout 第一行（去掉 `#`），没有 stdout 时取 `@output` 文件名或 `定时提醒 · <trigger>`；运行失败时正文为 `运行失败：…`；只有标题和 `@trigger` 的纯提醒笔记直接成功、不启动 Python；手动 `:ce` / `notee run` 不弹（`--notify` 除外）。
 - 历史保存在 `~/notee-playground/.state/history.jsonl`（被 git 忽略，最多保留最近 500 条）；长期常驻可交给你的系统自启动方式（Linux 上用 systemd 的话，仓库有可选模板 `packaging/notee-daemon.service`）。
 
+## 实时语法检查用例
+
+### 用例 10：写错指令立刻报错、hover 与补全
+
+**操作**
+
+- [ ] 在库内任意笔记（例如在文末新起一行）输入 `@propery collection="学习"`，停一两秒不保存，观察这一行；再把它改回 `@property collection="学习"`。
+- [ ] 再新起一行写 `@py` 但不写 `@end`，观察报错；然后删掉这一行。
+- [ ] 把光标移到一行 `@property` 的 `@` 附近按 `K`；把光标移到 [[guide]] 上按 `K`。
+- [ ] 新起一行输入 `@` 等补全（或按 `<C-Space>`），选 `property` 后按空格，再按 `<C-Space>` 补全 `collection`，输入 `=` 补全值 `学习`。
+
+**预期**
+
+- 改成 `@propery` 后立刻出现红色诊断（来源 `notee`），提示未知指令 `@propery`；改回 `@property` 后诊断立刻消失，不用保存文件。
+- `@py` 缺 `@end` 时在 `@py` 那行提示 unclosed `@py`（同样的实时诊断）。
+- `K` 在指令上显示该指令的语法说明；在双链上显示目标笔记（`guide.md`）的路径/标题（断链会说明目标不存在）。
+- 补全菜单给出指令名、`collection`/`tag` 键和当前库里的合集名；`[[...]]` 的候选补全仍是原来的 blink 来源。
+- 诊断只检查 NoteE 指令语法；`@py` 的 Python 语法在 `:ck`/`:ce` 时才检查。
+
 ## 重置用例
 
-### 用例 10：恢复 playground 初始内容
+### 用例 11：恢复 playground 初始内容
 
 **操作**
 

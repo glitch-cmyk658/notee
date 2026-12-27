@@ -16,6 +16,7 @@ use serde_json::json;
 mod daemon;
 mod highlight;
 mod links;
+mod lsp;
 mod note_file;
 mod notify;
 mod quick;
@@ -106,6 +107,8 @@ enum Command {
         #[arg(long, hide = true)]
         once: bool,
     },
+    /// Run the language server on stdio (live syntax diagnostics, hover, completion, definition)
+    Lsp,
     /// Parse a note and print its metadata (internal editor API)
     #[command(hide = true)]
     Inspect {
@@ -207,6 +210,7 @@ fn main() -> ExitCode {
             "links",
             links::run_links(root, stdin_note.as_deref(), cli.json),
         )),
+        Command::Lsp => Some(("lsp", lsp::run(root))),
         _ => None,
     };
     if let Some((name, result)) = direct {
@@ -345,7 +349,8 @@ fn execute(cli: &Cli) -> Result<Outcome, NoteeError> {
         | Command::Daemon { .. }
         | Command::History { .. }
         | Command::Triggers
-        | Command::Links { .. } => {
+        | Command::Links { .. }
+        | Command::Lsp => {
             unreachable!("direct commands are handled before execute")
         }
     }

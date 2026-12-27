@@ -1019,6 +1019,7 @@ fn cli_help_lists_human_commands_and_hides_internal_interface() {
         "history",
         "workspace",
         "daemon",
+        "lsp",
     ] {
         assert!(
             stdout.contains(command),

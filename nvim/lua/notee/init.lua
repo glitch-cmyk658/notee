@@ -6,9 +6,34 @@ M.config = {
   output_height = 12,
   keymaps = true,
   marksman_filter = true,
+  lsp = true,
 }
 
 local setup_done = false
+
+local function start_lsp(buf, root)
+  if M.config.lsp == false then
+    return
+  end
+  local bin = M.config.bin or "notee"
+  if vim.fn.executable(bin) ~= 1 then
+    return
+  end
+  local ok, err = pcall(function()
+    vim.api.nvim_buf_call(buf, function()
+      vim.lsp.start({
+        name = "notee",
+        cmd = { bin, "--root", root, "lsp" },
+        root_dir = root,
+      })
+    end)
+  end)
+  if not ok then
+    M.lsp_error = tostring(err)
+  end
+end
+
+M.start_lsp = start_lsp
 
 local function set_highlights()
   for _, pair in ipairs({
@@ -180,6 +205,7 @@ function M.attach(buf)
   if M.config.keymaps then
     require("notee.complete").apply_keymaps(buf)
   end
+  start_lsp(buf, root)
 end
 
 function M.apply_keymaps(buf)

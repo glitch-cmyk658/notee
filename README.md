@@ -2,7 +2,7 @@
 
 > 可编译 Markdown 笔记工具：正文就是正文，只有显式标出的 `@py ... @end` 块会被编译执行。
 >
-> 当前状态：**v0.1（core + CLI）+ v0.2 nvim 插件 + v0.3 ratatui TUI / 随手记 + v0.4 `@trigger` 调度 daemon / 桌面通知 / 执行历史 + 一行提醒 `notee remind`**。显示名 **NoteE**，命令与包名 `notee`。
+> 当前状态：**v0.1（core + CLI）+ v0.2 nvim 插件 + v0.3 ratatui TUI / 随手记 + v0.4 `@trigger` 调度 daemon / 桌面通知 / 执行历史 + 一行提醒 `notee remind` + LSP 实时语法检查**。显示名 **NoteE**，命令与包名 `notee`。
 
 ## 它是什么
 
@@ -22,7 +22,7 @@
 - **Linux 是主要目标平台**：`run`/`check` 超时会杀掉整个子进程组；其他 Unix 同样走进程组；非 Unix（例如 Windows）超时只杀直接子进程，它派生的孙进程可能继续存活。
 - **不依赖桌面环境或终端模拟器**：NoteE 不调用窗口管理器/桌面环境的接口，也不硬编码某个终端模拟器；`tui`、`quick`、`daemon` 只要求普通 Linux 终端。`quick` 使用 `nvim`（`NOTEE_NVIM` 可覆盖）。桌面快捷键和浮窗规则由用户在自己的桌面环境里用惯用的终端包一层，属于可选集成，不是运行依赖。
 - **输出用临时文件捕获，不走管道**：笔记里的 `subprocess.Popen(...)` 即使启动了继承 stdout/stderr 的后台进程，Python 主体退出后 `notee run` 也会正常返回，不会被占用管道的孙进程卡住；除超时外不会主动清理这类后台进程。
-- **nvim 插件**需要 Neovim 0.10+（使用 `vim.system`），并且 `notee` 在 PATH 中；双链补全依赖 blink.cmp，没装时插件不会接管插入模式键位；marksman 是可选的，误报过滤兼容层可用 `setup({ marksman_filter = false })` 关闭。
+- **nvim 插件**需要 Neovim 0.10+（使用 `vim.system`），并且 `notee` 在 PATH 中；双链补全依赖 blink.cmp，没装时插件不会接管插入模式键位；marksman 是可选的，误报过滤兼容层可用 `setup({ marksman_filter = false })` 关闭。库内笔记的实时语法检查由插件自动启动的 `notee lsp`（同一个二进制，无额外依赖）提供，可用 `setup({ lsp = false })` 关闭。
 - **笔记库索引缓存**在 `.state/vault-index.json`，由 Rust 核心统一解析；删除或损坏会自动重建，缓存写入失败不影响笔记库读取。
 
 ```bash
@@ -90,9 +90,11 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [<command>]
   history     查看最近的执行历史（默认聚合所有工作区；--limit N 默认 20）
   workspace   列出工作区路径；add DIR / remove DIR 管理登记表
   daemon      常驻调度 @trigger（默认盯所有已登记工作区；--root 只盯单库；通常交给 systemd）
+  lsp         在 stdio 上运行语言服务器（nvim 插件自动启动）：实时语法诊断、hover、补全、双链跳转
 ```
 
 - `run`/`check` 的 `--root` 默认取笔记祖先里最近的 `.notee` 目录，否则取笔记所在目录；`run` 要求笔记在库内。
+- `lsp`：在 stdin/stdout 上跑 LSP（JSON-RPC 2.0，全量文档同步），给编辑器提供实时语法诊断（一次报全部 NoteE 指令解析错误）、`@` 指令与 `@property`/`@query` 参数补全、指令/双链 hover 和双链跳转定义。库根取 `--root`/`NOTEE_ROOT`，否则取 LSP 客户端的 `rootUri`/`workspaceFolders`，或从打开的文件向上找 `.notee`。nvim 插件在库内打开笔记时自动用 `notee --root <库> lsp` 启动，一般不用手工运行；`@py` 的 Python 语法检查仍走 `:ck`/`notee check`。
 - `remind` 是全局的（存在 `~/.local/state/notee/reminders.json`），不需要在笔记库里，也不受 `--root` 影响；详见下面「一行提醒」。
 - `triggers`/`history` **默认作用于所有已登记工作区**，不论 cwd 在哪（库内跑也不会缩窄）；`--root DIR`（或 `NOTEE_ROOT`）只作用于指定库。单库时保持原来的输出/JSON 形状；多库时人类输出按工作区分组/带路径前缀，JSON 顶层多出 `roots`，每条记录带 `root`。`daemon` 默认盯所有登记工作区，`--root`/`NOTEE_ROOT` 只盯单库。
 - 给 nvim 插件和测试用的机器接口（`inspect`、`links --stdin-note`、`--json`、`tui --cwd-file`、`daemon --once`）仍然保留，但已从 `--help` 隐藏，属于内部 API；人类日常只需要上面这组命令。
@@ -256,6 +258,14 @@ cd ~/notee-playground && nvim welcome.md
 
 运行结果显示在底部可滚动 scratch 分屏；失败时 Python traceback 里的笔记行号会进 quickfix（`:copen`）；输出区按 `q` / `<Esc>` 关闭。
 
+**实时语法检查（LSP）**
+
+- 打开 `.notee` 库内的 markdown 笔记时，插件自动启动 `notee --root <库根> lsp`（LSP 客户端名 `notee`），编辑时实时检查 NoteE 语法：打开/修改/保存时由 `notee` 解析器一次报出全部指令错误（未知 `@xxx`、`@property`/`@input`/`@query`/`@trigger`/`@output` 参数错误、未闭合的 `@py` 代码块等），诊断来源 `notee`，行内标红并进入 `vim.diagnostic`（LazyVim 默认显示虚拟文本/符号列）；改对后立刻消失，关闭 buffer 时清空。
+- 语法检查只看 NoteE 指令解析；`@py` 里 Python 代码的语法仍在 `:ck`/`:ce` 时由 `notee check` 检查；断链由插件自己的高亮（`NoteeLinkBroken`）和 marksman 过滤负责，不重复报 LSP 诊断。
+- `K` 在 `@` 指令上显示该指令的语法说明；在 `[[双链]]` 上显示目标笔记路径/标题/合集、标题锚点行号，或目标不存在/多义的原因。
+- 在行首输入 `@` 会补全指令名；`@property`/`@query` 后补全 `collection`/`tag`（`@query` 还有 `sort`）参数名与取值（合集含空合集和显式清单，标签来自库内笔记，`sort` 列出全部排序方式）。触发字符是 `@`、`=`、`"`、`,`；在 `@property ` 之后补键名或空格后想手动弹菜单时按 `<C-Space>`（LazyVim 这类配置默认把空格排除在触发字符外）。代码块/`@py` 块里的 `@` 行不会触发指令补全或 hover。`[[...]]` 的候选补全仍由插件自己的 blink 来源负责。若宿主配置在 markdown 里默认关掉 blink（例如只在 `[[` 上下文放行），还要把 `notee.complete.lsp_active()` 一并放行并把来源限制为 `{ "lsp" }`（见下面 blink 示例）；否则 LSP 的补全能力还在，只是不会被 blink 弹出。
+- 服务端是手写的最小 LSP 子集（无额外 crate 依赖），全量文档同步；workspace 索引沿用 `LinkIndex`，当前打开的多个未保存 buffer 都作为 overlay 参与双链解析。`setup({ lsp = false })` 可完全关闭自动启动。
+
 **双链**（`[[笔记名]]`、`[[笔记名|显示文本]]`、`[[笔记名#标题]]`、`[[#当前笔记标题]]`）：
 
 - 解析规则：文件名（去 `.md`）优先，找不到再按标题（第一条正文行）匹配；大小写不敏感；多个候选会标歧义警告。
@@ -274,7 +284,7 @@ cd ~/notee-playground && nvim welcome.md
     enabled = function()
       if vim.bo.filetype:match("^markdown") then
         local ok, notee = pcall(require, "notee.complete")
-        return ok and notee.active()
+        return ok and (notee.active() or notee.lsp_active())
       end
       -- ...原有判断
     end,
@@ -284,6 +294,9 @@ cd ~/notee-playground && nvim welcome.md
         if ok and notee.active() then
           return { "notee" }
         end
+        if ok and notee.lsp_active() then
+          return { "lsp" }
+        end
         -- ...原有来源
       end,
       providers = {
@@ -292,7 +305,7 @@ cd ~/notee-playground && nvim welcome.md
     },
     ```
 
-    另外为了 `↑`/`↓` 只选不写，`completion.list.selection.auto_insert` 需要在 `notee.complete.active_at(...)` 的上下文返回 `false`，`completion.ghost_text.enabled` 也返回 `false`（否则选中候选时会直接预览/写入）。
+    另外为了 `↑`/`↓` 只选不写，`completion.list.selection.auto_insert` 需要在 `notee.complete.active_at(...)` 或 `notee.complete.lsp_active_at(...)` 的上下文返回 `false`，`completion.ghost_text.enabled` 也返回 `false`（否则选中候选时会直接预览/写入）。
     另外如果你的配置里有 250ms 延迟弹出补全的定时器，在 `require("notee.complete").active()` 为真时需要提前 `return`，否则刚接受完补全 250ms 后菜单会重新弹回来（`notee.complete` 自己会在链接内触发补全）。
 - `:ce` 的必填 `@input` 解析走 `notee inspect --json`；链接索引、标题/合集提取、方案 A 解析、反向链接和链接统计统一由 `notee links --json` 从 Rust `Vault`/`LinkIndex` 构建，当前 buffer 的未保存内容通过 `--stdin-note` overlay 传入。nvim 侧只保留 5 秒内存缓存、当前 buffer overlay 和渲染/交互，不再维护第二套 Lua 索引或方案 A 解析器（写盘/改名/删除时失效并刷新已加载 buffer）。键位方面，插件在 `LspAttach` 的 scheduled 回调之后重新挂回自己的 buffer-local 映射，不再在每个 `CursorMoved` 轮询检查；`setup({ keymaps = false })` 可整体关闭插件键位。
 
@@ -306,12 +319,13 @@ cd ~/notee-playground && nvim welcome.md
 - **2026-12-25 全局工作区与命令（已完成）**：`triggers`/`history`/`links`/`daemon` 默认作用于所有已登记工作区（`--root` 单库）；新增 `notee workspace [add DIR | remove DIR]`；`quick` 无 `--root` 时写完先选工作区再选合集（全局草稿）；`daemon` 每分钟重读登记表；`notee tui --cwd-file` 支持退出后让 shell 留在工作区目录（同 yazi）；去掉首次 home 扫描和 `pick-draft`。
 - **2026-12-27 命令分层与触发器可靠性（已完成）**：内部机器接口（`inspect`、`links`、`--json`、`--cwd-file`、`daemon --once`）从 `--help` 隐藏，砍掉 `--last`，裸 `notee` 直接开 TUI；`notee triggers` 显示 daemon 心跳与上次运行结果，`notee run --notify` 可提前试通知；daemon 写心跳并在唤醒/重启后补发最近 24 小时内错过的一次 trigger。
 - **2026-12-27 TUI 恢复 `e` 编辑（已完成）**：列表/阅读器按 `e` 用 `$VISUAL`/`$EDITOR`（默认 `nvim`）编辑当前笔记，退出编辑器后自动重载并保持合集、选中项和阅读器滚动位置。
+- **2026-12-27 LSP 实时语法检查（已完成）**：新增 `notee lsp`（stdio JSON-RPC，无额外依赖）：实时诊断全部 NoteE 语法错误、指令/双链 hover、`@`/`@property`/`@query` 补全、双链跳转定义；nvim 插件在库内打开笔记时自动启动并挂到 `vim.lsp`；`@py` Python 语法检查仍在 `:ck`。
 - 更后面：模板、AI CLI 会话协议、SQLite 缓存、全文搜索等。
 
 ## 开发
 
 ```bash
-# 一键检查：fmt + clippy + cargo test（含 JSON 契约测试）+ 构建 + 三套 nvim headless
+# 一键检查：fmt + clippy + cargo test（含 JSON 契约测试）+ 构建 + 四套 nvim headless
 ./scripts/check.sh
 ```
 
@@ -325,6 +339,7 @@ cargo build --workspace
 nvim --headless -u NONE --cmd 'set rtp+=./nvim' -l nvim/tests/headless.lua
 nvim --headless -u NONE --cmd 'set rtp+=./nvim' -l nvim/tests/run_headless.lua
 nvim --headless -u NONE --cmd 'set rtp+=./nvim' -l nvim/tests/complete_headless.lua
+nvim --headless -u NONE --cmd 'set rtp+=./nvim' -l nvim/tests/lsp_headless.lua
 ```
 
 ## License

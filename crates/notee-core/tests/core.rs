@@ -4,10 +4,10 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use notee_core::{
-    check_note, list_triggers, local_time, next_run_ms, now_ms, parse_note, parse_note_lenient,
-    parse_wikilink, read_history, resolve_root, run_due, run_due_since, run_note, CheckOptions,
-    LinkIndex, NoteeError, QueryFilter, ResolutionStatus, RunOptions, RunStatus, ScheduleOptions,
-    SortOrder, Trigger, Vault,
+    check_note, directive_lines, list_triggers, local_time, next_run_ms, now_ms, parse_note,
+    parse_note_errors, parse_note_lenient, parse_wikilink, read_history, resolve_root, run_due,
+    run_due_since, run_note, CheckOptions, LinkIndex, NoteeError, QueryFilter, ResolutionStatus,
+    RunOptions, RunStatus, ScheduleOptions, SortOrder, Trigger, Vault,
 };
 use tempfile::tempdir;
 
@@ -136,6 +136,38 @@ fn parser_rejects_bad_directives_with_line_numbers() {
 
     let err = parse_note("@py id=load\nx = 1\n@end\n").unwrap_err();
     assert!(err.message.contains("takes no arguments"));
+}
+
+#[test]
+fn parser_collects_every_error_for_lsp_without_changing_strict_or_lenient() {
+    let source = "# Title\n@unknown thing\n@property collection=\"a\"\n@trigger cron=\"99 99 * * *\"\n@input bad-name\n";
+    let errors = parse_note_errors(source);
+    let lines: Vec<usize> = errors.iter().map(|error| error.line).collect();
+    assert_eq!(lines, vec![2, 4, 5], "{errors:?}");
+    assert!(errors[0].message.contains("unknown directive"));
+    assert!(errors[1].message.contains("out of bounds"));
+    assert!(errors[2].message.contains("invalid input name"));
+
+    // Strict parsing still reports the first error; lenient parsing still
+    // recovers what it can.
+    let strict = parse_note(source).unwrap_err();
+    assert_eq!(strict.line, 2);
+    let lenient = parse_note_lenient(source);
+    assert_eq!(lenient.property.collection.as_deref(), Some("a"));
+    assert_eq!(lenient.title.as_deref(), Some("Title"));
+
+    let unclosed = parse_note_errors("x\n@py\nprint(1)\n");
+    assert_eq!(unclosed.len(), 1);
+    assert_eq!(unclosed[0].line, 2);
+    assert!(unclosed[0].message.contains("unclosed"));
+
+    let lines = directive_lines(
+        "@property collection=\"a\"\n```md\n@unknown in fence\n```\n@py\n@property in py\n@end\n@property collection=\"b\"\n",
+    );
+    assert_eq!(
+        lines,
+        vec![true, false, false, false, true, false, true, true]
+    );
 }
 
 #[test]
@@ -888,7 +920,17 @@ fn list_triggers_reports_armed_and_never_statuses() {
         &root.join("impossible.md"),
         "# Impossible\n@trigger cron=\"0 0 31 2 *\"\n@py\nprint(2)\n@end\n",
     );
-    let list = list_triggers(root, now_ms()).unwrap();
+    // Keep the ordering assertions independent of the wall-clock time: pick a
+    // local hour after 08:00 so today's 08:00 has passed and tomorrow's 00:00
+    // is always sooner than tomorrow's 08:00.
+    let mut now = now_ms();
+    for _ in 0..24 {
+        if (9..=22).contains(&local_time((now / 1000) as i64).hour) {
+            break;
+        }
+        now += 60 * 60 * 1000;
+    }
+    let list = list_triggers(root, now).unwrap();
     assert_eq!(list.triggers.len(), 2);
     let daily = list
         .triggers
@@ -913,7 +955,7 @@ fn list_triggers_reports_armed_and_never_statuses() {
         &root.join("earlier.md"),
         "# Earlier\n@trigger every day 00:00\n@py\nprint(3)\n@end\n",
     );
-    let list = list_triggers(root, now_ms()).unwrap();
+    let list = list_triggers(root, now).unwrap();
     assert_eq!(list.triggers[0].note, "earlier.md");
     assert_eq!(list.triggers[2].note, "impossible.md");
 }
@@ -1158,6 +1200,32 @@ fn link_index_exposes_resolution_stats_backlinks_and_editor_overlays() {
         LinkIndex::build_with_overlay(&root, &outside, "# Nope\n"),
         Err(NoteeError::Note { .. })
     ));
+
+    // Multiple overlays (language server with several unsaved buffers) are
+    // applied together and still never touch disk.
+    let overlays = vec![
+        (alpha.clone(), "# Alpha Multi\n[[Beta]]\n".to_string()),
+        (
+            beta.clone(),
+            "@property tag=\"期末\"\n# Beta Multi\n".to_string(),
+        ),
+    ];
+    let multi = LinkIndex::build_with_overlays(&root, &overlays).unwrap();
+    let alpha_multi = multi
+        .notes
+        .iter()
+        .find(|note| note.rel_path == "alpha.md")
+        .unwrap();
+    let beta_multi = multi
+        .notes
+        .iter()
+        .find(|note| note.rel_path == "beta.md")
+        .unwrap();
+    assert_eq!(alpha_multi.title, "Alpha Multi");
+    assert_eq!(alpha_multi.links[0].status, ResolutionStatus::Ok);
+    assert_eq!(beta_multi.title, "Beta Multi");
+    assert_eq!(beta_multi.tags, vec!["期末"]);
+    assert_eq!(fs::read_to_string(&alpha).unwrap(), alpha_disk);
 }
 
 #[test]
