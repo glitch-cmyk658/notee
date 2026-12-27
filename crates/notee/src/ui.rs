@@ -1,7 +1,9 @@
 use std::env;
 use std::io;
+use std::panic;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 use std::time::Duration;
 
 use crossterm::cursor::Show;
@@ -248,6 +250,30 @@ fn run_editor(
     })
 }
 
+type TerminalCleanup = Arc<dyn Fn() + Send + Sync>;
+
+/// Run `f` and restore the terminal on normal return, error, and panic. The
+/// panic hook restores the terminal before the panic is resumed with the
+/// previous hook, so the message is visible on the normal screen instead of
+/// vanishing with the alternate screen. (The hook itself cannot modify the
+/// panic hook — Rust panics if that happens while panicking — so restoration
+/// happens right after `catch_unwind` catches the unwind.)
+fn run_with_terminal_cleanup<T>(cleanup: TerminalCleanup, f: impl FnOnce() -> T) -> T {
+    let previous_hook: Arc<dyn Fn(&panic::PanicHookInfo<'_>) + Send + Sync> =
+        Arc::from(panic::take_hook());
+    let hook_cleanup = Arc::clone(&cleanup);
+    panic::set_hook(Box::new(move |_info| hook_cleanup()));
+    let result = panic::catch_unwind(panic::AssertUnwindSafe(f));
+    let _ = panic::take_hook();
+    let previous = Arc::clone(&previous_hook);
+    panic::set_hook(Box::new(move |info| previous(info)));
+    (cleanup)();
+    match result {
+        Ok(value) => value,
+        Err(payload) => panic::resume_unwind(payload),
+    }
+}
+
 /// Run the interactive alternate-screen loop shared by the TUI and quick picker.
 pub fn run_terminal<S>(
     state: &mut S,
@@ -256,19 +282,14 @@ pub fn run_terminal<S>(
     mut on_edited: impl FnMut(&mut S, Result<(), String>),
 ) -> Result<(), NoteeError> {
     enable_raw_mode().map_err(|source| NoteeError::io("tty", source))?;
-    let mut stdout = io::stdout();
-    if let Err(source) = execute!(stdout, EnterAlternateScreen) {
+    let cleanup: TerminalCleanup = Arc::new(|| {
         let _ = disable_raw_mode();
-        return Err(NoteeError::io("tty", source));
-    }
-    let mut terminal = match Terminal::new(CrosstermBackend::new(stdout)) {
-        Ok(terminal) => terminal,
-        Err(source) => {
-            let _ = disable_raw_mode();
-            return Err(NoteeError::io("tty", source));
-        }
-    };
-    let result = (|| -> io::Result<()> {
+        let _ = execute!(io::stdout(), LeaveAlternateScreen, Show);
+    });
+    let result = run_with_terminal_cleanup(cleanup, || -> io::Result<()> {
+        let mut stdout = io::stdout();
+        execute!(stdout, EnterAlternateScreen)?;
+        let mut terminal = Terminal::new(CrosstermBackend::new(stdout))?;
         loop {
             terminal.draw(|frame| draw(state, frame))?;
             if !event::poll(Duration::from_millis(200))? {
@@ -290,9 +311,43 @@ pub fn run_terminal<S>(
             }
         }
         Ok(())
-    })();
-    let _ = disable_raw_mode();
-    let _ = execute!(terminal.backend_mut(), LeaveAlternateScreen, Show);
-    let _ = terminal.show_cursor();
+    });
     result.map_err(|source| NoteeError::io("tty", source))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn terminal_cleanup_runs_on_normal_return() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&calls);
+        let cleanup: TerminalCleanup = Arc::new(move || {
+            count.fetch_add(1, Ordering::SeqCst);
+        });
+        let value = run_with_terminal_cleanup(cleanup, || 42);
+        assert_eq!(value, 42);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn terminal_cleanup_runs_before_panic_unwinds() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&calls);
+        let cleanup: TerminalCleanup = Arc::new(move || {
+            count.fetch_add(1, Ordering::SeqCst);
+        });
+        let result = panic::catch_unwind(panic::AssertUnwindSafe(|| {
+            run_with_terminal_cleanup(cleanup, || {
+                panic!("boom");
+            })
+        }));
+        assert!(result.is_err());
+        assert!(
+            calls.load(Ordering::SeqCst) >= 1,
+            "cleanup must run when the draw or key handler panics"
+        );
+    }
 }

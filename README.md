@@ -22,8 +22,9 @@
 - **Linux 是主要目标平台**：`run`/`check` 超时会杀掉整个子进程组；其他 Unix 同样走进程组；非 Unix（例如 Windows）超时只杀直接子进程，它派生的孙进程可能继续存活。
 - **不依赖桌面环境或终端模拟器**：NoteE 不调用窗口管理器/桌面环境的接口，也不硬编码某个终端模拟器；`tui`、`quick`、`daemon` 只要求普通 Linux 终端。`quick` 使用 `nvim`（`NOTEE_NVIM` 可覆盖）。桌面快捷键和浮窗规则由用户在自己的桌面环境里用惯用的终端包一层，属于可选集成，不是运行依赖。
 - **输出用临时文件捕获，不走管道**：笔记里的 `subprocess.Popen(...)` 即使启动了继承 stdout/stderr 的后台进程，Python 主体退出后 `notee run` 也会正常返回，不会被占用管道的孙进程卡住；除超时外不会主动清理这类后台进程。
+- **桌面通知**：`@trigger` 和 `notee remind` 通过 `notify-send`（libnotify）发通知，需要系统有 `notify-send` 和正在运行的通知服务（Noctalia 等）；缺失时 `@trigger` 静默跳过（`notee run --notify` 会提示失败），`remind` 不吞提醒而是下一分钟重试并告警。通知内容会发到桌面，锁屏时也可能显示，提醒内容属于个人数据。
 - **nvim 插件**需要 Neovim 0.10+（使用 `vim.system`），并且 `notee` 在 PATH 中；双链补全依赖 blink.cmp，没装时插件不会接管插入模式键位；marksman 是可选的，误报过滤兼容层可用 `setup({ marksman_filter = false })` 关闭。库内笔记的实时语法检查由插件自动启动的 `notee lsp`（同一个二进制，无额外依赖）提供，可用 `setup({ lsp = false })` 关闭。**`@py` 的 Python 补全、hover、跳转和实时诊断**由 `notee lsp` 内部代理 basedpyright（优先探测 `basedpyright-langserver`，其次 `pyright-langserver`；`uv tool install basedpyright` 一条命令装好）；没装时保持原有 NoteE 功能并提示一次，可用 `NOTEE_PY_LSP` 覆盖命令或设为空串禁用。
-- **笔记库索引缓存**在 `.state/vault-index.json`，由 Rust 核心统一解析；删除或损坏会自动重建，缓存写入失败不影响笔记库读取。
+- **笔记库索引缓存**在 `.state/vault-index.json`，由 Rust 核心统一解析；按文件大小 + mtime + ctime（Unix）校验，删除、损坏或版本过旧会自动重建，缓存写入失败不影响笔记库读取。万一在保留 mtime 的备份/恢复或粗粒度时间戳介质上遇到陈旧结果，删掉该文件即可重建。
 
 ```bash
 cargo build --release
@@ -31,6 +32,12 @@ cargo build --release
 ./target/release/notee check examples/hello.md
 ./target/release/notee run examples/hello.md
 ```
+
+## 安全模型（受信任代码）
+
+NoteE 里的 Python 以你当前用户权限运行，没有沙箱；`@output` 路径限制和 `--timeout` 只是防误操作与可靠性保护，不是安全边界。手动 `notee run` / nvim `:ce` 是显式触发，但**启用 `notee daemon` 就等于把已登记工作区里带 `@trigger` 且所有 `@input` 都有默认值的笔记交给它定时自动执行**（网络、文件、子进程都不受限）。
+
+所以只把你完全信任的目录登记成工作区：`notee workspace add`、`notee tui --root DIR`、TUI 工作区选择页的 `a` 和 `quick` 收纳都会自动登记。别人发来的、网上下载的或同步盘里来源不明的笔记，不要放进已登记库，也不要用 `notee tui --root DIR` 打开（会自动登记）；目前没有按工作区或按笔记的“信任标记/武装”机制。
 
 一个笔记长这样：
 
@@ -98,7 +105,7 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [<command>]
 - `remind` 是全局的（存在 `~/.local/state/notee/reminders.json`），不需要在笔记库里，也不受 `--root` 影响；详见下面「一行提醒」。
 - `triggers`/`history` **默认作用于所有已登记工作区**，不论 cwd 在哪（库内跑也不会缩窄）；`--root DIR`（或 `NOTEE_ROOT`）只作用于指定库。单库时保持原来的输出/JSON 形状；多库时人类输出按工作区分组/带路径前缀，JSON 顶层多出 `roots`，每条记录带 `root`。`daemon` 默认盯所有登记工作区，`--root`/`NOTEE_ROOT` 只盯单库。
 - 给 nvim 插件和测试用的机器接口（`inspect`、`links --stdin-note`、`--json`、`tui --cwd-file`、`daemon --once`）仍然保留，但已从 `--help` 隐藏，属于内部 API；人类日常只需要上面这组命令。
-- 工作区登记表在 `~/.config/notee/config.json`，最近使用/上次合集在 `~/.local/state/notee/state.json`（遵循 `XDG_CONFIG_HOME`/`XDG_STATE_HOME`）；daemon 心跳写在各库自己的 `.state/daemon.json`（每个库独立，同一个库只跑一个 daemon，不同库可以各跑各的）。配置和状态文件带 `version: 1` 字段（读取兼容缺失/`0`/`1`，`>1` 报错拒绝）；保存时加锁并重新读盘合并外部改动（例如 TUI 开着时另开终端 `notee workspace add` 不会丢），再原子写回。`notee workspace` 每行打印一个绝对路径（方便复制）；`notee workspace add DIR` 登记一个目录（目录里没有 `.notee` 时会自动创建标记），`notee workspace remove DIR` 只移出登记表、不动文件。不再扫描 home 自动发现库；`notee tui --root DIR`、TUI 工作区选择页按 `a` 新建/添加、或 `quick` 收纳进某库时会把打开的库自动登记。
+- 工作区登记表在 `~/.config/notee/config.json`，最近使用/上次合集在 `~/.local/state/notee/state.json`（遵循 `XDG_CONFIG_HOME`/`XDG_STATE_HOME`）；daemon 心跳写在各库自己的 `.state/daemon.json`（每个库独立，同一个库同一时间只有一个 daemon 实际执行，另起的 daemon 会靠 `.state/daemon.lock` 跳过该库；不同库可以各跑各的）。配置和状态文件带 `version: 1` 字段（读取兼容缺失/`0`/`1`，`>1` 报错拒绝）；保存时加锁并重新读盘合并外部改动（例如 TUI 开着时另开终端 `notee workspace add` 不会丢），再原子写回。`notee workspace` 每行打印一个绝对路径（方便复制）；`notee workspace add DIR` 登记一个目录（目录里没有 `.notee` 时会自动创建标记），`notee workspace remove DIR` 只移出登记表、不动文件。不再扫描 home 自动发现库；`notee tui --root DIR`、TUI 工作区选择页按 `a` 新建/添加、或 `quick` 收纳进某库时会把打开的库自动登记。
 - 笔记读取/解析失败（包括仍使用已移除 `@notify` 的旧笔记）会被跳过而不是静默吞掉：`links`/`triggers`/`daemon` 的 JSON 与 stderr、TUI 状态栏、触发器浮层都会带 `warnings`/警告。Markdown 围栏代码块、`@py...@end` 和缩进代码块里的 `[[...]]`/`#` 不算链接或标题。
 - `tui` 优先取 `--root` → `NOTEE_ROOT` → cwd 祖先里的 `.notee` 直接进库；三者都没有时打开**工作区选择页**。`quick` 显式给出 `--root`/`NOTEE_ROOT` 时直接写进指定库并跳过工作区选择；否则写完先选工作区再选合集。
 - 超时默认 30 秒；超出平台可表示范围（如 `--timeout 1e300`）会返回 `invalid` 错误而不是 panic。Unix 上超时会杀掉整个子进程组，非 Unix 只杀直接子进程。`@py` 输出通过临时文件捕获，不会因孙进程持有 stdout/stderr 而挂起。
@@ -183,10 +190,10 @@ print(f"早上好，{who}")
 
 - 一篇笔记可以写多个 `@trigger`；同一分钟有多个触发到期时只运行一次。
 - **被 `@trigger` 调度的笔记，所有 `@input` 都必须有默认值**；缺默认值的笔记会被跳过，`notee triggers` 里显示 `disabled`。
-- **桌面通知**：daemon 每定时触发一个 `@trigger` 都会调用 `notify-send --app-name=NoteE --icon=dialog-information` 发系统通知（`@notify` 指令已移除，不再需要）。标题是笔记标题；正文优先取 stdout 第一条非空行（去掉行首 `#`，最多 200 字符），没有 stdout 时取已写入的 `@output` 文件名，再回退 `定时提醒 · <trigger>`；运行失败或执行前错误显示 `运行失败：…`。没有 `@py` 的提醒笔记（只有标题和 `@trigger`）会直接成功、不启动 Python。手动 `notee run` / nvim `:ce` 不弹；`notee run 笔记.md --notify` 可以按同一链路发一条测试通知（笔记解析错误、缺必填 `@input`、找不到笔记、`--input` 格式错误等执行前错误也会发 `运行失败：…` 通知；`--timeout` 这类全局用法错误仍只报命令行错误；不消耗 trigger 状态）。需要系统有 `notify-send` 和正在运行的通知服务（Noctalia 等），缺失时静默跳过（`run --notify` 会提示失败）。
+- **桌面通知**：daemon 每定时触发一个 `@trigger` 都会调用 `notify-send --app-name=NoteE --icon=dialog-information` 发系统通知（`@notify` 指令已移除，不再需要）。标题是笔记标题；正文优先取 stdout 第一条非空行（去掉行首 `#`，最多 200 字符），没有 stdout 时取已写入的 `@output` 文件名，再回退 `定时提醒 · <trigger>`；运行失败或执行前错误显示 `运行失败：…`。没有 `@py` 的提醒笔记（只有标题和 `@trigger`）会直接成功、不启动 Python。手动 `notee run` / nvim `:ce` 不弹；`notee run 笔记.md --notify` 可以按同一链路发一条测试通知（笔记解析错误、缺必填 `@input`、找不到笔记、`--input` 格式错误等执行前错误也会发 `运行失败：…` 通知；`--timeout` 这类全局用法错误仍只报命令行错误；不消耗 trigger 状态）。需要系统有 `notify-send` 和正在运行的通知服务（Noctalia 等），缺失时静默跳过（`run --notify` 会提示失败；`notee remind` 则在下一分钟重试并告警，不会吞掉提醒）。
 - **提前检查一个闹钟**：`notee triggers` 会显示每个 trigger 的状态和下次运行时间、以及**这条 trigger 自己的上次运行结果**（没有定时记录时显示最近一次手动运行并标 `（手动）`），并在最上面显示 daemon 是否在运行、心跳多久前、当前这些工作区有没有被监听；daemon 没在跑时会警告 `@trigger` 不会自动触发。想验证动作或通知，用 `notee run 笔记.md --notify` 立即试一次，不用等到点。
 - **错过会补发**：daemon 每分钟把心跳写到每个监听库的 `.state/daemon.json`（`heartbeat_ms` 表示还活着，`evaluated_ms` 表示上次完整评估到哪一分钟）。如果电脑睡眠/关机或 daemon 停了一阵，启动/唤醒后会按 `evaluated_ms` 回看最近 24 小时内错过的时间点，每个 trigger 只补最近一次（不会把漏掉的每个分钟刷一遍）；补发时 history 的触发表达式带 `（补发）`，桌面通知正文以 `补发 · ` 开头。错过时刻之后才新建/修改的一次性 `at` 不会补跑之前的时刻（当前分钟内新建/修改仍按准点处理），而是按 `next_run_ms` 等下一次。
-- **同一个库只跑一个 daemon**：全局 systemd 服务已经把某个库纳入监听时（`notee triggers --root DIR` 顶部显示「运行中」），不要再给这个库另起 `notee daemon --root DIR`，否则两个进程会共享同一份状态文件；没被监听时临时起一个 `--root` daemon 是安全的，不同库的心跳互不干扰。
+- **同一个库同一时间只有一个 daemon 在跑**：daemon 每个 tick 会按库抢 `<库>/.state/daemon.lock`（flock）；抢不到就跳过该库并告警（全局 daemon 只跳过那一个库，其他库照常；`daemon --once` 走同一把锁），所以 systemd 服务在跑时临时再起 `notee daemon --root DIR` 或 `--once` 不会重复执行 trigger。心跳只由持锁的 daemon 写；不同库的锁和心跳互不干扰。
 - 命令：
 
   ```bash
@@ -198,10 +205,11 @@ print(f"早上好，{who}")
 
 - 派生数据都在 `.state/` 下（不进入笔记扫描）：
   - `.state/<相对笔记路径>.json`：最新一次运行状态；`trigger` 为触发表达式，手动运行为 `null`。
-  - `.state/history.jsonl`：每次已执行的运行追加一行（手动 `run`/`:ce` 和定时都记），最多保留最近 500 条；历史里的 stdout/stderr 每条最多 16 KiB，完整输出仍看最新状态文件。
+  - `.state/history.jsonl`：每次已执行的运行追加一行（手动 `run`/`:ce` 和定时都记），最多保留约 500–550 条（超过 550 条时裁剪到最近 500 条；追加与裁剪加文件锁，避免 daemon 与手动运行并发丢记录）；历史里的 stdout/stderr 每条最多 16 KiB，完整输出仍看最新状态文件。历史是派生数据，写入失败只在 stderr 告警，不影响本次运行结果或 trigger 状态。
   - `.state/triggers.json`：调度器的内部状态（每个 trigger 上次触发的分钟、一次性 `at` 的内容指纹），删掉后最多导致一次性触发重新武装，不影响笔记正文。
   - `.state/daemon.json`：当前库的 daemon 心跳（`version`/`pid`/`heartbeat_ms`/`evaluated_ms`），只用于 `notee triggers` 判断监听状态与重启补发；删掉只会让正在运行的 daemon 下一分钟重写（或重启时只看当前分钟）。
-  - `.state/vault-index.json`：`@query`、TUI、`quick` 合集选择、`triggers`/daemon、`links` 共用的 Rust 侧解析缓存（相对路径、大小、mtime、标题、正文、合集/标签、触发器、必填输入）；按文件大小 + mtime 校验，Markdown 始终是权威数据源，删除/损坏会自动重建。
+  - `.state/daemon.lock`：每库 daemon 调度锁（flock，进程退出自动释放）；抢不到锁的 daemon 会跳过该库。
+  - `.state/vault-index.json`：`@query`、TUI、`quick` 合集选择、`triggers`/daemon、`links` 共用的 Rust 侧解析缓存（相对路径、大小、mtime、ctime、标题、正文、合集/标签、触发器、必填输入）；按文件大小 + mtime + ctime（Unix）校验，Markdown 始终是权威数据源，删除/损坏/版本过旧会自动重建；万一在保留 mtime 的备份/恢复或粗粒度时间戳介质上遇到陈旧结果，删掉该文件即可重建。
 - 库根的 `.notee-collections.json` 只记录从 TUI 显式创建的空合集（`{"version":1,"collections":["…"]}`），让没有笔记的合集也保留在合集 tab 和 `quick` 合集选择里，`notee workspace` 的合集计数也会算上；损坏或版本过新时会提示错误、不会覆盖原文件。有笔记的合集仍以笔记里的 `@property collection` 为准。
 - 长期运行：`notee daemon` 是普通前台进程，不依赖特定 init 系统或桌面环境。你可以把它放进自己的自启动方式（会话启动脚本、tmux 等）；如果你用 systemd，仓库另附 [`packaging/notee-daemon.service`](packaging/notee-daemon.service) 用户服务模板作为可选集成：
 
@@ -315,7 +323,7 @@ cd ~/notee-playground && nvim welcome.md
 - **v0.1（已完成）**：core + CLI：解析、查询、Python 执行、状态、`--json`。
 - **v0.2（已完成）**：nvim 插件：`:ce`/`:ck`/`:co`、输出分屏 + quickfix + 输入提示；双链高亮、跳转、`n` 新建（按合集归类）、`<C-b>` 反向链接浮窗；`:links` 链接统计。
 - **v0.3（已完成）**：ratatui TUI：合集总览、未收纳、只读阅读器 + Markdown/Python 语法高亮；`notee quick` 随手记（当前终端内编辑）+ 合集收纳；Rust 核心链接解析模块。
-- **v0.4（已完成）**：`@trigger` 调度 daemon（`notee daemon`，systemd user service 模板）+ `notee triggers` 下次运行/状态 + `notee history` 执行历史（`.state/history.jsonl`，最多 500 条）；一次性 `at` 与周期 `every day`/cron；定时笔记强制 `@input` 默认值。
+- **v0.4（已完成）**：`@trigger` 调度 daemon（`notee daemon`，systemd user service 模板）+ `notee triggers` 下次运行/状态 + `notee history` 执行历史（`.state/history.jsonl`，约 500 条）；一次性 `at` 与周期 `every day`/cron；定时笔记强制 `@input` 默认值。
 - **2026-12-25 精简（已完成）**：删除 TUI 搜索/合集跳转浮层/阅读器链接浏览/外部编辑、工作区筛选/增删/重扫、nvim 悬停状态栏/`K` 预览/`NoteePreview`；`@notify` 改为所有 `@trigger` 自动桌面通知；源码（不含测试）从 11,208 行降到 8,344 行（-25.6%）。
 - **2026-12-25 全局工作区与命令（已完成）**：`triggers`/`history`/`links`/`daemon` 默认作用于所有已登记工作区（`--root` 单库）；新增 `notee workspace [add DIR | remove DIR]`；`quick` 无 `--root` 时写完先选工作区再选合集（全局草稿）；`daemon` 每分钟重读登记表；`notee tui --cwd-file` 支持退出后让 shell 留在工作区目录（同 yazi）；去掉首次 home 扫描和 `pick-draft`。
 - **2026-12-27 命令分层与触发器可靠性（已完成）**：内部机器接口（`inspect`、`links`、`--json`、`--cwd-file`、`daemon --once`）从 `--help` 隐藏，砍掉 `--last`，裸 `notee` 直接开 TUI；`notee triggers` 显示 daemon 心跳与上次运行结果，`notee run --notify` 可提前试通知；daemon 写心跳并在唤醒/重启后补发最近 24 小时内错过的一次 trigger。

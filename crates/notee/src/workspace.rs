@@ -389,6 +389,38 @@ pub(crate) fn acquire_file_lock(path: &Path) -> Result<FileLock, NoteeError> {
     Ok(FileLock { _file: file })
 }
 
+/// Try to take the same exclusive lock without blocking. Returns `Ok(None)`
+/// when another process already holds it.
+pub(crate) fn try_acquire_file_lock(path: &Path) -> Result<Option<FileLock>, NoteeError> {
+    let parent = path.parent().ok_or_else(|| {
+        NoteeError::Invalid(format!("invalid workspace path: {}", path.display()))
+    })?;
+    fs::create_dir_all(parent)
+        .map_err(|source| NoteeError::io(parent.display().to_string(), source))?;
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(path)
+        .map_err(|source| NoteeError::io(path.display().to_string(), source))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::io::AsRawFd;
+        let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+        if rc != 0 {
+            let error = std::io::Error::last_os_error();
+            if error.kind() == std::io::ErrorKind::WouldBlock
+                || error.raw_os_error() == Some(libc::EWOULDBLOCK)
+            {
+                return Ok(None);
+            }
+            return Err(NoteeError::io(path.display().to_string(), error));
+        }
+    }
+    Ok(Some(FileLock { _file: file }))
+}
+
 pub fn home_dir() -> Result<PathBuf, NoteeError> {
     env::var_os("HOME")
         .filter(|home| !home.is_empty())

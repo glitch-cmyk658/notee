@@ -11,10 +11,10 @@ use crate::error::NoteeError;
 use crate::parser::{note_title, parse_note, parse_note_lenient};
 
 /// Derived, disposable cache of parsed Markdown metadata and text. Markdown is
-/// still the single source of truth; every entry is validated against size and
-/// mtime before reuse.
+/// still the single source of truth; every entry is validated against size,
+/// mtime and (on Unix) ctime before reuse.
 pub const INDEX_CACHE_FILE: &str = "vault-index.json";
-const INDEX_CACHE_VERSION: u32 = 1;
+const INDEX_CACHE_VERSION: u32 = 2;
 
 /// The value injected into Python for each note matched by `@query`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -53,6 +53,10 @@ pub struct Vault {
 struct FileStamp {
     size: u64,
     mtime_ns: u64,
+    /// On Unix this changes on content writes and `utimes`, catching edits
+    /// that keep the size and restore the mtime (rsync -t, backups, coarse
+    /// mtime filesystems).
+    ctime_ns: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -60,6 +64,7 @@ struct CachedNote {
     rel_path: String,
     size: u64,
     mtime_ns: u64,
+    ctime_ns: u64,
     title: String,
     text: String,
     collection: Option<String>,
@@ -120,8 +125,8 @@ fn record_from_doc(
 impl Vault {
     /// Load every Markdown note under `root`, skipping hidden paths,
     /// `node_modules/` and `target/`. Unchanged files come from
-    /// `.state/vault-index.json` (validated by size + mtime); the cache is
-    /// disposable and write failures are ignored.
+    /// `.state/vault-index.json` (validated by size + mtime + ctime); the cache
+    /// is disposable and write failures are ignored.
     pub fn load(root: &Path) -> Result<Self, NoteeError> {
         let root_abs = fs::canonicalize(root)
             .map_err(|source| NoteeError::io(root.display().to_string(), source))?;
@@ -150,9 +155,11 @@ impl Vault {
             let stamp = file_stamp(&file.abs_path);
             let key = file.rel_path.to_str().map(str::to_owned);
             let cached = match (&key, &stamp) {
-                (Some(key), Some(stamp)) => cache
-                    .remove(key)
-                    .filter(|entry| entry.size == stamp.size && entry.mtime_ns == stamp.mtime_ns),
+                (Some(key), Some(stamp)) => cache.remove(key).filter(|entry| {
+                    entry.size == stamp.size
+                        && entry.mtime_ns == stamp.mtime_ns
+                        && entry.ctime_ns == stamp.ctime_ns
+                }),
                 _ => None,
             };
             if let Some(entry) = cached {
@@ -190,6 +197,7 @@ impl Vault {
                     rel_path: key,
                     size: stamp.size,
                     mtime_ns: stamp.mtime_ns,
+                    ctime_ns: stamp.ctime_ns,
                     title: record.title.clone(),
                     text: record.text.clone(),
                     collection: record.collection.clone(),
@@ -371,9 +379,19 @@ fn file_stamp(path: &Path) -> Option<FileStamp> {
         .and_then(|modified| modified.duration_since(UNIX_EPOCH).ok())
         .and_then(|duration| u64::try_from(duration.as_nanos()).ok())
         .unwrap_or(0);
+    #[cfg(unix)]
+    let ctime_ns = {
+        use std::os::unix::fs::MetadataExt;
+        let secs = u128::try_from(metadata.ctime()).unwrap_or(0);
+        let nsec = u128::try_from(metadata.ctime_nsec()).unwrap_or(0);
+        u64::try_from(secs.saturating_mul(1_000_000_000).saturating_add(nsec)).unwrap_or(0)
+    };
+    #[cfg(not(unix))]
+    let ctime_ns = 0;
     Some(FileStamp {
         size: metadata.len(),
         mtime_ns,
+        ctime_ns,
     })
 }
 

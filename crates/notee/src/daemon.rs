@@ -20,6 +20,7 @@ use crate::workspace::{self, Scope};
 
 const HEARTBEAT_FILE: &str = "daemon.json";
 const HEARTBEAT_VERSION: u32 = 1;
+const LOCK_FILE: &str = "daemon.lock";
 /// A heartbeat older than this means the daemon is not running.
 const HEARTBEAT_FRESH_MS: u64 = 120_000;
 
@@ -44,6 +45,40 @@ fn heartbeat_version() -> u32 {
 
 fn heartbeat_path(root: &Path) -> PathBuf {
     root.join(".state").join(HEARTBEAT_FILE)
+}
+
+fn lock_path(root: &Path) -> PathBuf {
+    let root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    root.join(".state").join(LOCK_FILE)
+}
+
+/// Take this vault's scheduler lock for one tick. If another daemon already
+/// owns the vault it owns the minute, so skip the vault rather than running
+/// the same triggers twice.
+fn try_vault_lock(
+    root: &Path,
+    multi: bool,
+    warnings: &mut Vec<String>,
+) -> Option<workspace::FileLock> {
+    match workspace::try_acquire_file_lock(&lock_path(root)) {
+        Ok(Some(lock)) => Some(lock),
+        Ok(None) => {
+            warnings.push(prefixed_warning(
+                root,
+                "另一个 notee daemon 正在处理该库，本次跳过",
+                multi,
+            ));
+            None
+        }
+        Err(error) => {
+            warnings.push(prefixed_warning(
+                root,
+                &format!("无法获取 daemon 锁，本次跳过：{error}"),
+                multi,
+            ));
+            None
+        }
+    }
 }
 
 fn read_heartbeat_at(path: &Path) -> Option<DaemonHeartbeat> {
@@ -149,6 +184,11 @@ pub fn run_daemon(
         let mut fired: Vec<(PathBuf, TriggerRun)> = Vec::new();
         let now = now_ms();
         for workspace_root in &scope.roots {
+            let mut lock_warnings = Vec::new();
+            let Some(_lock) = try_vault_lock(workspace_root, multi, &mut lock_warnings) else {
+                warnings.extend(lock_warnings);
+                continue;
+            };
             match run_due(workspace_root, now, &options) {
                 Ok(report) => {
                     for warning in report.warnings {
@@ -340,7 +380,15 @@ pub fn run_daemon(
                 }
             }
             last_evaluated.retain(|root, _| scope.roots.contains(root));
+            let multi = scope.roots.len() != 1;
             for root in &scope.roots {
+                let mut lock_warnings = Vec::new();
+                let Some(_lock) = try_vault_lock(root, multi, &mut lock_warnings) else {
+                    for warning in lock_warnings {
+                        emit_warning(json_mode, &warning, &mut seen_warnings);
+                    }
+                    continue;
+                };
                 let evaluated_ms = last_evaluated.get(root).copied().unwrap_or(0);
                 if let Err(error) =
                     write_heartbeat_at(&heartbeat_path(root), &heartbeat_for(now, evaluated_ms))
@@ -349,9 +397,6 @@ pub fn run_daemon(
                         format!("写入 daemon 心跳失败（{}）：{error}", shorten_home(root));
                     emit_warning(json_mode, &message, &mut seen_warnings);
                 }
-            }
-            let multi = scope.roots.len() != 1;
-            for root in &scope.roots {
                 let since_ms = last_evaluated
                     .get(root)
                     .copied()
@@ -384,9 +429,7 @@ pub fn run_daemon(
                         }
                     }
                 }
-            }
-            let finished = now_ms();
-            for root in &scope.roots {
+                let finished = now_ms();
                 let evaluated_ms = last_evaluated.get(root).copied().unwrap_or(0);
                 if let Err(error) = write_heartbeat_at(
                     &heartbeat_path(root),

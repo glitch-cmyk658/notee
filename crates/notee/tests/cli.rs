@@ -274,6 +274,120 @@ fn cli_daemon_once_history_and_triggers() {
 
 #[cfg(unix)]
 #[test]
+fn cli_daemon_once_skips_vault_locked_by_another_daemon() {
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    write(&root.join(".notee"), "");
+    write(
+        &root.join("slow.md"),
+        "# Slow\n@trigger cron=\"* * * * *\"\n@py\nfrom pathlib import Path\nimport time\nPath(\"started\").write_text(\"1\")\ntime.sleep(1.5)\nprint(\"slow ran\")\n@end\n",
+    );
+
+    let first = Command::new(env!("CARGO_BIN_EXE_notee"))
+        .arg("--root")
+        .arg(root)
+        .args(["--json", "daemon", "--once"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let started = root.join("started");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !started.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "first daemon never started the note"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    // While the first daemon still holds the vault lock, a second --once must
+    // skip the vault instead of running the same trigger again.
+    let second = run_notee(root, &["--json", "daemon", "--once"]);
+    assert_eq!(
+        second.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&second.stderr)
+    );
+    let second_json: Value = serde_json::from_slice(&second.stdout).unwrap();
+    assert_eq!(second_json["fired"].as_array().unwrap().len(), 0);
+    let warnings = second_json["warnings"].as_array().unwrap();
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.as_str().unwrap().contains("另一个 notee daemon")),
+        "warnings: {warnings:?}"
+    );
+
+    let first_output = first.wait_with_output().unwrap();
+    assert!(
+        first_output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&first_output.stderr)
+    );
+    let first_json: Value = serde_json::from_slice(&first_output.stdout).unwrap();
+    assert_eq!(first_json["fired"].as_array().unwrap().len(), 1);
+    let history = notee_core::read_history(root).unwrap();
+    assert_eq!(history.len(), 1, "slow note must run exactly once");
+    assert_eq!(history[0].stdout, "slow ran\n");
+
+    // The lock is released after the tick.
+    let third = run_notee(root, &["--json", "daemon", "--once"]);
+    assert_eq!(third.status.code(), Some(0));
+    let third_json: Value = serde_json::from_slice(&third.stdout).unwrap();
+    assert_eq!(third_json["fired"].as_array().unwrap().len(), 0);
+    assert!(
+        !third_json["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w.as_str().unwrap().contains("另一个 notee daemon")),
+        "lock should be free after the first tick: {third_json}"
+    );
+}
+
+#[test]
+fn cli_daemon_marks_trigger_fired_even_if_history_write_fails() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    write(&root.join(".notee"), "");
+    write(
+        &root.join("minutely.md"),
+        "# Minutely\n@trigger cron=\"* * * * *\"\n@py\nprint(\"hi\")\n@end\n",
+    );
+    // Make the derived history log unwritable while state files still work.
+    fs::create_dir_all(root.join(".state/history.jsonl")).unwrap();
+
+    let output = run_notee(root, &["--json", "daemon", "--once"]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["fired"].as_array().unwrap().len(), 1);
+    assert_eq!(json["fired"][0]["status"], "ok");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("写入执行历史失败"),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    // The trigger was still recorded as fired, so it does not run again in
+    // the same minute even though the history log could not be written.
+    let again = run_notee(root, &["--json", "daemon", "--once"]);
+    assert_eq!(again.status.code(), Some(0));
+    let again_json: Value = serde_json::from_slice(&again.stdout).unwrap();
+    assert_eq!(again_json["fired"].as_array().unwrap().len(), 0);
+}
+
+#[cfg(unix)]
+#[test]
 fn cli_daemon_notifies_every_triggered_note() {
     use std::os::unix::fs::PermissionsExt;
 

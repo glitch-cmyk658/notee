@@ -475,7 +475,12 @@ pub fn run_note(note: &Path, opts: &RunOptions) -> Result<RunReport, NoteeError>
         stderr: truncate_history_output(&entry.stderr),
         ..entry
     };
-    append_history(&root_abs, &history_entry)?;
+    if let Err(error) = append_history(&root_abs, &history_entry) {
+        // History is derived data: the execution already ran and its state
+        // file is written, so a log failure must not turn the run into an
+        // error (a daemon would otherwise retry the trigger and run it again).
+        eprintln!("notee: 警告: 写入执行历史失败（不影响本次运行结果）：{error}");
+    }
     Ok(RunReport {
         ok,
         status,

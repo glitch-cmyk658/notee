@@ -393,7 +393,7 @@ fn vault_cache_reuses_unchanged_notes_and_refreshes_changed_ones() {
     assert_eq!(rebuilt.notes()[0].title, "Beta");
     let repaired: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&cache_path).unwrap()).unwrap();
-    assert_eq!(repaired["version"], 1);
+    assert_eq!(repaired["version"], 2);
 
     // Deleted files disappear and stale entries are pruned.
     fs::remove_file(&note).unwrap();
@@ -401,6 +401,48 @@ fn vault_cache_reuses_unchanged_notes_and_refreshes_changed_ones() {
     let after_delete: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&cache_path).unwrap()).unwrap();
     assert!(after_delete["notes"].as_array().unwrap().is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn vault_cache_invalidates_same_size_edit_with_restored_mtime() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    write(&root.join(".notee"), "");
+    let note = root.join("a.md");
+    write(&note, "# Alpha\n");
+    let before = Vault::load(root).unwrap();
+    assert_eq!(before.notes()[0].title, "Alpha");
+    let original_mtime = fs::metadata(&note).unwrap().modified().unwrap();
+
+    // Same byte length and the mtime restored: only ctime changes.
+    std::thread::sleep(Duration::from_millis(20));
+    write(&note, "# Bravo\n");
+    fs::File::options()
+        .write(true)
+        .open(&note)
+        .unwrap()
+        .set_modified(original_mtime)
+        .unwrap();
+
+    let after = Vault::load(root).unwrap();
+    assert_eq!(after.notes()[0].title, "Bravo");
+}
+
+#[test]
+fn history_write_failure_does_not_fail_a_completed_run() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    write(&root.join(".notee"), "");
+    let note = root.join("note.md");
+    write(&note, "# Note\n@py\nprint(\"ok\")\n@end\n");
+    // A directory at the history path makes the derived log unwritable while
+    // the state file can still be written.
+    fs::create_dir_all(root.join(".state/history.jsonl")).unwrap();
+    let report = run_note(&note, &run_opts(root, 10.0, &[])).unwrap();
+    assert!(report.ok);
+    assert_eq!(report.stdout, "ok\n");
+    assert!(report.state_path.is_file());
 }
 
 #[test]

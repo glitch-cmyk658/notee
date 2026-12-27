@@ -9,6 +9,9 @@ use crate::error::NoteeError;
 
 pub const HISTORY_FILE: &str = "history.jsonl";
 pub const HISTORY_MAX_ENTRIES: usize = 500;
+/// Extra entries allowed before the log is rewritten, so a steady stream of
+/// runs does not trim (read, parse and rewrite the whole log) on every append.
+const HISTORY_TRIM_SLACK: usize = 50;
 /// stdout/stderr are stored in full in the latest-state file; the history log
 /// keeps at most this many bytes of each to stay bounded.
 pub const HISTORY_OUTPUT_LIMIT: usize = 16 * 1024;
@@ -58,13 +61,52 @@ pub fn truncate_history_output(text: &str) -> String {
     format!("{}\n…[history truncated]", &text[..end])
 }
 
-/// Append one execution to `<root>/.state/history.jsonl`, trimming the log to
-/// the most recent `HISTORY_MAX_ENTRIES` valid entries.
+struct HistoryLock {
+    _file: fs::File,
+}
+
+/// Serialize appends and trims between NoteE processes (daemon + manual runs)
+/// so a concurrent trim cannot overwrite a freshly appended entry.
+fn lock_history(path: &Path) -> Result<HistoryLock, NoteeError> {
+    let mut name = path
+        .file_name()
+        .map(|name| name.to_os_string())
+        .unwrap_or_default();
+    name.push(".lock");
+    let lock_path = path.with_file_name(name);
+    let parent = lock_path.parent().unwrap_or(path);
+    fs::create_dir_all(parent)
+        .map_err(|source| NoteeError::io(parent.display().to_string(), source))?;
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&lock_path)
+        .map_err(|source| NoteeError::io(lock_path.display().to_string(), source))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::io::AsRawFd;
+        let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
+        if rc != 0 {
+            return Err(NoteeError::io(
+                lock_path.display().to_string(),
+                std::io::Error::last_os_error(),
+            ));
+        }
+    }
+    Ok(HistoryLock { _file: file })
+}
+
+/// Append one execution to `<root>/.state/history.jsonl`. Once the log grows
+/// past `HISTORY_MAX_ENTRIES + HISTORY_TRIM_SLACK` valid entries it is rewritten
+/// to the most recent `HISTORY_MAX_ENTRIES`.
 pub fn append_history(root: &Path, entry: &HistoryEntry) -> Result<(), NoteeError> {
     let path = history_path(root);
     let parent = path.parent().unwrap_or(root);
     fs::create_dir_all(parent)
         .map_err(|source| NoteeError::io(parent.display().to_string(), source))?;
+    let _lock = lock_history(&path)?;
     let mut line = serde_json::to_string(entry).map_err(|error| {
         NoteeError::Invalid(format!("failed to serialize history entry: {error}"))
     })?;
@@ -110,7 +152,7 @@ fn trim_history(path: &Path) -> Result<(), NoteeError> {
         .filter(|line| !line.trim().is_empty())
         .filter(|line| serde_json::from_str::<HistoryEntry>(line).is_ok())
         .collect();
-    if valid.len() <= HISTORY_MAX_ENTRIES {
+    if valid.len() <= HISTORY_MAX_ENTRIES + HISTORY_TRIM_SLACK {
         return Ok(());
     }
     let keep = &valid[valid.len() - HISTORY_MAX_ENTRIES..];
@@ -152,16 +194,50 @@ mod tests {
         let root = dir.path();
         assert!(read_history(root).unwrap().is_empty());
 
-        for index in 0..(HISTORY_MAX_ENTRIES + 5) {
+        for index in 0..(HISTORY_MAX_ENTRIES + HISTORY_TRIM_SLACK) {
             append_history(root, &entry(index)).unwrap();
         }
+        // At exactly max + slack entries the log is left alone (no rewrite on
+        // every append).
+        let entries = read_history(root).unwrap();
+        assert_eq!(entries.len(), HISTORY_MAX_ENTRIES + HISTORY_TRIM_SLACK);
+        assert_eq!(entries[0].note, "note-0.md");
+
+        // Crossing the threshold trims down to the newest max entries.
+        append_history(root, &entry(HISTORY_MAX_ENTRIES + HISTORY_TRIM_SLACK)).unwrap();
         let entries = read_history(root).unwrap();
         assert_eq!(entries.len(), HISTORY_MAX_ENTRIES);
-        assert_eq!(entries[0].note, format!("note-{}.md", 5));
+        assert_eq!(
+            entries[0].note,
+            format!("note-{}.md", HISTORY_TRIM_SLACK + 1)
+        );
         assert_eq!(
             entries.last().unwrap().note,
-            format!("note-{}.md", HISTORY_MAX_ENTRIES + 4)
+            format!("note-{}.md", HISTORY_MAX_ENTRIES + HISTORY_TRIM_SLACK)
         );
+    }
+
+    #[test]
+    fn append_history_waits_for_the_history_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let path = history_path(&root);
+        let lock = lock_history(&path).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker_root = root.clone();
+        let handle = std::thread::spawn(move || {
+            append_history(&worker_root, &entry(1)).unwrap();
+            tx.send(()).unwrap();
+        });
+        assert!(
+            rx.recv_timeout(std::time::Duration::from_millis(200))
+                .is_err(),
+            "append should block while another process holds the history lock"
+        );
+        drop(lock);
+        rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        handle.join().unwrap();
+        assert_eq!(read_history(&root).unwrap().len(), 1);
     }
 
     #[test]
