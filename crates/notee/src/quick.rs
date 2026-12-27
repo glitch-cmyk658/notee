@@ -509,12 +509,11 @@ fn run_picker_loop(picker: &mut Picker) -> Result<(), NoteeError> {
     crate::ui::run_terminal(
         picker,
         |picker, frame| render_picker(frame, picker),
-        |picker, key| {
-            matches!(
-                handle_picker_key(key, picker),
-                PickResult::Filed | PickResult::Skipped
-            )
+        |picker, key| match handle_picker_key(key, picker) {
+            PickResult::Filed | PickResult::Skipped => crate::ui::TerminalAction::Quit,
+            PickResult::StillRunning => crate::ui::TerminalAction::Continue,
         },
+        |_, _| {},
     )
 }
 

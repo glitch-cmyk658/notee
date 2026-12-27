@@ -1,6 +1,7 @@
 use std::env;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::Duration;
 
 use crossterm::cursor::Show;
@@ -135,11 +136,124 @@ pub fn draw_popup(frame: &mut Frame, width: u16, height: u16, title: &str, lines
     frame.render_widget(Paragraph::new(lines).block(block), popup);
 }
 
+/// What a key handler wants the terminal loop to do next.
+pub enum TerminalAction {
+    Continue,
+    Quit,
+    /// Suspend the TUI, run the user's editor on `path`, then resume.
+    Edit(PathBuf),
+}
+
+fn editor_command() -> String {
+    env::var("VISUAL")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| {
+            env::var("EDITOR")
+                .ok()
+                .filter(|value| !value.trim().is_empty())
+        })
+        .unwrap_or_else(|| "nvim".to_string())
+}
+
+#[cfg(unix)]
+mod sigint {
+    use std::mem;
+
+    extern "C" fn ignore(_: libc::c_int) {}
+
+    /// Ignore SIGINT in the TUI process while the editor runs in the foreground.
+    /// Caught handlers are reset to the default when the editor is exec'd, so
+    /// Ctrl-C still reaches the editor itself.
+    pub struct Guard {
+        previous: libc::sigaction,
+        active: bool,
+    }
+
+    impl Guard {
+        pub fn ignore() -> Self {
+            // SAFETY: zeroed sigaction is a valid starting point before filling fields.
+            let mut action: libc::sigaction = unsafe { mem::zeroed() };
+            action.sa_sigaction = ignore as *const () as libc::sighandler_t;
+            action.sa_flags = 0;
+            let mut previous: libc::sigaction = unsafe { mem::zeroed() };
+            // SAFETY: both pointers are valid for the duration of the calls.
+            let active = unsafe {
+                libc::sigemptyset(&mut action.sa_mask) == 0
+                    && libc::sigaction(libc::SIGINT, &action, &mut previous) == 0
+            };
+            Self { previous, active }
+        }
+    }
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            if self.active {
+                // SAFETY: restoring the handler saved by `Guard::ignore`.
+                unsafe {
+                    libc::sigaction(libc::SIGINT, &self.previous, std::ptr::null_mut());
+                }
+            }
+        }
+    }
+}
+
+fn restore_terminal(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>) -> io::Result<()> {
+    enable_raw_mode()?;
+    execute!(terminal.backend_mut(), EnterAlternateScreen)?;
+    // `Terminal::clear` queries the cursor position (DSR) and can stall for two
+    // seconds on terminals that do not answer. Resizing to the current area
+    // clears the viewport and resets the back buffer, forcing a full redraw.
+    let area = terminal.size()?.into();
+    terminal.resize(area)
+}
+
+/// Discard keys typed while the editor owned the terminal so they cannot
+/// trigger actions in the TUI after it resumes.
+fn drain_pending_input() {
+    while matches!(event::poll(Duration::ZERO), Ok(true)) {
+        if event::read().is_err() {
+            break;
+        }
+    }
+}
+
+/// Leave the alternate screen so the user's editor can take over the terminal.
+/// The outer error is a terminal failure that should end the TUI; the inner
+/// error is an editor failure that the caller reports in the status bar.
+fn run_editor(
+    terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
+    path: &Path,
+) -> io::Result<Result<(), String>> {
+    disable_raw_mode()?;
+    if let Err(error) = execute!(terminal.backend_mut(), LeaveAlternateScreen, Show) {
+        let _ = enable_raw_mode();
+        return Err(error);
+    }
+    #[cfg(unix)]
+    let _sigint = sigint::Guard::ignore();
+    let status = Command::new("sh")
+        .arg("-c")
+        .arg("exec $NOTEE_EDITOR \"$1\"")
+        .env("NOTEE_EDITOR", editor_command())
+        .arg("notee-editor")
+        .arg(path)
+        .status();
+    restore_terminal(terminal)?;
+    drain_pending_input();
+    Ok(match status {
+        Ok(status) if status.success() => Ok(()),
+        Ok(status) => Err(format!("editor exited with {status}")),
+        Err(error) => Err(error.to_string()),
+    })
+}
+
 /// Run the interactive alternate-screen loop shared by the TUI and quick picker.
 pub fn run_terminal<S>(
     state: &mut S,
     mut draw: impl FnMut(&mut S, &mut Frame),
-    mut key: impl FnMut(&mut S, KeyEvent) -> bool,
+    mut key: impl FnMut(&mut S, KeyEvent) -> TerminalAction,
+    mut on_edited: impl FnMut(&mut S, Result<(), String>),
 ) -> Result<(), NoteeError> {
     enable_raw_mode().map_err(|source| NoteeError::io("tty", source))?;
     let mut stdout = io::stdout();
@@ -163,8 +277,16 @@ pub fn run_terminal<S>(
             let Event::Key(event) = event::read()? else {
                 continue;
             };
-            if event.kind == KeyEventKind::Press && key(state, event) {
-                break;
+            if event.kind != KeyEventKind::Press {
+                continue;
+            }
+            match key(state, event) {
+                TerminalAction::Continue => {}
+                TerminalAction::Quit => break,
+                TerminalAction::Edit(path) => {
+                    let outcome = run_editor(&mut terminal, &path)?;
+                    on_edited(state, outcome);
+                }
             }
         }
         Ok(())

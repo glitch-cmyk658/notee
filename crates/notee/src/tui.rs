@@ -19,7 +19,7 @@ use crate::highlight::{build_reader_layout, ReaderLayout, RowPiece};
 use crate::note_file;
 use crate::ui::{
     accent_bold, dim, draw_popup, edit_style, edit_text, fit, relative_to, selected_bg,
-    shorten_home, width,
+    shorten_home, width, TerminalAction,
 };
 use crate::workspace::{self, Registry, WorkspaceEntry};
 
@@ -80,6 +80,7 @@ enum Action {
     None,
     Quit,
     SwitchWorkspace,
+    Edit(PathBuf),
 }
 
 #[derive(Debug)]
@@ -377,6 +378,17 @@ impl App {
             self.open_trigger_picker();
             return Action::None;
         }
+        if let Some('e') = ui_plain(&key) {
+            return self
+                .reader
+                .as_ref()
+                .map(|reader| Action::Edit(reader.path.clone()))
+                .or_else(|| {
+                    self.selected_note()
+                        .map(|note| Action::Edit(note.abs_path.clone()))
+                })
+                .unwrap_or(Action::None);
+        }
         if self.reader.is_some() {
             return self.handle_reader_key(key);
         }
@@ -665,6 +677,62 @@ impl App {
                 Action::None
             }
             _ => Action::None,
+        }
+    }
+
+    fn reload_after_edit(&mut self) {
+        let selected_path = self.selected_note().map(|note| note.abs_path.clone());
+        let reader_snapshot = self
+            .reader
+            .as_ref()
+            .map(|reader| (reader.path.clone(), reader.scroll));
+        match Vault::load(&self.root) {
+            Ok(vault) => self.replace_vault(vault),
+            Err(error) => {
+                self.set_status(format!("重新加载笔记库失败：{error}"), MessageKind::Error);
+                return;
+            }
+        }
+        self.rebuild_tabs();
+        self.refresh_visible(selected_path.as_deref());
+        if let Some((path, scroll)) = &reader_snapshot {
+            match self.vault.note(path).cloned() {
+                Some(note) => {
+                    let mut reader =
+                        ReaderState::new(path.clone(), note.title.clone(), note.text.clone());
+                    reader.scroll = *scroll;
+                    self.reader = Some(reader);
+                }
+                None => {
+                    self.reader = None;
+                    self.report_missing_note(path, true);
+                    return;
+                }
+            }
+        }
+        if let Some(path) = reader_snapshot
+            .as_ref()
+            .map(|(path, _)| path)
+            .or(selected_path.as_ref())
+        {
+            if self.vault.note(path).is_none() {
+                self.report_missing_note(path, false);
+                return;
+            }
+        }
+        self.set_status("已重新加载", MessageKind::Info);
+    }
+
+    fn report_missing_note(&mut self, path: &Path, was_reader: bool) {
+        if path.exists() {
+            let warning = self
+                .warning_status()
+                .unwrap_or_else(|| "笔记解析失败，已跳过".to_string());
+            self.set_status(warning, MessageKind::Warn);
+        } else if was_reader {
+            self.set_status("笔记已被删除，已返回列表", MessageKind::Warn);
+        } else {
+            self.set_status("笔记已被删除，已从列表移除", MessageKind::Warn);
         }
     }
 
@@ -967,7 +1035,7 @@ impl App {
             Paragraph::new(Line::from(Span::styled(fit(&text, width_px), style))),
             status_area,
         );
-        let help = "←/→ 合集 j/k 选择 Enter 阅读 n 新建 c 新合集 t 触发器 w 工作区 q 退出";
+        let help = "←/→ 合集 j/k 选择 Enter 阅读 e 编辑 n 新建 c 新合集 t 触发器 w 工作区 q 退出";
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 fit(&format!(" {help}"), width_px),
@@ -1086,7 +1154,7 @@ impl App {
             Paragraph::new(Line::from(Span::styled(fit(&status, width_px), style))),
             status_area,
         );
-        let help = "j/k 滚动 PgUp/PgDn 翻页 t 触发器 w 工作区 q 列表";
+        let help = "j/k 滚动 PgUp/PgDn 翻页 e 编辑 t 触发器 w 工作区 q 列表";
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 fit(&format!(" {help}"), width_px),
@@ -1669,38 +1737,39 @@ impl Session {
         self.sync_current_vault_state();
     }
 
-    fn handle_key(&mut self, key: KeyEvent) -> bool {
+    fn handle_key(&mut self, key: KeyEvent) -> TerminalAction {
         match self.active {
             Active::Vault => {
                 let Some(app) = self.vault.as_mut() else {
-                    return false;
+                    return TerminalAction::Continue;
                 };
                 match app.handle_key(key) {
-                    Action::None => false,
-                    Action::Quit => true,
+                    Action::None => TerminalAction::Continue,
+                    Action::Quit => TerminalAction::Quit,
                     Action::SwitchWorkspace => {
                         self.open_picker_from_vault();
-                        false
+                        TerminalAction::Continue
                     }
+                    Action::Edit(path) => TerminalAction::Edit(path),
                 }
             }
             Active::Picker => {
                 let Some(picker) = self.picker.as_mut() else {
-                    return false;
+                    return TerminalAction::Continue;
                 };
                 let action = picker.handle_key(key);
                 match action {
-                    PickerAction::None => false,
-                    PickerAction::Quit => true,
+                    PickerAction::None => TerminalAction::Continue,
+                    PickerAction::Quit => TerminalAction::Quit,
                     PickerAction::Back => {
                         self.picker_back();
-                        false
+                        TerminalAction::Continue
                     }
                     PickerAction::Open(index) => {
                         if let Err(error) = self.picker_open(index) {
                             self.set_status(format!("打开失败：{error}"), MessageKind::Error);
                         }
-                        false
+                        TerminalAction::Continue
                     }
                     PickerAction::AddWorkspace(path) => {
                         if let Err(error) = self.picker_add_workspace(&path) {
@@ -1708,10 +1777,20 @@ impl Session {
                                 picker.set_add_error(format!("打开工作区失败：{error}"));
                             }
                         }
-                        false
+                        TerminalAction::Continue
                     }
                 }
             }
+        }
+    }
+
+    fn after_edit(&mut self, result: Result<(), String>) {
+        let Some(app) = self.vault.as_mut() else {
+            return;
+        };
+        match result {
+            Ok(()) => app.reload_after_edit(),
+            Err(error) => app.set_status(format!("编辑器失败：{error}"), MessageKind::Error),
         }
     }
 }
@@ -1734,6 +1813,7 @@ pub fn run(root: Option<&Path>, cwd_file: Option<&Path>) -> Result<(), NoteeErro
         &mut session,
         |session, frame| session.render(frame),
         |session, key| session.handle_key(key),
+        |session, result| session.after_edit(result),
     );
     session.finish();
     let save = session.registry.save();
@@ -1815,6 +1895,142 @@ mod tests {
         assert!(app.status.contains("顶部"), "{}", app.status);
         app.handle_key(key(KeyCode::Char('q')));
         assert!(app.reader.is_none());
+    }
+
+    #[test]
+    fn edit_key_returns_selected_and_reader_note_paths() {
+        let (_dir, mut app) = make_app();
+        let selected = app.selected_note().unwrap().abs_path.clone();
+        match app.handle_key(key(KeyCode::Char('e'))) {
+            Action::Edit(path) => assert_eq!(path, selected),
+            _ => panic!("expected edit action"),
+        }
+
+        app.handle_key(key(KeyCode::Enter));
+        assert!(app.reader.is_some());
+        match app.handle_key(key(KeyCode::Char('e'))) {
+            Action::Edit(path) => assert_eq!(path, selected),
+            _ => panic!("expected edit action in reader"),
+        }
+
+        // Empty declared collections have nothing to edit.
+        app.handle_key(key(KeyCode::Char('q')));
+        notee_core::add_declared_collection(&app.root, "空合集").unwrap();
+        app.rebuild_tabs();
+        app.restore_collection(Some("空合集"));
+        assert!(app.visible.is_empty());
+        assert!(matches!(
+            app.handle_key(key(KeyCode::Char('e'))),
+            Action::None
+        ));
+    }
+
+    #[test]
+    fn reload_after_edit_refreshes_note_and_keeps_reader_scroll() {
+        let (_dir, mut app) = make_app();
+        let note_path = app.root.join("a.md");
+        app.handle_key(key(KeyCode::Enter));
+        app.reader.as_mut().unwrap().scroll = 4;
+        fs::write(
+            &note_path,
+            "@property collection=\"概念\"\n\n# A 改\n\n正文已更新\n\n第二段\n\n第三段\n",
+        )
+        .unwrap();
+        app.reload_after_edit();
+        let reader = app.reader.as_ref().unwrap();
+        assert_eq!(reader.title, "A 改");
+        assert!(reader.text.contains("正文已更新"));
+        assert_eq!(reader.scroll, 4);
+        assert!(app.status.contains("已重新加载"), "{}", app.status);
+        assert_eq!(app.selected_note().unwrap().abs_path, note_path);
+
+        // A note deleted by the user closes the reader and returns to the list.
+        fs::remove_file(&note_path).unwrap();
+        app.reload_after_edit();
+        assert!(app.reader.is_none());
+        assert!(app.status.contains("已被删除"), "{}", app.status);
+    }
+
+    #[test]
+    fn reload_after_edit_reports_parse_failure_for_invalid_note() {
+        let (_dir, mut app) = make_app();
+        let note_path = app.root.join("a.md");
+        app.handle_key(key(KeyCode::Enter));
+        fs::write(&note_path, "bad\n@unknown thing\n").unwrap();
+        app.reload_after_edit();
+        assert!(app.reader.is_none());
+        assert!(app.status.contains("解析失败"), "{}", app.status);
+        assert!(app.status.contains("a.md"), "{}", app.status);
+        assert!(app.default_list_status().contains("a.md"));
+    }
+
+    #[test]
+    fn reload_after_edit_reports_list_parse_failure_and_deletion() {
+        let (_dir, mut app) = make_app();
+        let note_path = app.root.join("c.md");
+        app.restore_collection(Some(""));
+        assert_eq!(app.selected_note().unwrap().abs_path, note_path);
+        assert!(app.reader.is_none());
+
+        fs::write(&note_path, "bad\n@unknown thing\n").unwrap();
+        app.reload_after_edit();
+        assert!(app.status.contains("解析失败"), "{}", app.status);
+        assert!(app.status.contains("c.md"), "{}", app.status);
+
+        fs::write(&note_path, "# C 2\n").unwrap();
+        app.reload_after_edit();
+        assert!(app.status.contains("已重新加载"), "{}", app.status);
+        assert_eq!(app.selected_note().unwrap().abs_path, note_path);
+
+        fs::remove_file(&note_path).unwrap();
+        app.reload_after_edit();
+        assert!(app.status.contains("已被删除"), "{}", app.status);
+        assert!(app.status.contains("列表"), "{}", app.status);
+    }
+
+    #[test]
+    fn edit_key_ignores_modified_keys() {
+        let (_dir, mut app) = make_app();
+        let ctrl_e = KeyEvent::new(KeyCode::Char('e'), KeyModifiers::CONTROL);
+        assert!(matches!(app.handle_key(ctrl_e), Action::None));
+        app.handle_key(key(KeyCode::Enter));
+        assert!(app.reader.is_some());
+        let ctrl_e = KeyEvent::new(KeyCode::Char('e'), KeyModifiers::CONTROL);
+        assert!(matches!(app.handle_key(ctrl_e), Action::None));
+        assert!(app.reader.is_some());
+    }
+
+    #[test]
+    fn session_after_edit_reloads_or_reports_editor_failure() {
+        let (dir, root) = temp_vault();
+        let config = dir.path().join("config/notee/config.json");
+        let state = dir.path().join("state/notee/state.json");
+        let mut registry = Registry::load_at(config, state).unwrap();
+        registry.add_workspace(&root);
+        let mut session = Session::new(registry, Some(root.clone())).unwrap();
+
+        let selected = session
+            .vault
+            .as_ref()
+            .unwrap()
+            .selected_note()
+            .unwrap()
+            .abs_path
+            .clone();
+        match session.handle_key(key(KeyCode::Char('e'))) {
+            TerminalAction::Edit(path) => assert_eq!(path, selected),
+            _ => panic!("expected TerminalAction::Edit"),
+        }
+
+        session.after_edit(Err("editor exited with status 1".to_string()));
+        let app = session.vault.as_ref().unwrap();
+        assert!(app.status.contains("编辑器失败"), "{}", app.status);
+
+        fs::write(&selected, "@property collection=\"概念\"\n\n# 新的 A\n").unwrap();
+        session.after_edit(Ok(()));
+        let app = session.vault.as_ref().unwrap();
+        assert_eq!(app.selected_note().unwrap().title, "新的 A");
+        assert!(app.status.contains("已重新加载"), "{}", app.status);
     }
 
     #[test]
@@ -2236,17 +2452,32 @@ mod tests {
         let mut session = Session::new(registry, None).unwrap();
         assert!(matches!(session.active, Active::Picker));
 
-        assert!(!session.handle_key(key(KeyCode::Char('a'))));
+        assert!(matches!(
+            session.handle_key(key(KeyCode::Char('a'))),
+            TerminalAction::Continue
+        ));
         assert!(session.picker.as_ref().unwrap().adding.is_some());
-        assert!(!session.handle_key(key(KeyCode::Esc)));
+        assert!(matches!(
+            session.handle_key(key(KeyCode::Esc)),
+            TerminalAction::Continue
+        ));
         assert!(session.picker.as_ref().unwrap().adding.is_none());
 
         let target = dir.path().join("fresh/notes");
-        assert!(!session.handle_key(key(KeyCode::Char('a'))));
+        assert!(matches!(
+            session.handle_key(key(KeyCode::Char('a'))),
+            TerminalAction::Continue
+        ));
         for ch in target.to_string_lossy().chars() {
-            assert!(!session.handle_key(key(KeyCode::Char(ch))));
+            assert!(matches!(
+                session.handle_key(key(KeyCode::Char(ch))),
+                TerminalAction::Continue
+            ));
         }
-        assert!(!session.handle_key(key(KeyCode::Enter)));
+        assert!(matches!(
+            session.handle_key(key(KeyCode::Enter)),
+            TerminalAction::Continue
+        ));
         assert!(matches!(session.active, Active::Vault));
         let root = fs::canonicalize(&target).unwrap();
         let app = session.vault.as_ref().unwrap();
@@ -2261,13 +2492,25 @@ mod tests {
 
         let file = dir.path().join("afile");
         fs::write(&file, "").unwrap();
-        assert!(!session.handle_key(key(KeyCode::Char('w'))));
+        assert!(matches!(
+            session.handle_key(key(KeyCode::Char('w'))),
+            TerminalAction::Continue
+        ));
         assert!(matches!(session.active, Active::Picker));
-        assert!(!session.handle_key(key(KeyCode::Char('a'))));
+        assert!(matches!(
+            session.handle_key(key(KeyCode::Char('a'))),
+            TerminalAction::Continue
+        ));
         for ch in file.to_string_lossy().chars() {
-            assert!(!session.handle_key(key(KeyCode::Char(ch))));
+            assert!(matches!(
+                session.handle_key(key(KeyCode::Char(ch))),
+                TerminalAction::Continue
+            ));
         }
-        assert!(!session.handle_key(key(KeyCode::Enter)));
+        assert!(matches!(
+            session.handle_key(key(KeyCode::Enter)),
+            TerminalAction::Continue
+        ));
         assert!(matches!(session.active, Active::Picker));
         let picker = session.picker.as_ref().unwrap();
         assert!(picker.adding.as_ref().unwrap().message.contains("不是目录"));
