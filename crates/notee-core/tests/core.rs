@@ -139,6 +139,38 @@ fn parser_rejects_bad_directives_with_line_numbers() {
 }
 
 #[test]
+fn parser_rejects_keywords_reserved_names_and_input_query_conflicts() {
+    let err = parse_note("@input class\n").unwrap_err();
+    assert_eq!(err.line, 1);
+    assert!(err.message.contains("Python keyword"), "{}", err.message);
+
+    let err = parse_note("@query def = collection=\"a\"\n").unwrap_err();
+    assert!(err.message.contains("Python keyword"), "{}", err.message);
+
+    let err = parse_note("@input __name__\n").unwrap_err();
+    assert!(err.message.contains("reserved"), "{}", err.message);
+
+    let err = parse_note("@query __file__ = collection=\"a\"\n").unwrap_err();
+    assert!(err.message.contains("reserved"), "{}", err.message);
+
+    let err = parse_note("@input x\n@query x = collection=\"a\"\n").unwrap_err();
+    assert_eq!(err.line, 2);
+    assert!(
+        err.message.contains("`@query x` conflicts with `@input x`"),
+        "{}",
+        err.message
+    );
+
+    let err = parse_note("@query x = collection=\"a\"\n@input x\n").unwrap_err();
+    assert_eq!(err.line, 2);
+    assert!(
+        err.message.contains("`@input x` conflicts with `@query x`"),
+        "{}",
+        err.message
+    );
+}
+
+#[test]
 fn parser_collects_every_error_for_lsp_without_changing_strict_or_lenient() {
     let source = "# Title\n@unknown thing\n@property collection=\"a\"\n@trigger cron=\"99 99 * * *\"\n@input bad-name\n";
     let errors = parse_note_errors(source);
@@ -506,6 +538,39 @@ fn output_is_written_atomically_only_on_success() {
         serde_json::from_str(&fs::read_to_string(&report.state_path).unwrap()).unwrap();
     assert_eq!(state["output_written"], false);
     assert_eq!(state["status"], "error");
+}
+
+#[cfg(unix)]
+#[test]
+fn output_rejects_symlinked_directory_escaping_the_vault() {
+    use std::os::unix::fs::symlink;
+
+    let dir = tempdir().unwrap();
+    let root = dir.path().join("vault");
+    fs::create_dir_all(&root).unwrap();
+    let outside = dir.path().join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    let note = root.join("out.md");
+    write(
+        &note,
+        "# Out\n@output out/result.md\n@py\nprint(\"escaped\")\n@end\n",
+    );
+    symlink(&outside, root.join("out")).unwrap();
+    let err = run_note(&note, &run_opts(&root, 10.0, &[])).unwrap_err();
+    assert!(err.to_string().contains("outside the vault root"), "{err}");
+    assert!(!outside.join("result.md").exists());
+
+    // A symlink that stays inside the vault is followed normally.
+    let inside = root.join("real");
+    fs::create_dir_all(&inside).unwrap();
+    fs::remove_file(root.join("out")).unwrap();
+    symlink(&inside, root.join("out")).unwrap();
+    let report = run_note(&note, &run_opts(&root, 10.0, &[])).unwrap();
+    assert!(report.ok);
+    assert_eq!(
+        fs::read_to_string(inside.join("result.md")).unwrap(),
+        "escaped\n"
+    );
 }
 
 #[test]

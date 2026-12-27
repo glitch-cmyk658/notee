@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 
 use notee_core::markdown::py_code_flags;
 use notee_core::parse_note_lenient;
+use notee_core::parser::is_python_keyword;
 use serde_json::{json, Value};
 
 use crate::lsp_rpc::{read_message, write_message, Frame};
@@ -69,14 +70,14 @@ pub fn build_virtual(source: &str) -> VirtualDoc {
     injected.insert("__file__".to_string());
     injected.insert("_NoteeQueryNote".to_string());
     for input in &doc.inputs {
-        if is_py_keyword(&input.name) || !injected.insert(input.name.clone()) {
+        if is_python_keyword(&input.name) || !injected.insert(input.name.clone()) {
             continue;
         }
         header_to_note.insert(header.len() as u32, input.line.saturating_sub(1) as u32);
         header.push(format!("{}: str = str()", input.name));
     }
     for query in &doc.queries {
-        if is_py_keyword(&query.var) || !injected.insert(query.var.clone()) {
+        if is_python_keyword(&query.var) || !injected.insert(query.var.clone()) {
             continue;
         }
         header_to_note.insert(header.len() as u32, query.line.saturating_sub(1) as u32);
@@ -107,47 +108,6 @@ pub fn build_virtual(source: &str) -> VirtualDoc {
         code_lines,
         line_count: note_lines.len() as u32,
     }
-}
-
-fn is_py_keyword(name: &str) -> bool {
-    matches!(
-        name,
-        "False"
-            | "None"
-            | "True"
-            | "and"
-            | "as"
-            | "assert"
-            | "async"
-            | "await"
-            | "break"
-            | "class"
-            | "continue"
-            | "def"
-            | "del"
-            | "elif"
-            | "else"
-            | "except"
-            | "finally"
-            | "for"
-            | "from"
-            | "global"
-            | "if"
-            | "import"
-            | "in"
-            | "is"
-            | "lambda"
-            | "nonlocal"
-            | "not"
-            | "or"
-            | "pass"
-            | "raise"
-            | "return"
-            | "try"
-            | "while"
-            | "with"
-            | "yield"
-    )
 }
 
 /// Mapping between one note URI and its virtual Python URI.

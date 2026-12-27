@@ -362,19 +362,11 @@ pub fn run_note(note: &Path, opts: &RunOptions) -> Result<RunReport, NoteeError>
         }
     }
 
-    let note_dir = note_abs.parent().unwrap_or_else(|| Path::new("."));
     let output_target = match &doc.output {
-        Some(relative) => {
-            let target = note_dir.join(relative);
-            if target == note_abs {
-                return Err(NoteeError::Invalid(
-                    "`@output` path must not overwrite the note itself".to_string(),
-                ));
-            }
-            Some(target)
-        }
+        Some(relative) => Some(resolve_output_target(&root_abs, &note_abs, relative)?),
         None => None,
     };
+    let note_dir = note_abs.parent().unwrap_or_else(|| Path::new("."));
 
     let payload = json!({
         "mode": "run",
@@ -666,4 +658,48 @@ pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     temp.flush()?;
     temp.persist(path).map_err(|error| error.error)?;
     Ok(())
+}
+
+/// Resolve an `@output` path and reject targets that would land outside the
+/// vault after following symlinks in existing parent directories. The final
+/// component itself is not followed because `atomic_write` replaces it with a
+/// rename rather than writing through it.
+fn resolve_output_target(
+    root_abs: &Path,
+    note_abs: &Path,
+    relative: &str,
+) -> Result<PathBuf, NoteeError> {
+    let note_dir = note_abs.parent().unwrap_or_else(|| Path::new("."));
+    let target = note_dir.join(relative);
+    if target == note_abs {
+        return Err(NoteeError::Invalid(
+            "`@output` path must not overwrite the note itself".to_string(),
+        ));
+    }
+    let parent = target.parent().ok_or_else(|| {
+        NoteeError::Invalid(format!("`@output {relative}` has no parent directory"))
+    })?;
+    let mut probe = parent.to_path_buf();
+    let mut suffix = Vec::new();
+    while fs::symlink_metadata(&probe).is_err() {
+        let Some(name) = probe.file_name().map(|name| name.to_os_string()) else {
+            break;
+        };
+        suffix.push(name);
+        let Some(next) = probe.parent() else {
+            break;
+        };
+        probe = next.to_path_buf();
+    }
+    let mut resolved = fs::canonicalize(&probe)
+        .map_err(|source| NoteeError::io(probe.display().to_string(), source))?;
+    for part in suffix.iter().rev() {
+        resolved.push(part);
+    }
+    if !resolved.starts_with(root_abs) {
+        return Err(NoteeError::Invalid(format!(
+            "`@output {relative}` resolves outside the vault root"
+        )));
+    }
+    Ok(target)
 }

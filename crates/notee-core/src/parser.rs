@@ -385,20 +385,45 @@ fn parse_kv<'a>(
     Ok((key, value.trim()))
 }
 
+const PYTHON_KEYWORDS: &[&str] = &[
+    "False", "None", "True", "and", "as", "assert", "async", "await", "break", "class", "continue",
+    "def", "del", "elif", "else", "except", "finally", "for", "from", "global", "if", "import",
+    "in", "is", "lambda", "nonlocal", "not", "or", "pass", "raise", "return", "try", "while",
+    "with", "yield",
+];
+
+/// Whether `name` is a Python keyword and therefore unusable as an injected
+/// `@input` / `@query` variable. Shared with the LSP virtual document so both
+/// sides agree on what gets rejected.
+pub fn is_python_keyword(name: &str) -> bool {
+    PYTHON_KEYWORDS.contains(&name)
+}
+
 fn validate_ident(name: &str, line: usize, what: &str) -> Result<(), ParseError> {
     let mut chars = name.chars();
     let ok = matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
-    if ok {
-        Ok(())
-    } else {
-        Err(ParseError::new(
+    if !ok {
+        return Err(ParseError::new(
             line,
             format!(
                 "invalid {what} `{name}` (use an ASCII identifier: letter or _ first, then letters/digits/_)"
             ),
-        ))
+        ));
     }
+    if is_python_keyword(name) {
+        return Err(ParseError::new(
+            line,
+            format!("invalid {what} `{name}` (`{name}` is a Python keyword)"),
+        ));
+    }
+    if matches!(name, "__name__" | "__file__") {
+        return Err(ParseError::new(
+            line,
+            format!("invalid {what} `{name}` (`{name}` is reserved by NoteE)"),
+        ));
+    }
+    Ok(())
 }
 
 fn parse_input(doc: &mut Document, rest: &str, line: usize) -> Result<(), ParseError> {
@@ -416,6 +441,14 @@ fn parse_input(doc: &mut Document, rest: &str, line: usize) -> Result<(), ParseE
     validate_ident(name, line, "input name")?;
     if doc.inputs.iter().any(|input| input.name == name) {
         return Err(ParseError::new(line, format!("duplicate `@input {name}`")));
+    }
+    if doc.queries.iter().any(|query| query.var == name) {
+        return Err(ParseError::new(
+            line,
+            format!(
+                "`@input {name}` conflicts with `@query {name}` (variable names must be unique across `@input` and `@query`)"
+            ),
+        ));
     }
     doc.inputs.push(InputDecl {
         name: name.to_string(),
@@ -473,6 +506,14 @@ fn parse_query(doc: &mut Document, rest: &str, line: usize) -> Result<(), ParseE
     validate_ident(var, line, "query variable")?;
     if doc.queries.iter().any(|query| query.var == var) {
         return Err(ParseError::new(line, format!("duplicate `@query {var}`")));
+    }
+    if doc.inputs.iter().any(|input| input.name == var) {
+        return Err(ParseError::new(
+            line,
+            format!(
+                "`@query {var}` conflicts with `@input {var}` (variable names must be unique across `@input` and `@query`)"
+            ),
+        ));
     }
     let mut filter = QueryFilter::default();
     let (mut seen_col, mut seen_tag, mut seen_sort) = (false, false, false);

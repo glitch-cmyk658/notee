@@ -68,12 +68,13 @@ print("hello")
 
 - 声明运行输入，值一律是字符串。
 - `@input name` 必填；`@input name="default"` 有默认值。
+- 变量名必须是 ASCII 标识符，不能是 Python 关键字或 `__name__`/`__file__`（运行时会注入这两个名字），也不能与任何 `@query` 变量重名；违规在解析期报错。
 - CLI 用 `--input name=value` 提供/覆盖；缺失必填输入或出现未声明输入都报错。
 - 将来的 nvim/TUI 在缺省时弹输入框；被 `@trigger` 调度的笔记必须给出默认值（v0.4 实现）。
 
 #### `@query`
 
-- 语法：`@query <变量名> = [collection=...] [tag=...] [sort=...]`；变量名必须是 ASCII 标识符。
+- 语法：`@query <变量名> = [collection=...] [tag=...] [sort=...]`；变量名规则同 `@input`（ASCII 标识符、非 Python 关键字/保留名、不能与 `@input` 或其他 `@query` 重名）。
 - 条件按字段 AND；同一字段多个值之间 OR。
 - `sort` 取值：`-mtime`（默认，新在前）、`mtime`、`title`、`-title`、`path`、`-path`。
 - 无条件查询返回库内除当前笔记外的所有可解析 `.md` 笔记（按默认排序）。
@@ -94,7 +95,7 @@ for todo in todos:
 - 支持三种形式：`at HH:MM`、`every day HH:MM`、`cron="..."`（也接受 `cron "..."`）。
 - cron 五字段：分、时、日、月、周，范围分别 0-59、0-23、1-31、1-12、0-7；支持 `*`、数字、`a-b` 范围、逗号列表、`/步长`。
 - 时间均按本机本地时区解释。`at HH:MM` 是一次性触发：在下一个该时刻执行一次；同一份笔记内容不会再次触发，修改笔记内容（内容指纹变化）后重新武装。`every day HH:MM` 每天触发。`cron="..."` 按五字段 cron 触发（周字段的 0 和 7 都表示周日；日字段与周字段同时受限时按 Vixie cron 语义，任一匹配即触发；`5/15` 表示从 5 开始到该字段上限每 15 步）。
-- 一篇笔记可以有多个 `@trigger`；同一分钟有多个触发到期时只执行一次。被 `@trigger` 调度的笔记，所有 `@input` 必须有默认值；缺默认值的笔记不启用其触发器，`notee triggers` 显示 `disabled`，daemon 告警并跳过。
+- 一篇笔记可以有多个 `@trigger`；同一分钟有多个触发到期时只执行一次。被 `@trigger` 调度的笔记，所有 `@input` 必须有默认值；缺默认值的笔记不启用其触发器，`notee triggers` 显示 `disabled`，daemon 告警并跳过。触发状态保存失败只告警、不记已触发，因此投递语义是 at-least-once（极端情况下同一分钟可能重复执行/通知一次）。
 - 每次定时触发后 daemon 都会自动发桌面通知（无需任何指令，见 §7.3）。
 - 从未匹配过的 cron（如 2 月 31 日）不会触发；`triggers` 中状态为 `never`。搜索下次运行时间最多向后看 9 年（覆盖 2 月 29 日的最长间隔）。
 - v0.4 起由 `notee daemon` 调度（见 §7.3）；解析与校验仍在解析器阶段完成。
@@ -103,6 +104,7 @@ for todo in todos:
 
 - 只接受一个相对路径（含空格需加引号）；不允许绝对路径和 `..`。
 - 路径相对笔记所在目录；父目录不存在会自动创建。
+- 解析路径时会把已有父目录的符号链接解开校验，确保最终写入位置仍在库根内；指向库外的符号链接目录会报错。
 - 仅当本次运行成功时，把 `@py` 的 stdout 原始字节原子写入（临时文件 + rename）；运行失败/超时保持原文件不动。
 - 不允许指向笔记自身，避免覆盖源文件。
 - 不限制该文件同时是 `.md`；它是否进入笔记索引由扫描规则决定。
@@ -375,7 +377,7 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [<command>]
 
 ### 7.13 语言服务器 `notee lsp`（2026-12-27，2026-12-28 加 Python 代理）
 
-- 起因：写笔记时 NoteE 的指令错误只能等 `:ck`/`notee check` 或 TUI 解析警告才发现；用户要求「搞一个 LSP 这种用于实时检查语法的东西」，对齐后选方案 A：直接做真 LSP，一次到位（详见 `~/notes/decisions/2026-12-27-notee-lsp.md`）。
+- 起因：写笔记时 NoteE 的指令错误只能等 `:ck`/`notee check` 或 TUI 解析警告才发现；用户要求「搞一个 LSP 这种用于实时检查语法的东西」，对齐后选方案 A：直接做真 LSP，一次到位。
 - 协议：`notee lsp` 在 stdin/stdout 上手写 JSON-RPC 2.0 的 LSP 3.17 子集（不引入 `lsp-server`/`lsp-types` 依赖）；`Content-Length` 分帧（头名大小写不敏感）；位置按 LSP 默认 UTF-16 列（中文/emoji 正确换算）；文档全量同步（`textDocumentSync = {openClose: true, change: 1, save: true}`）；`shutdown`/`exit` 干净退出，未知请求回 `-32601`，未知通知忽略。库根优先级：`--root`/`NOTEE_ROOT` → `initialize` 的 `workspaceFolders`/`rootUri`/`rootPath` → `didOpen` 时从笔记向上找 `.notee`。
 - 诊断：`parser::parse_note_errors` 扫描整篇收集**全部**指令错误（按行号排序）；`parse_note` 仍返回第一个错误、`parse_note_lenient` 保持宽松恢复，现有调用行为不变。`didOpen`/`didChange`/`didSave` 立即发布 `textDocument/publishDiagnostics`（`source: "notee"`、`code: "parse"`、`severity: 1`、整行范围、带文档 version），`didClose` 发布空诊断清掉；初版不把 Python 子进程放进实时编辑链路，2026-12-28 起 `@py` 的实时诊断由 §7.14 的 Python 代理提供，`:ck`/`notee check` 仍是离线整篇编译检查。
 - hover（`textDocument/hover`）：行首 `@` 指令（含未知指令、孤立 `@` 的转义提示）显示语法说明；`[[wikilink]]` 显示目标相对路径、标题、合集、标题锚点行号，或断链/多义/缺标题原因，并带上链接范围。
@@ -388,7 +390,7 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [<command>]
 
 ### 7.14 `@py` Python LSP 代理（2026-12-28）
 
-- 起因：2026-12-28 对齐后用户选方案 A：不修改笔记文件、不额外挂第二个 nvim LSP 客户端，而是在 `notee lsp` 内部代理 basedpyright/pyright，只对 `@py` 块生效，补全 + hover + 跳转定义 + 实时 Python 诊断，和 NoteE 诊断合并（详见 `~/notes/decisions/2026-12-28-notee-python-lsp.md`）。
+- 起因：2026-12-28 对齐后用户选方案 A：不修改笔记文件、不额外挂第二个 nvim LSP 客户端，而是在 `notee lsp` 内部代理 basedpyright/pyright，只对 `@py` 块生效，补全 + hover + 跳转定义 + 实时 Python 诊断，和 NoteE 诊断合并。
 - 服务器：用 `uv tool install basedpyright` 装 basedpyright 1.40.3（`basedpyright-langserver --stdio`）。启动命令优先级：`NOTEE_PY_LSP` 环境变量（空白分隔命令，缺 `--stdio` 自动补；空值表示禁用/降级；裸命令名也会像自动探测那样查 PATH 与 `~/.local/bin`）→ PATH 与 `~/.local/bin` 中的 `basedpyright-langserver` → `pyright-langserver`。用 `workspace/configuration` 回复 basedpyright：`typeCheckingMode: "basic"`、`diagnosticMode: "openFilesOnly"`。客户端请求 snippet 关闭、`resolveSupport` 只含 `documentation`/`detail`（不把 `additionalTextEdits` 留到 resolve，见下）；`shutdown`/`exit`/EOF/退出时先 shutdown/exit 再最多等 300ms 后 kill，避免孤儿进程。
 - 虚拟文档：`notee-core` 新增 `markdown::py_code_flags(source)`（0-based 逐行标记 `@py` 块内 Python 代码行；忽略 fence 内的 `@py`；未闭合 `@py` 一直算到文件尾；首行 BOM 处理与 parser 一致；`@end` 判定同 parser）。`lsp_py::build_virtual` 用 `parse_note_lenient` 生成文件头：有 `@query` 时注入 9 行 `TypedDict` 定义 `_NoteeQueryNote`（`title`/`text`/`collection`/`tags`/`path`），随后 `__name__: str = "__main__"`、`__file__: str = ""`、每个 `@input` 为 `{name}: str = str()`（用 `str()` 避免 hover 显示 `Literal['']`）、每个 `@query` 为 `{var}: list[_NoteeQueryNote] = []`；Python 关键字或与注入符号重名的变量跳过声明，避免生成非法文件头。之后按原笔记行号放代码行，其他行变空行。`DocMap` 负责笔记 URI ↔ 虚拟 URI（笔记路径 + `.py`；不同 URI 指向同一路径时追加 `.noteN.py` 避免虚拟文档冲突）、行号减 `header_lines`、补全编辑范围 clamp、文件头声明的定义映射回对应 `@input`/`@query` 指令行（`_NoteeQueryNote` 类与字段映射到第一条 `@query`；无法映射的文件头位置直接丢弃，不泄漏虚拟行号）、映射 relatedInformation；外部 typeshed 位置原样保留。
 - 协议接入：`lsp.rs` 改成事件循环（客户端 stdin 读线程 + Python 子进程读线程汇入同一 `mpsc` 通道）。Python 服务器在后台线程启动/握手（`PyStatus::{Idle,Starting,Ready,Failed}`），初始化有 5 秒超时，**不会阻塞 NoteE 自己的诊断/hover/补全**；启动期间文档以 `sent=false` 排队，就绪后统一 `didOpen`。`didOpen`/`didChange`/`didSave` 先同步虚拟文档（首个 `@py` 块时懒启动；没有代码行则 `didClose` 虚拟文档；内容没变不发 `didChange`；文档 version 递增），再发合并诊断；重复 `didOpen` 不清空已有 Python 诊断；`didClose` 只对真正发过的虚拟文档 `didClose` 并回空诊断；Python 诊断按 `publishDiagnostics.version` 校验，只保留映射起点落在 `@py` 代码行的诊断，跨到非代码行的范围截断到代码行，翻译后与上次相同则跳过重复发布。请求只转发白名单 `textDocument/hover|definition|completion` 与 `completionItem/resolve`，其余方法走本地错误（`-32601`），不会泄漏 `.md.py` 虚拟 URI/行号；Python 请求只在光标所在行是 `@py` 代码行时转发，块外与 fence 仍走原 NoteE 逻辑；补全列表里需要改写文件头（如自动 import）的项整项丢弃，resolve 阶段只补文档/详情（若仍出现文件头编辑会过滤）。挂起的 Python 请求有 15 秒超时（回 `null` 并向 Python 发 `$/cancelRequest`），客户端 `$/cancelRequest` 会回 `-32800` 并转发取消；`shutdown` 时挂起请求回 `null`。找不到 server/启动失败/崩溃/通信失败时清理 `py_docs`/`py_diags`、重新发布纯 NoteE 诊断，并只发一次 `window/showMessage`（type 2）后降级（`Failed`，不再自动重启，重开编辑器重试）；NoteE 功能不受影响。`@py` 行本身的 NoteE 指令 hover/补全仍由本地逻辑处理。
@@ -407,6 +409,14 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [<command>]
 - 测试：core 加历史文件锁阻塞、`500 + 50` 阈值裁剪、历史写失败不影响 `run_note`、同大小改写+恢复 mtime 仍因 ctime 失效；CLI 加两进程并发 `daemon --once` 只执行一次（第二个跳过并告警、锁释放后可再取）、历史写失败仍标记 trigger 已触发；`ui` 单测覆盖正常返回与 panic 两种清理。`./scripts/check.sh` 全绿。
 - 明确不做（本轮）：GitHub Actions/tag/版本号/pre-push 钩子（项目仍在功能扩张期，暂不发布，避免过早被版本和门禁束缚）；按库 trusted 标记/按笔记 arm。
 
+### 7.16 变量校验与 `@output` 边界（2026-12-28）
+
+- 变量名一致性：`@input` / `@query` 变量名除 ASCII 标识符外，解析期还拒绝 Python 关键字（`parser::is_python_keyword`，LSP 虚拟文档共用同一判定）以及运行时注入的 `__name__`/`__file__`；`@input` 与 `@query` 重名直接报错，不再静默由后者覆盖前者。
+- `@output` 符号链接：写入前解析已有父目录的符号链接并校验结果仍在库根内（`resolve_output_target`），指向库外的符号链接目录报错；最终文件本身仍由 rename 替换、不跟随符号链接。
+- 文档：README 明确触发/提醒 at-least-once 语义、变量命名规则与 `@output` 符号链接限制；拆开过长的 `--json` 段落；DESIGN 去掉仓库外的私人决策笔记路径，并注明行数快照时间。
+- 测试：core 覆盖关键字/保留名/双向同名冲突，以及库外符号链接目录报错、库内符号链接正常写入（Unix）。`./scripts/check.sh` 全绿。
+- 明确不做（本轮）：拆分巨型文件（`tui.rs`/`lsp.rs`/`workspace.rs`/`lsp_py.rs`，改到再抽接缝）、改掉 `exec.rs` 的 10ms `try_wait` 轮询（只在笔记运行期间生效）。
+
 ## 8. 路线图
 
 | 版本 | 内容 |
@@ -418,7 +428,7 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [<command>]
 | v0.4 维护修补（已完成，2026-12-23） | 临时文件捕获输出修掉孙进程持管道卡死/超时失效；`.state/vault-index.json` 解析缓存；`notee inspect --json` 统一元数据解析入口；nvim 插件去掉 CursorMoved 键位轮询、marksman 过滤可关闭且 fail-open、blink 缺失不占键位；补齐平台与依赖说明 |
 | v0.4 维护修补二（已完成，2026-12-24） | `notee links --json` 链接索引（notes/lookup/stats + `--stdin-note` overlay）与 `LinkIndex`/宽松解析；nvim 链接/补全/统计完全切到 Rust 索引；JSON 契约测试；`scripts/check.sh` 一键检查 |
 | 2026-12-24 增补（已完成） | 全局 TUI 工作区选择页与登记表（config/state JSON、home 浅扫）；库内 `w` 切工作区、`t` 触发器浮层；`notee triggers` 人类输出加标题并按下次运行排序；`notee tui` 任意目录可运行 |
-| 2026-12-25 精简（已完成） | 源码（不含测试）从 11,208 行降到 8,344 行（-25.6%）：TUI 拆分为 `tui.rs`（状态/渲染）+ `ui.rs`（终端循环/弹窗）+ `highlight.rs`（语法高亮）；删除 TUI 搜索、合集跳转浮层、阅读器链接浏览、外部编辑，工作区筛选/增删/重扫，nvim 悬停状态栏/`K` 预览/`NoteePreview`/`status()`；`@notify` 指令移除，所有 `@trigger` 定时触发自动桌面通知；无 `@py` 提醒笔记不启动 Python；`quick` 文件名跳过指令、保留已有 `@property`、自动保存改事件+1 秒定时器 |
+| 2026-12-25 精简（已完成） | 源码（不含测试）从 11,208 行降到 8,344 行（-25.6%，截至 2026-12-25 的快照）：TUI 拆分为 `tui.rs`（状态/渲染）+ `ui.rs`（终端循环/弹窗）+ `highlight.rs`（语法高亮）；删除 TUI 搜索、合集跳转浮层、阅读器链接浏览、外部编辑，工作区筛选/增删/重扫，nvim 悬停状态栏/`K` 预览/`NoteePreview`/`status()`；`@notify` 指令移除，所有 `@trigger` 定时触发自动桌面通知；无 `@py` 提醒笔记不启动 Python；`quick` 文件名跳过指令、保留已有 `@property`、自动保存改事件+1 秒定时器 |
 | 2026-12-25 全局工作区（已完成） | `triggers`/`history`/`links`/`daemon` 默认作用于所有已登记工作区（`--root` 单库，cwd 不再限制）；新增 `notee workspace [add | remove]`；`quick` 无 `--root` 时写完先选工作区再选合集；daemon 每分钟重读登记表；`tui --cwd-file` 支持退出留目录（shell 包装同 yazi）；去掉 home 首次扫描与 `pick-draft` |
 | 2026-12-25 TUI 新建（已完成） | 工作区选择页 `a` 新建/添加工作区（`~`/相对路径、缺目录递归创建、缺 `.notee` 自动补标记，登记并打开）；列表 `n` 弹窗输入标题在当前合集/未收纳新建笔记（抽出 `note_file` 复用 quick 的文件名清洗/唯一化）；`prepare_workspace` 共享给 CLI `workspace add` |
 | 2026-12-27 命令分层与触发器可靠性（已完成） | 隐藏内部机器接口（`inspect`/`links`/`--json`/`--cwd-file`/`daemon --once`）、移除 `--last`、裸 `notee` 开 TUI；`triggers` 显示 daemon 心跳与上次结果；`run --notify` 提前试通知；daemon 写心跳并补发 24h 内错过的最近一次触发 |
@@ -428,6 +438,7 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [<command>]
 | 2026-12-27 LSP 实时语法检查（已完成） | `notee lsp`（stdio JSON-RPC，无额外依赖）：实时诊断全部 NoteE 语法错误、指令/双链 hover、`@`/`@property`/`@query` 补全、双链定义；解析器新增 `parse_note_errors` 多错误收集；`LinkIndex::build_with_overlays` 多 overlay；nvim 插件在库内自动启动 |
 | 2026-12-28 `@py` Python LSP 代理（已完成） | `notee lsp` 内部代理 basedpyright/pyright：虚拟 Python 文档（`@py` 块含未闭合块、注入 `@input: str` 与 `@query: list[_NoteeQueryNote]`）、行号/URI/诊断/补全编辑映射、文件头定义映射回 `@input`/`@query` 指令行、非代码行诊断过滤、`basic` 模式、后台异步启动（5 秒超时）与崩溃清理、NoteE+Python 诊断合并、请求白名单/取消/超时、缺 server 降级提示一次；nvim `lsp_active*` 覆盖 `@py` 代码行（含 BOM）；`NOTEE_PY_LSP` 覆盖/禁用 |
 | 2026-12-28 稳定性修复（已完成） | 每库 daemon flock（并发跳过、心跳持锁写）、历史写入降级告警 + 文件锁 + 阈值裁剪、TUI/quick panic 恢复终端、vault-index 加 ctime、安全模型与 notify 文档对齐；发布/CI/版本号暂缓 |
+| 2026-12-28 变量校验与 `@output` 边界（已完成） | 解析期拒绝 Python 关键字/保留名与 `@input`/`@query` 重名（LSP 共用判定）、`@output` 父目录符号链接越界校验、README 补 at-least-once 语义并拆分长段落、DESIGN 清理仓库外私人路径与行数快照标注 |
 | 以后 | 模板系统、AI 会话协议、全文搜索、`@query` 函数式查询、Web/移动端、同步适配、插件安全元数据 |
 
 明确不做（至少现在）：行内计算、实时编译、单行运行、`:ce` 执行单块、内嵌 REPL、自研编辑器、云同步服务、账号体系、Notion 式块编辑器、TUI 图谱视图、一开始做插件市场。
