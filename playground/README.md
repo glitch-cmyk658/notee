@@ -26,9 +26,10 @@ notee quick
 
 ```bash
 notee triggers --root ~/notee-playground
-notee daemon --root ~/notee-playground --once
+notee daemon --root ~/notee-playground        # 仅在 triggers 显示未监听时另开终端运行，按 <C-c> 停止
+notee run ~/notee-playground/trigger-demo.md --notify   # 立刻发一条测试通知
 notee history --root ~/notee-playground --limit 5
-# 全局（所有已登记工作区；--last 只看最近使用的库）
+# 全局（所有已登记工作区）
 notee triggers
 notee history --limit 5
 ```

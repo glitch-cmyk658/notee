@@ -12,7 +12,7 @@
 
 ## 定时触发
 
-`@trigger at HH:MM` 是一次性触发（同一内容只触发一次，修改笔记内容后重新武装）；`@trigger every day HH:MM` 每天触发；`@trigger cron="分 时 日 月 周"` 按五字段 cron 的本地时间触发。调度由 `notee daemon` 负责，被调度的笔记里 `@input` 必须有默认值。每次运行（包括手动 `:ce` / `notee run`）都会追加到 `.state/history.jsonl`，可用 `notee history` 查看。每次定时触发后会自动发桌面通知（`notify-send`）：标题是笔记标题，正文取 stdout 第一行（没有就取已写入的 `@output` 文件名，再回退 `定时提醒 · <trigger>`）；只有标题和 `@trigger` 的纯提醒笔记不用写 `@py`，手动运行不弹通知。
+`@trigger at HH:MM` 是一次性触发（同一内容只触发一次，修改笔记内容后重新武装）；`@trigger every day HH:MM` 每天触发；`@trigger cron="分 时 日 月 周"` 按五字段 cron 的本地时间触发。调度由 `notee daemon` 负责，被调度的笔记里 `@input` 必须有默认值。每次运行（包括手动 `:ce` / `notee run`）都会追加到 `.state/history.jsonl`，可用 `notee history` 查看。每次定时触发后会自动发桌面通知（`notify-send`）：标题是笔记标题，正文取 stdout 第一行（没有就取已写入的 `@output` 文件名，再回退 `定时提醒 · <trigger>`）；只有标题和 `@trigger` 的纯提醒笔记不用写 `@py`，手动运行不弹通知。`notee triggers` 显示下次运行时间、每条 trigger 自己的上次结果（没有定时记录时显示最近手动运行并标 `（手动）`）和 daemon 心跳（daemon 没运行会警告）；`notee run 笔记.md --notify` 可提前试通知且不消耗 trigger 状态（运行/解析失败也会发失败通知）。daemon 把心跳写在本库 `.state/daemon.json`（每个库独立）；睡眠/关机或 daemon 停了一阵后，唤醒/重启会按上次评估到的分钟回看最近 24 小时，只补发最近一次错过的触发（通知正文以 `补发 · ` 开头，历史来源带 `（补发）`），错过时刻之后才新建/修改的一次性 `at` 会等下一次。
 
 ## 常见问题
 

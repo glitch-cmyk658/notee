@@ -5,9 +5,9 @@ use std::time::{Duration, Instant};
 
 use notee_core::{
     check_note, list_triggers, local_time, next_run_ms, now_ms, parse_note, parse_note_lenient,
-    parse_wikilink, read_history, resolve_root, run_due, run_note, CheckOptions, LinkIndex,
-    NoteeError, QueryFilter, ResolutionStatus, RunOptions, RunStatus, ScheduleOptions, SortOrder,
-    Trigger, Vault,
+    parse_wikilink, read_history, resolve_root, run_due, run_due_since, run_note, CheckOptions,
+    LinkIndex, NoteeError, QueryFilter, ResolutionStatus, RunOptions, RunStatus, ScheduleOptions,
+    SortOrder, Trigger, Vault,
 };
 use tempfile::tempdir;
 
@@ -611,6 +611,183 @@ fn daemon_runs_due_note_once_per_minute_and_records_history() {
     let later = run_due(root, now + 60_000, &opts).unwrap();
     assert_eq!(later.fired.len(), 1);
     assert_eq!(read_history(root).unwrap().len(), 2);
+}
+
+#[test]
+fn run_due_since_catches_up_missed_trigger_once() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    write(&root.join(".notee"), "");
+    let now = now_ms();
+    let missed = now.saturating_sub(2 * 60_000);
+    let local = local_time((missed / 1000) as i64);
+    let time = format!("{:02}:{:02}", local.hour, local.minute);
+    write(
+        &root.join("late.md"),
+        &format!("# Late\n@trigger every day {time}\n@py\nprint(\"late\")\n@end\n"),
+    );
+
+    let report =
+        run_due_since(root, now.saturating_sub(5 * 60_000), now, &schedule_opts()).unwrap();
+    assert_eq!(report.fired.len(), 1, "warnings: {:?}", report.warnings);
+    assert!(
+        report.fired[0].late_minutes >= 1,
+        "late_minutes: {}",
+        report.fired[0].late_minutes
+    );
+    assert_eq!(report.fired[0].report.as_ref().unwrap().stdout, "late\n");
+    let history = read_history(root).unwrap();
+    assert_eq!(history.len(), 1);
+    assert!(history[0]
+        .trigger
+        .as_deref()
+        .unwrap_or("")
+        .contains("（补发）"));
+
+    // Replaying the same window or moving to the next minute must not re-fire.
+    let again = run_due_since(root, now.saturating_sub(5 * 60_000), now, &schedule_opts()).unwrap();
+    assert!(again.fired.is_empty());
+    let next = run_due_since(root, now, now + 60_000, &schedule_opts()).unwrap();
+    assert!(next.fired.is_empty(), "warnings: {:?}", next.warnings);
+    assert_eq!(read_history(root).unwrap().len(), 1);
+}
+
+#[test]
+fn run_due_since_fires_once_for_long_gap_and_respects_catchup_window() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    write(&root.join(".notee"), "");
+    write(
+        &root.join("minutely.md"),
+        "# Minutely\n@trigger cron=\"* * * * *\"\n",
+    );
+    let now = now_ms();
+    let report =
+        run_due_since(root, now.saturating_sub(30 * 60_000), now, &schedule_opts()).unwrap();
+    assert_eq!(report.fired.len(), 1);
+    assert_eq!(report.fired[0].late_minutes, 0);
+    assert_eq!(read_history(root).unwrap().len(), 1);
+
+    // An occurrence older than the 24h catch-up window is ignored.
+    let other = tempdir().unwrap();
+    let root2 = other.path();
+    write(&root2.join(".notee"), "");
+    let target = now.saturating_sub(3 * 86_400_000);
+    let local = local_time((target / 1000) as i64);
+    let cron = format!(
+        "{} {} {} {} *",
+        local.minute, local.hour, local.day, local.month
+    );
+    write(
+        &root2.join("old.md"),
+        &format!("# Old\n@trigger cron=\"{cron}\"\n"),
+    );
+    let report =
+        run_due_since(root2, target.saturating_sub(60_000), now, &schedule_opts()).unwrap();
+    assert!(report.fired.is_empty(), "fired: {}", report.fired.len());
+    assert!(read_history(root2).unwrap().is_empty());
+}
+
+#[test]
+fn run_due_since_does_not_re_evaluate_previous_minute() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    write(&root.join(".notee"), "");
+    let now = now_ms();
+    let prev_tick = now.saturating_sub(60_000);
+    let prev_minute_ms = (prev_tick / 60_000) * 60_000;
+    let local = local_time((prev_minute_ms / 1000) as i64);
+    let time = format!("{:02}:{:02}", local.hour, local.minute);
+    write(
+        &root.join("just-created.md"),
+        &format!("# Created now\n@trigger at {time}\n"),
+    );
+    // A normal next-minute tick must only consider the current minute; a note
+    // with an `at` time that already passed this minute waits until tomorrow.
+    let report = run_due_since(root, prev_tick, now, &schedule_opts()).unwrap();
+    assert!(report.fired.is_empty(), "fired: {}", report.fired.len());
+    assert!(read_history(root).unwrap().is_empty());
+}
+
+#[test]
+fn run_due_since_catches_up_at_only_when_note_predates_occurrence() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    write(&root.join(".notee"), "");
+    let now = now_ms();
+    let missed = now.saturating_sub(2 * 60_000);
+    let local = local_time(((missed / 60_000) * 60_000 / 1000) as i64);
+    let time = format!("{:02}:{:02}", local.hour, local.minute);
+    let note = root.join("one-shot.md");
+    write(&note, &format!("# One shot\n@trigger at {time}\n"));
+
+    // Created after the scheduled minute: must wait for the next occurrence.
+    let report =
+        run_due_since(root, now.saturating_sub(5 * 60_000), now, &schedule_opts()).unwrap();
+    assert!(report.fired.is_empty(), "fired: {}", report.fired.len());
+
+    // A note that existed before the missed minute is caught up once.
+    fs::File::options()
+        .write(true)
+        .open(&note)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - Duration::from_secs(300))
+        .unwrap();
+    let report =
+        run_due_since(root, now.saturating_sub(5 * 60_000), now, &schedule_opts()).unwrap();
+    assert_eq!(report.fired.len(), 1, "warnings: {:?}", report.warnings);
+    assert!(report.fired[0].late_minutes >= 1);
+    let again = run_due_since(root, now.saturating_sub(5 * 60_000), now, &schedule_opts()).unwrap();
+    assert!(again.fired.is_empty());
+}
+
+#[test]
+fn run_due_fires_when_state_minute_is_in_the_future() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    write(&root.join(".notee"), "");
+    let now = now_ms();
+    let local = local_time((now / 1000) as i64);
+    let time = format!("{:02}:{:02}", local.hour, local.minute);
+    write(
+        &root.join("daily.md"),
+        &format!("# Daily\n@trigger every day {time}\n"),
+    );
+    let future = (now / 60_000) as i64 + 1440;
+    write(
+        &root.join(".state/triggers.json"),
+        &format!(
+            "{{\"entries\":{{\"daily.md\":{{\"every day {time}\":{{\"last_fired_minute\":{future},\"fingerprint\":null}}}}}}}}\n"
+        ),
+    );
+    let report = run_due(root, now, &schedule_opts()).unwrap();
+    assert_eq!(report.fired.len(), 1, "warnings: {:?}", report.warnings);
+}
+
+#[test]
+fn run_due_since_picks_latest_missed_cron_occurrence() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    write(&root.join(".notee"), "");
+    let now = now_ms();
+    let target = now.saturating_sub(150 * 60_000);
+    let local = local_time((target / 1000) as i64);
+    write(
+        &root.join("hourly.md"),
+        &format!("# Hourly\n@trigger cron=\"{} * * * *\"\n", local.minute),
+    );
+    // Six matching minutes fell inside the window; only the latest runs once.
+    let report = run_due_since(
+        root,
+        now.saturating_sub(6 * 60 * 60_000),
+        now,
+        &schedule_opts(),
+    )
+    .unwrap();
+    assert_eq!(report.fired.len(), 1, "warnings: {:?}", report.warnings);
+    let late = report.fired[0].late_minutes;
+    assert!((1..=59).contains(&late), "late_minutes: {late}");
+    assert_eq!(read_history(root).unwrap().len(), 1);
 }
 
 #[test]

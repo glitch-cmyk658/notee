@@ -258,6 +258,28 @@ pub fn trigger_matches(trigger: &Trigger, local: &LocalTime) -> bool {
     }
 }
 
+/// Latest minute index strictly after `since_ms`'s minute and up to `now_ms`'s
+/// minute whose local time matches `trigger`. The daemon uses this to catch up
+/// triggers missed while the computer was asleep or the daemon was stopped,
+/// without re-evaluating a minute that was already checked.
+pub(crate) fn latest_match_minute_in(trigger: &Trigger, since_ms: u64, now_ms: u64) -> Option<i64> {
+    if since_ms > now_ms {
+        return None;
+    }
+    let start = minute_of_ms(since_ms).checked_add(1)?;
+    let end = minute_of_ms(now_ms);
+    if start > end {
+        return None;
+    }
+    for minute in (start..=end).rev() {
+        let ms = u64::try_from(minute).ok()?.saturating_mul(60_000);
+        if trigger_matches(trigger, &local_time(epoch_secs(ms))) {
+            return Some(minute);
+        }
+    }
+    None
+}
+
 /// First occurrence strictly after `after_ms`.
 pub fn next_run_ms(trigger: &Trigger, after_ms: u64) -> Option<u64> {
     match trigger {

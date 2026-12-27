@@ -29,7 +29,7 @@
 
 ```fish
 function notee
-    if test (count $argv) -ge 1; and test "$argv[1]" = tui
+    if test (count $argv) -eq 0; or test "$argv[1]" = tui
         set -l tmp (mktemp -t notee-cwd.XXXXXX)
         command notee $argv --cwd-file="$tmp"
         set -l cwd (string trim -- (cat -- "$tmp" 2>/dev/null))
@@ -47,4 +47,4 @@ end
 
 ## 定时触发与执行历史
 
-在任意目录运行 `notee triggers` 会列出所有已登记工作区的 `@trigger`、状态、下次运行时间和笔记标题（按工作区分组；`--root ~/notee-playground` 只看本库，`--last` 只看最近使用的库）。`notee daemon --root ~/notee-playground --once` 只检查本库当前分钟到期项；不带 `--root` 的 `notee daemon --once` 检查所有已登记工作区；常驻的 `notee daemon` 默认盯所有已登记工作区并每分钟重读登记表。`notee history` 默认聚合所有工作区（`--root`/`--last` 可缩小范围）。每个 `@trigger` 被 daemon 定时触发后都会自动发一条桌面通知（`notify-send`，标题=笔记标题，正文取 stdout 第一行，没有就显示定时提醒），手动运行不弹。示例见 [[trigger-demo]]。
+在任意目录运行 `notee triggers` 会列出所有已登记工作区的 `@trigger`、状态、下次运行时间、每条 trigger 自己的上次结果和笔记标题（按工作区分组；`--root ~/notee-playground` 只看本库），最上面一行显示 daemon 是否在运行、心跳多久前、有没有监听当前工作区——没在跑时会明确警告 `@trigger` 不会自动触发。常驻的 `notee daemon` 默认盯所有已登记工作区并每分钟重读登记表；想在 playground 试触发，先看 `notee triggers --root ~/notee-playground` 顶部：如果已经显示「运行中」且监听本库（例如全局 systemd 服务已经把它纳入），就直接等到点，不要再另起 daemon；只有显示未运行/没有心跳时，才在另一个终端运行 `notee daemon --root ~/notee-playground`（等下一分钟或到点，看完 `<C-c>` 停止）。同一个库同时只跑一个 daemon。想立刻验证动作和通知，用 `notee run 笔记.md --notify`，它走和定时触发相同的 `notify-send` 链路，但不消耗 trigger 状态，手动不加 `--notify` 则不弹通知。睡眠/关机或 daemon 停了一阵后，唤醒/重启会补发最近 24 小时内错过的最近一次触发（通知带 `补发 · `，历史来源带 `（补发）`）。`notee history` 默认聚合所有工作区（`--root` 可缩小范围）。示例见 [[trigger-demo]]。

@@ -1,19 +1,84 @@
 use std::collections::BTreeSet;
+use std::collections::HashMap;
 use std::env;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
 
 use notee_core::NoteeError;
 use notee_core::{
-    format_local_ms, list_triggers, minute_of_ms, now_ms, read_history, run_due, HistoryEntry,
-    ScheduleOptions, TriggerInfo, TriggerRun,
+    format_local_minute, format_local_ms, list_triggers, minute_of_ms, now_ms, read_history,
+    run_due, run_due_since, HistoryEntry, ScheduleOptions, TriggerInfo, TriggerRun,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::notify;
 use crate::ui::shorten_home;
 use crate::workspace::{self, Scope};
+
+const HEARTBEAT_FILE: &str = "daemon.json";
+const HEARTBEAT_VERSION: u32 = 1;
+/// A heartbeat older than this means the daemon is not running.
+const HEARTBEAT_FRESH_MS: u64 = 120_000;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct DaemonHeartbeat {
+    #[serde(default = "heartbeat_version")]
+    version: u32,
+    #[serde(default)]
+    pid: u32,
+    /// Wall-clock liveness timestamp, refreshed before and after each tick.
+    #[serde(default)]
+    heartbeat_ms: u64,
+    /// Start time of the last fully evaluated tick. Used by a restarted daemon
+    /// to catch up missed minutes only after this point.
+    #[serde(default)]
+    evaluated_ms: u64,
+}
+
+fn heartbeat_version() -> u32 {
+    HEARTBEAT_VERSION
+}
+
+fn heartbeat_path(root: &Path) -> PathBuf {
+    root.join(".state").join(HEARTBEAT_FILE)
+}
+
+fn read_heartbeat_at(path: &Path) -> Option<DaemonHeartbeat> {
+    let text = fs::read_to_string(path).ok()?;
+    let beat: DaemonHeartbeat = serde_json::from_str(&text).ok()?;
+    (beat.heartbeat_ms > 0 && beat.version <= HEARTBEAT_VERSION).then_some(beat)
+}
+
+fn write_heartbeat_at(path: &Path, beat: &DaemonHeartbeat) -> Result<(), NoteeError> {
+    let parent = path.parent().ok_or_else(|| {
+        NoteeError::Invalid(format!("invalid heartbeat path: {}", path.display()))
+    })?;
+    fs::create_dir_all(parent)
+        .map_err(|source| NoteeError::io(parent.display().to_string(), source))?;
+    let text = serde_json::to_string_pretty(beat).map_err(|error| {
+        NoteeError::Invalid(format!("failed to serialize daemon heartbeat: {error}"))
+    })?;
+    let tmp = parent.join(format!(".{HEARTBEAT_FILE}.tmp-{}", std::process::id()));
+    fs::write(&tmp, format!("{text}\n"))
+        .map_err(|source| NoteeError::io(tmp.display().to_string(), source))?;
+    if let Err(source) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(NoteeError::io(path.display().to_string(), source));
+    }
+    Ok(())
+}
+
+fn heartbeat_for(heartbeat_ms: u64, evaluated_ms: u64) -> DaemonHeartbeat {
+    DaemonHeartbeat {
+        version: HEARTBEAT_VERSION,
+        pid: std::process::id(),
+        heartbeat_ms,
+        evaluated_ms,
+    }
+}
 
 fn workspace_note(root: &Path, note: &str) -> String {
     let shown = shorten_home(root);
@@ -209,6 +274,15 @@ pub fn run_daemon(
         }
     }
 
+    let mut last_evaluated: HashMap<PathBuf, u64> = HashMap::new();
+    let startup_now = now_ms();
+    for root in &watched_roots {
+        if let Some(beat) = read_heartbeat_at(&heartbeat_path(root)) {
+            if beat.evaluated_ms > 0 && beat.evaluated_ms <= startup_now {
+                last_evaluated.insert(root.clone(), beat.evaluated_ms);
+            }
+        }
+    }
     let mut last_minute: Option<i64> = None;
     loop {
         let now = now_ms();
@@ -246,10 +320,27 @@ pub fn run_daemon(
                     }
                 }
             }
+            last_evaluated.retain(|root, _| scope.roots.contains(root));
+            for root in &scope.roots {
+                let evaluated_ms = last_evaluated.get(root).copied().unwrap_or(0);
+                if let Err(error) =
+                    write_heartbeat_at(&heartbeat_path(root), &heartbeat_for(now, evaluated_ms))
+                {
+                    let message =
+                        format!("写入 daemon 心跳失败（{}）：{error}", shorten_home(root));
+                    emit_warning(json_mode, &message, &mut seen_warnings);
+                }
+            }
             let multi = scope.roots.len() != 1;
             for root in &scope.roots {
-                match run_due(root, now, &options) {
+                let since_ms = last_evaluated
+                    .get(root)
+                    .copied()
+                    .filter(|since| *since <= now)
+                    .unwrap_or_else(|| now.saturating_sub(60_000));
+                match run_due_since(root, since_ms, now, &options) {
                     Ok(report) => {
+                        last_evaluated.insert(root.clone(), now);
                         for warning in report.warnings {
                             let message = prefixed_warning(root, &warning, multi);
                             emit_warning(json_mode, &message, &mut seen_warnings);
@@ -275,6 +366,18 @@ pub fn run_daemon(
                     }
                 }
             }
+            let finished = now_ms();
+            for root in &scope.roots {
+                let evaluated_ms = last_evaluated.get(root).copied().unwrap_or(0);
+                if let Err(error) = write_heartbeat_at(
+                    &heartbeat_path(root),
+                    &heartbeat_for(finished, evaluated_ms),
+                ) {
+                    let message =
+                        format!("写入 daemon 心跳失败（{}）：{error}", shorten_home(root));
+                    emit_warning(json_mode, &message, &mut seen_warnings);
+                }
+            }
             continue;
         }
         sleep_until_next_minute();
@@ -291,6 +394,7 @@ fn fired_payload(run: &TriggerRun, root: Option<&Path>) -> Value {
             "status": report.status.as_str(),
             "exit_code": report.exit_code,
             "duration_ms": report.duration_ms,
+            "late_minutes": run.late_minutes,
             "error": report.error,
         }),
         None => json!({
@@ -301,6 +405,7 @@ fn fired_payload(run: &TriggerRun, root: Option<&Path>) -> Value {
             "status": "error",
             "exit_code": null,
             "duration_ms": null,
+            "late_minutes": run.late_minutes,
             "error": run.error,
         }),
     };
@@ -317,11 +422,16 @@ fn print_fired_human(run: &TriggerRun, root: &Path, show_root: bool) {
     } else {
         run.note.clone()
     };
+    let trigger = if run.late_minutes > 0 {
+        format!("{} · 补发 {} 分钟", run.trigger, run.late_minutes)
+    } else {
+        run.trigger.clone()
+    };
     match &run.report {
         Some(report) => {
             println!(
                 "{time}  run {note} [{}] → {} ({}ms)",
-                run.trigger,
+                trigger,
                 report.status.as_str(),
                 report.duration_ms
             );
@@ -331,7 +441,7 @@ fn print_fired_human(run: &TriggerRun, root: &Path, show_root: bool) {
         }
         None => {
             let error = run.error.as_deref().unwrap_or("unknown error");
-            println!("{time}  run {note} [{}] → 未执行: {error}", run.trigger);
+            println!("{time}  run {note} [{trigger}] → 未执行: {error}");
         }
     }
 }
@@ -348,13 +458,8 @@ fn sleep_until_next_minute() {
     }
 }
 
-pub fn run_history(
-    root: Option<&Path>,
-    limit: usize,
-    json_mode: bool,
-    last: bool,
-) -> Result<(), NoteeError> {
-    let scope = workspace::resolve_scope(root, last)?;
+pub fn run_history(root: Option<&Path>, limit: usize, json_mode: bool) -> Result<(), NoteeError> {
+    let scope = workspace::resolve_scope(root)?;
     let multi = scope.roots.len() != 1;
     let mut warnings = scope.warnings.clone();
     let mut merged: Vec<(PathBuf, HistoryEntry)> = Vec::new();
@@ -445,7 +550,154 @@ pub fn run_history(
     Ok(())
 }
 
-fn trigger_line(info: &TriggerInfo) -> String {
+struct DaemonView {
+    alive: bool,
+    heartbeat_ms: Option<u64>,
+    roots: Vec<String>,
+    watching: bool,
+}
+
+fn daemon_view(scope_roots: &[PathBuf], now: u64) -> DaemonView {
+    let mut fresh_roots: Vec<PathBuf> = Vec::new();
+    let mut fresh_ms: Option<u64> = None;
+    let mut latest_ms: Option<u64> = None;
+    for root in scope_roots {
+        let Some(beat) = read_heartbeat_at(&heartbeat_path(root)) else {
+            continue;
+        };
+        latest_ms = Some(latest_ms.map_or(beat.heartbeat_ms, |ms| ms.max(beat.heartbeat_ms)));
+        let fresh =
+            beat.heartbeat_ms <= now && now.saturating_sub(beat.heartbeat_ms) <= HEARTBEAT_FRESH_MS;
+        if fresh {
+            fresh_roots.push(root.clone());
+            fresh_ms = Some(fresh_ms.map_or(beat.heartbeat_ms, |ms| ms.max(beat.heartbeat_ms)));
+        }
+    }
+    let alive = !fresh_roots.is_empty();
+    let watching = alive && fresh_roots.len() == scope_roots.len();
+    DaemonView {
+        alive,
+        heartbeat_ms: fresh_ms.or(latest_ms),
+        roots: fresh_roots
+            .iter()
+            .map(|root| root.display().to_string())
+            .collect(),
+        watching,
+    }
+}
+
+fn format_age(ms: u64) -> String {
+    if ms < 60_000 {
+        format!("{} 秒", ms / 1000)
+    } else if ms < 3_600_000 {
+        format!("{} 分钟", ms / 60_000)
+    } else if ms < 86_400_000 {
+        format!("{} 小时", ms / 3_600_000)
+    } else {
+        format!("{} 天", ms / 86_400_000)
+    }
+}
+
+fn daemon_status_line(view: &DaemonView, scope_roots: &[PathBuf], now: u64) -> String {
+    if view.alive {
+        let beat = view.heartbeat_ms.unwrap_or(now);
+        let status = format!("运行中（心跳 {}前）", format_age(now.saturating_sub(beat)));
+        if view.watching {
+            return format!("daemon: {status}");
+        }
+        let missing: Vec<String> = scope_roots
+            .iter()
+            .filter(|root| {
+                !view
+                    .roots
+                    .iter()
+                    .any(|watched| Path::new(watched) == root.as_path())
+            })
+            .map(|root| shorten_home(root))
+            .collect();
+        return format!(
+            "daemon: {status}，但没有监听：{} —— 这些库的 @trigger 不会触发",
+            missing.join("、")
+        );
+    }
+    match view.heartbeat_ms {
+        Some(beat) if beat > now => {
+            "daemon: 未运行（心跳时间在未来，检查系统时钟）—— @trigger 不会自动触发".to_string()
+        }
+        Some(beat) => format!(
+            "daemon: 未运行（最后心跳 {}前）—— @trigger 不会自动触发",
+            format_age(now.saturating_sub(beat))
+        ),
+        None => "daemon: 未运行（没有心跳）—— @trigger 不会自动触发".to_string(),
+    }
+}
+
+struct LastRuns {
+    by_trigger: HashMap<(PathBuf, String, String), (HistoryEntry, bool)>,
+    manual: HashMap<(PathBuf, String), HistoryEntry>,
+}
+
+impl LastRuns {
+    fn get(&self, root: &Path, note: &str, trigger: &str) -> Option<(&HistoryEntry, bool, bool)> {
+        if let Some((entry, late)) =
+            self.by_trigger
+                .get(&(root.to_path_buf(), note.to_string(), trigger.to_string()))
+        {
+            return Some((entry, false, *late));
+        }
+        self.manual
+            .get(&(root.to_path_buf(), note.to_string()))
+            .map(|entry| (entry, true, false))
+    }
+}
+
+fn trigger_label_tokens(label: &str) -> impl Iterator<Item = (&str, bool)> {
+    label.split(", ").map(|part| {
+        let part = part.trim();
+        match part.strip_suffix("（补发）") {
+            Some(token) => (token, true),
+            None => (part, false),
+        }
+    })
+}
+
+fn collect_last_runs(roots: &[PathBuf]) -> LastRuns {
+    let mut runs = LastRuns {
+        by_trigger: HashMap::new(),
+        manual: HashMap::new(),
+    };
+    for root in roots {
+        let Ok(entries) = read_history(root) else {
+            continue;
+        };
+        for entry in entries {
+            if let Some(label) = &entry.trigger {
+                for (token, late) in trigger_label_tokens(label) {
+                    let key = (root.clone(), entry.note.clone(), token.to_string());
+                    let replace = runs
+                        .by_trigger
+                        .get(&key)
+                        .is_none_or(|(prev, _)| entry.started_at_ms >= prev.started_at_ms);
+                    if replace {
+                        runs.by_trigger.insert(key, (entry.clone(), late));
+                    }
+                }
+            } else {
+                let key = (root.clone(), entry.note.clone());
+                let replace = runs
+                    .manual
+                    .get(&key)
+                    .is_none_or(|prev| entry.started_at_ms >= prev.started_at_ms);
+                if replace {
+                    runs.manual.insert(key, entry.clone());
+                }
+            }
+        }
+    }
+    runs
+}
+
+fn trigger_line(info: &TriggerInfo, last_run: Option<(&HistoryEntry, bool, bool)>) -> String {
     let when = format!("{:<16}", info.next_run.as_deref().unwrap_or("—"));
     let mut line = format!(
         "{when}  {:<8}  {} ({})  [{}]",
@@ -454,15 +706,31 @@ fn trigger_line(info: &TriggerInfo) -> String {
     if let Some(message) = &info.message {
         line.push_str(&format!("  — {message}"));
     }
+    if let Some((entry, manual, late)) = last_run {
+        let mut last = format!(
+            "上次 {} {}",
+            format_local_minute(entry.started_at_ms),
+            entry.status
+        );
+        if late {
+            last.push_str("（补发）");
+        }
+        if manual {
+            last.push_str("（手动）");
+        }
+        line.push_str(&format!("  · {last}"));
+    }
     line
 }
 
-pub fn run_triggers(root: Option<&Path>, json_mode: bool, last: bool) -> Result<(), NoteeError> {
-    let scope = workspace::resolve_scope(root, last)?;
+pub fn run_triggers(root: Option<&Path>, json_mode: bool) -> Result<(), NoteeError> {
+    let scope = workspace::resolve_scope(root)?;
     let multi = scope.roots.len() != 1;
     let mut warnings = scope.warnings.clone();
     let mut triggers: Vec<(PathBuf, TriggerInfo)> = Vec::new();
     let now = now_ms();
+    let daemon = daemon_view(&scope.roots, now);
+    let last_runs = collect_last_runs(&scope.roots);
     for workspace_root in &scope.roots {
         match list_triggers(workspace_root, now) {
             Ok(list) => {
@@ -490,6 +758,12 @@ pub fn run_triggers(root: Option<&Path>, json_mode: bool, last: bool) -> Result<
             .then_with(|| a.trigger.cmp(&b.trigger))
     });
     if json_mode {
+        let daemon_json = json!({
+            "alive": daemon.alive,
+            "heartbeat_ms": daemon.heartbeat_ms,
+            "roots": daemon.roots,
+            "watching": daemon.watching,
+        });
         if scope.roots.len() == 1 {
             let values: Vec<Value> = triggers
                 .iter()
@@ -501,6 +775,7 @@ pub fn run_triggers(root: Option<&Path>, json_mode: bool, last: bool) -> Result<
                     "ok": true,
                     "command": "triggers",
                     "root": scope.roots[0].display().to_string(),
+                    "daemon": daemon_json,
                     "triggers": values,
                     "warnings": warnings,
                 })
@@ -518,6 +793,7 @@ pub fn run_triggers(root: Option<&Path>, json_mode: bool, last: bool) -> Result<
                     "ok": true,
                     "command": "triggers",
                     "roots": scope.roots.iter().map(|r| r.display().to_string()).collect::<Vec<_>>(),
+                    "daemon": daemon_json,
                     "triggers": values,
                     "warnings": warnings,
                 })
@@ -525,6 +801,7 @@ pub fn run_triggers(root: Option<&Path>, json_mode: bool, last: bool) -> Result<
         }
         return Ok(());
     }
+    println!("{}", daemon_status_line(&daemon, &scope.roots, now));
     if multi {
         let mut printed = false;
         for workspace_root in &scope.roots {
@@ -539,7 +816,8 @@ pub fn run_triggers(root: Option<&Path>, json_mode: bool, last: bool) -> Result<
             printed = true;
             println!("{}", shorten_home(workspace_root));
             for info in entries {
-                println!("  {}", trigger_line(info));
+                let last = last_runs.get(workspace_root, &info.note, &info.trigger);
+                println!("  {}", trigger_line(info, last));
             }
         }
         if !printed {
@@ -548,8 +826,9 @@ pub fn run_triggers(root: Option<&Path>, json_mode: bool, last: bool) -> Result<
     } else if triggers.is_empty() {
         println!("（暂无 @trigger）");
     } else {
-        for (_, info) in &triggers {
-            println!("{}", trigger_line(info));
+        for (workspace_root, info) in &triggers {
+            let last = last_runs.get(workspace_root, &info.note, &info.trigger);
+            println!("{}", trigger_line(info, last));
         }
     }
     for warning in &warnings {

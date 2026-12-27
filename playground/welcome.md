@@ -114,7 +114,7 @@
 - [ ] 库内按 `w` 打开工作区选择页（`Esc` 返回当前库）；选择页里按 `a`，输入一个不存在的目录（如 `/tmp/notee-tui-new`）回车：自动创建目录和 `.notee`、登记并直接打开；再按 `w`、`a` 输入 `~/notee-playground` 可切回本库。
 - [ ] 列表或阅读器里按 `t` 打开触发器浮层：看 [[trigger-demo]] 的 `cron="* * * * *"` 条目；用 `j`/`k` 或 `G`/`g` 移动，`Enter` 打开对应笔记，`r` 刷新，`Esc` 或 `q` 关闭浮层（阅读器不会被关掉）。
 - [ ] 在库外（例如 `~`）运行 `notee tui`：出现工作区选择页，用 `j`/`k` 选择库、`Enter` 打开并恢复上次合集。
-- [ ] 在任意目录运行 `notee workspace`：每行打印一个工作区绝对路径；`notee workspace --last` 只打印最近使用的一个；没用过的库可用 `notee workspace add ~/notee-playground` 登记。
+- [ ] 在任意目录运行 `notee workspace`：每行打印一个工作区绝对路径；没用过的库可用 `notee workspace add ~/notee-playground` 登记；直接运行 `notee`（不带子命令）等同 `notee tui`。
 - [ ] 想验证退出留目录：`notee tui --cwd-file /tmp/notee-cwd`（或在 shell 里按 [[guide]] 的 fish 包装运行 `notee tui`），进入工作区后按 `q` 退出；`/tmp/notee-cwd` 里是当前工作区根路径（配合 shell 包装则当前 shell 直接留在该目录）。
 - [ ] 按 `q` 退出 TUI。
 
@@ -151,22 +151,22 @@
 
 **操作**
 
-- [ ] 终端在任意目录运行 `notee triggers`（默认列出所有已登记工作区，按库分组；`notee triggers --root ~/notee-playground` 只看本库，`--last` 只看最近使用的库），查看 [[trigger-demo]] 的 `cron="* * * * *"` 下次运行时间和状态。
+- [ ] 终端在任意目录运行 `notee triggers`（默认列出所有已登记工作区，按库分组；`notee triggers --root ~/notee-playground` 只看本库）。看最上面一行 daemon 状态（是否运行、心跳多久前、有没有监听本库），再看 [[trigger-demo]] 的 `cron="* * * * *"` 下次运行时间和状态。
 - [ ] 在 `notee tui` 里按 `t` 也能看到同样的触发器列表（按下次运行时间排序，带笔记标题和提示），`Enter` 直接打开对应笔记。
-- [ ] 复制 [[trigger-demo]] 或新建一篇笔记，写 `# 测试提醒` + `@trigger cron="* * * * *"`（不用写 `@py`），运行 `notee daemon --root ~/notee-playground --once`，观察桌面通知（再用 `notee run` 运行一次确认手动运行不弹）。
-- [ ] 运行 `notee daemon --root ~/notee-playground --once`（只检查当前这一分钟并退出），紧接着再运行一次。
-- [ ] 运行 `notee history --root ~/notee-playground --limit 5`；不带 `--root` 的 `notee history` 会聚合所有工作区（每条带工作区路径）；也可以加 `--json` 看结构化结果。
+- [ ] 复制 [[trigger-demo]] 或新建一篇笔记，写 `# 测试提醒` + `@trigger cron="* * * * *"`（不用写 `@py`）。先运行 `notee triggers --root ~/notee-playground` 确认状态 `armed` 和下次运行时间；再运行 `notee run 那篇笔记.md --notify`，立即观察桌面测试通知（不消耗 trigger，再看 `notee triggers --root ~/notee-playground` 仍然是 `armed`）。
+- [ ] 看 `notee triggers --root ~/notee-playground` 顶部：如果已经显示「运行中」并监听本库（比如全局 systemd 服务已把它纳入），直接等下一分钟自动触发；否则在另一个终端运行 `notee daemon --root ~/notee-playground` 等下一分钟，看完按 `<C-c>` 停止。同一个库不要同时跑两个 daemon。观察桌面通知和 `notee history --root ~/notee-playground --limit 5`。
+- [ ] 运行 `notee run 那篇笔记.md`（不带 `--notify`）确认手动运行不弹通知；再看不带 `--root` 的 `notee history` 会聚合所有工作区（每条带工作区路径）。
 - [ ] 用 nvim 打开 [[trigger-demo]] 按 `:ce` 手动运行一次，再执行 `notee history --root ~/notee-playground --limit 5`。
-- [ ] （可选）运行 `notee daemon --root ~/notee-playground` 常驻，等过一分钟看 `trigger-demo` 自动执行；按 `<C-c>` 停止。
 
 **预期**
 
-- `notee triggers` 列出 `trigger-demo.md` 与 `[cron="* * * * *"]`，状态 `armed`，下次运行时间是下一个整分钟。
-- 第一次 `daemon --once` 会输出类似 `…… run trigger-demo.md [cron="* * * * *"] → ok (20ms)` 的运行结果，退出码 0；同一分钟内第二次执行不会重复运行（显示「当前分钟没有到期的 @trigger」）。多库时笔记路径会带工作区；`daemon` 默认盯所有已登记工作区并每分钟重读登记表，`notee daemon --root ~/notee-playground` 只盯本库。笔记自身的输出 `[时:分:秒] 定时触发：world` 记录在状态/历史里（`notee history --root ~/notee-playground --json` 的 `stdout` 字段）；手动 `:ce` 或 `notee run ~/notee-playground/trigger-demo.md` 会直接把它打印出来。
-- `notee history` 里出现 `trigger-demo.md` 的记录：状态 `ok`、来源 `[cron="* * * * *"]`；手动 `:ce` 之后会多一条来源为 `[manual]` 的记录。
-- 常驻 `notee daemon` 每分钟检查一次到期的 `@trigger`：`at HH:MM` 是一次性（同一内容只触发一次，改笔记内容后重新武装），`every day HH:MM` 每天触发，`cron="..."` 按五字段 cron 的本地时间触发。
+- `notee triggers` 顶部显示 daemon 状态：在跑且监听本库时显示「运行中（心跳 N 秒前）」；没在跑时显示「未运行（没有心跳 / 最后心跳 N 分钟前）—— @trigger 不会自动触发」；daemon 在跑但没监听本库时会列出没监听的库。下面列出 `trigger-demo.md` 与 `[cron="* * * * *"]`，状态 `armed`，下次运行时间是下一个整分钟；如果它之前跑过，行尾还会显示「上次 时间 状态」。
+- `notee run 笔记.md --notify` 会立即弹出一条和定时触发同样格式的桌面通知（标题=笔记标题；正文=stdout 第一行，没有就看 `@output`，纯提醒笔记显示 `定时提醒 · <trigger>`）；它不会写/消耗 trigger 状态，历史里仍记为手动来源 `[manual]`。不带 `--notify` 的手动运行 / `:ce` 不弹通知。
+- 常驻 `notee daemon --root ~/notee-playground` 到点触发时会打印类似 `…… run trigger-demo.md [cron="* * * * *"] → ok (20ms)`，并弹桌面通知；`notee history` 里出现 `trigger-demo.md` 的记录：状态 `ok`、来源 `[cron="* * * * *"]`；手动 `:ce` 之后会多一条来源为 `[manual]` 的记录。多库时笔记路径会带工作区；`daemon` 默认盯所有已登记工作区并每分钟重读登记表，`--root` 只盯本库。
+- 笔记自身的输出 `[时:分:秒] 定时触发：world` 记录在状态/历史里；手动 `:ce` 或 `notee run ~/notee-playground/trigger-demo.md` 会直接把它打印出来。
+- 常驻 `notee daemon` 每分钟检查一次到期的 `@trigger`：`at HH:MM` 是一次性（同一内容只触发一次，改笔记内容后重新武装），`every day HH:MM` 每天触发，`cron="..."` 按五字段 cron 的本地时间触发。睡眠/关机或 daemon 停了一阵后，唤醒/重启会补发最近 24 小时内错过的最近一次触发（通知正文以 `补发 · ` 开头，历史来源带 `（补发）`），不会把漏掉的每个分钟都刷一遍。
 - 被调度的笔记如果有 `@input`，必须带默认值（如 `@input who="world"`）；没有默认值时 `notee triggers` 会显示 `disabled` 并跳过，不会执行。
-- 每次定时触发后都会弹出标题为笔记标题的桌面通知；正文取 stdout 第一行（去掉 `#`），没有 stdout 时取 `@output` 文件名或 `定时提醒 · <trigger>`；运行失败时正文为 `运行失败：…`；只有标题和 `@trigger` 的纯提醒笔记直接成功、不启动 Python；手动 `:ce` / `notee run` 不弹。
+- 每次定时触发后都会弹出标题为笔记标题的桌面通知；正文取 stdout 第一行（去掉 `#`），没有 stdout 时取 `@output` 文件名或 `定时提醒 · <trigger>`；运行失败时正文为 `运行失败：…`；只有标题和 `@trigger` 的纯提醒笔记直接成功、不启动 Python；手动 `:ce` / `notee run` 不弹（`--notify` 除外）。
 - 历史保存在 `~/notee-playground/.state/history.jsonl`（被 git 忽略，最多保留最近 500 条）；长期常驻可交给你的系统自启动方式（Linux 上用 systemd 的话，仓库有可选模板 `packaging/notee-daemon.service`）。
 
 ## 重置用例

@@ -9,10 +9,13 @@ use crate::ast::Trigger;
 use crate::error::NoteeError;
 use crate::exec::{run_note, RunOptions, RunReport};
 use crate::schedule::{
-    content_fingerprint, format_local_minute, local_time, minute_of_ms, next_run_ms,
-    trigger_display, trigger_matches, FiredRecord, TriggerState,
+    content_fingerprint, format_local_minute, latest_match_minute_in, minute_of_ms, next_run_ms,
+    trigger_display, FiredRecord, TriggerState,
 };
 use crate::vault::Vault;
+
+/// How far back the daemon looks for triggers missed while asleep or stopped.
+pub const CATCHUP_WINDOW_MS: u64 = 24 * 60 * 60 * 1000;
 
 #[derive(Debug, Clone)]
 pub struct ScheduleOptions {
@@ -27,6 +30,9 @@ pub struct TriggerRun {
     pub trigger: String,
     pub report: Option<RunReport>,
     pub error: Option<String>,
+    /// Minutes past the scheduled occurrence when a trigger is caught up after
+    /// sleep/restart; `0` for on-time runs.
+    pub late_minutes: u64,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -79,6 +85,21 @@ fn missing_inputs_message(note: &str, required_inputs: &[String]) -> String {
 /// and run the notes that are due. Runs are recorded in `.state/history.jsonl`
 /// by `run_note`; trigger state lives in `.state/triggers.json`.
 pub fn run_due(root: &Path, now_ms: u64, opts: &ScheduleOptions) -> Result<TickReport, NoteeError> {
+    run_due_since(root, now_ms.saturating_sub(60_000), now_ms, opts)
+}
+
+/// Like [`run_due`], but also catches up the latest missed occurrence for each
+/// trigger whose minute is strictly after `since_ms`'s minute and up to
+/// `now_ms` (bounded by [`CATCHUP_WINDOW_MS`]). Usually `since_ms` is the
+/// previous tick or daemon heartbeat time. Each trigger fires at most once per
+/// call; the latest matching minute is recorded so the same occurrence cannot
+/// run again.
+pub fn run_due_since(
+    root: &Path,
+    since_ms: u64,
+    now_ms: u64,
+    opts: &ScheduleOptions,
+) -> Result<TickReport, NoteeError> {
     let root_abs = canonical_root(root)?;
     let mut warnings = Vec::new();
     let mut state = load_state(&root_abs, &mut warnings);
@@ -86,7 +107,7 @@ pub fn run_due(root: &Path, now_ms: u64, opts: &ScheduleOptions) -> Result<TickR
 
     let vault = Vault::load(&root_abs)?;
     warnings.extend(vault.warnings().iter().cloned());
-    let local = local_time((now_ms / 1000) as i64);
+    let lookback_start = since_ms.max(now_ms.saturating_sub(CATCHUP_WINDOW_MS));
     let minute = minute_of_ms(now_ms);
     let mut fired = Vec::new();
 
@@ -112,14 +133,24 @@ pub fn run_due(root: &Path, now_ms: u64, opts: &ScheduleOptions) -> Result<TickR
             None
         };
 
-        let mut due: Vec<(Trigger, String)> = Vec::new();
+        let mut due: Vec<(bool, String, i64)> = Vec::new();
         for trigger in &note.triggers {
             let display = trigger_display(trigger);
-            if !trigger_matches(trigger, &local) {
+            let Some(matched_minute) = latest_match_minute_in(trigger, lookback_start, now_ms)
+            else {
+                continue;
+            };
+            // A one-shot `at` that was created/edited after its scheduled
+            // minute must wait for the next occurrence (`next_run_ms` shows
+            // tomorrow), not be caught up immediately from an old heartbeat.
+            if matches!(trigger, Trigger::At(_))
+                && matched_minute < minute
+                && note.mtime_ms > u128::from((matched_minute.max(0) as u64).saturating_mul(60_000))
+            {
                 continue;
             }
             if let Some(record) = state.get(&note_rel, &display) {
-                if record.last_fired_minute == minute {
+                if record.last_fired_minute == matched_minute {
                     continue;
                 }
                 if matches!(trigger, Trigger::At(_))
@@ -128,7 +159,7 @@ pub fn run_due(root: &Path, now_ms: u64, opts: &ScheduleOptions) -> Result<TickR
                     continue;
                 }
             }
-            due.push((trigger.clone(), display));
+            due.push((matches!(trigger, Trigger::At(_)), display, matched_minute));
         }
         if due.is_empty() {
             continue;
@@ -136,7 +167,23 @@ pub fn run_due(root: &Path, now_ms: u64, opts: &ScheduleOptions) -> Result<TickR
 
         let label = due
             .iter()
-            .map(|(_, display)| display.clone())
+            .map(|(_, display, _)| display.clone())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let late_minutes = due
+            .iter()
+            .map(|(_, _, matched_minute)| (minute - matched_minute).max(0) as u64)
+            .max()
+            .unwrap_or(0);
+        let history_label = due
+            .iter()
+            .map(|(_, display, matched_minute)| {
+                if *matched_minute < minute {
+                    format!("{display}（补发）")
+                } else {
+                    display.clone()
+                }
+            })
             .collect::<Vec<_>>()
             .join(", ");
         let run_options = RunOptions {
@@ -144,19 +191,19 @@ pub fn run_due(root: &Path, now_ms: u64, opts: &ScheduleOptions) -> Result<TickR
             python: opts.python.clone(),
             timeout: opts.timeout,
             inputs: BTreeMap::new(),
-            trigger: Some(label.clone()),
+            trigger: Some(history_label),
         };
         match run_note(&note.abs_path, &run_options) {
             Ok(report) => {
-                for (trigger, display) in &due {
-                    let record = if matches!(trigger, Trigger::At(_)) {
+                for (is_at, display, matched_minute) in &due {
+                    let record = if *is_at {
                         FiredRecord {
-                            last_fired_minute: minute,
+                            last_fired_minute: *matched_minute,
                             fingerprint: fingerprint.clone(),
                         }
                     } else {
                         FiredRecord {
-                            last_fired_minute: minute,
+                            last_fired_minute: *matched_minute,
                             fingerprint: None,
                         }
                     };
@@ -168,6 +215,7 @@ pub fn run_due(root: &Path, now_ms: u64, opts: &ScheduleOptions) -> Result<TickR
                     trigger: label,
                     report: Some(report),
                     error: None,
+                    late_minutes,
                 });
             }
             Err(error) => {
@@ -177,6 +225,7 @@ pub fn run_due(root: &Path, now_ms: u64, opts: &ScheduleOptions) -> Result<TickR
                     trigger: label,
                     report: None,
                     error: Some(error.to_string()),
+                    late_minutes,
                 });
             }
         }

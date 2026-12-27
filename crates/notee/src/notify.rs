@@ -8,16 +8,18 @@ use notee_core::TriggerRun;
 /// title becomes the notification summary and no `@notify`/`@py` boilerplate
 /// is required. If `@py` prints something, its first non-empty line is used as
 /// the body instead.
-pub fn notify_fired(run: &TriggerRun) {
+pub fn notify_fired(run: &TriggerRun) -> bool {
     let (summary, body) = notification_for(run);
-    let _ = Command::new("notify-send")
+    Command::new("notify-send")
         .arg("--app-name=NoteE")
         .arg("--icon=dialog-information")
         .arg(&summary)
         .arg(&body)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status();
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
 }
 
 fn notification_for(run: &TriggerRun) -> (String, String) {
@@ -52,7 +54,11 @@ fn notification_for(run: &TriggerRun) -> (String, String) {
     } else {
         format!("定时提醒 · {}", run.trigger)
     };
-    (summary, body)
+    if run.late_minutes > 0 {
+        (summary, format!("补发 · {body}"))
+    } else {
+        (summary, body)
+    }
 }
 
 fn truncate_chars(text: &str, max: usize) -> String {
@@ -95,6 +101,7 @@ mod tests {
             trigger: "every day 21:00".to_string(),
             report: Some(report),
             error: None,
+            late_minutes: 0,
         }
     }
 
@@ -119,6 +126,7 @@ mod tests {
                 ..run_with("", true).report.unwrap()
             }),
             error: None,
+            late_minutes: 0,
         };
         assert_eq!(
             notification_for(&plain),
@@ -134,10 +142,21 @@ mod tests {
             trigger: "at 20:00".into(),
             report: None,
             error: Some("line 1: unknown directive".into()),
+            late_minutes: 0,
         };
         assert_eq!(
             notification_for(&run).1,
             "运行失败：line 1: unknown directive"
+        );
+    }
+
+    #[test]
+    fn notify_marks_caught_up_triggers() {
+        let mut run = run_with("", true);
+        run.late_minutes = 65;
+        assert_eq!(
+            notification_for(&run),
+            ("期末复习看板".into(), "补发 · 已写入 今日复习.md".into())
         );
     }
 }

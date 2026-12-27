@@ -55,9 +55,8 @@ pub fn run_links(
     root: Option<&Path>,
     stdin_note: Option<&Path>,
     json_mode: bool,
-    last: bool,
 ) -> Result<(), NoteeError> {
-    let mut scope = workspace::resolve_scope(root, last)?;
+    let mut scope = workspace::resolve_scope(root)?;
     if let Some(note) = stdin_note {
         if scope.roots.len() != 1 {
             let note_abs = if note.is_absolute() {

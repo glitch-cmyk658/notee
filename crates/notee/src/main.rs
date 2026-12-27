@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -7,7 +8,7 @@ use std::time::Duration;
 use clap::{Parser, Subcommand};
 use notee_core::{
     check_note, inspect_note, resolve_root, run_note, CheckOptions, NoteInfo, NoteeError,
-    RunOptions,
+    RunOptions, TriggerRun,
 };
 use serde::Serialize;
 use serde_json::json;
@@ -26,10 +27,11 @@ mod workspace;
 #[command(
     name = "notee",
     version,
-    about = "Executable Markdown notes: plain text by default, @py blocks compiled and run explicitly"
+    about = "Executable Markdown notes: plain text by default, @py blocks compiled and run explicitly",
+    after_help = "Running `notee` without a subcommand opens the TUI (same as `notee tui`)."
 )]
 struct Cli {
-    /// Single-workspace scope for triggers/history/links/daemon; for notes, the vault root
+    /// Single-workspace scope for triggers/history/daemon; for notes, the vault root
     #[arg(long, global = true, value_name = "DIR")]
     root: Option<PathBuf>,
 
@@ -41,20 +43,23 @@ struct Cli {
     #[arg(long, global = true, value_name = "SECS", default_value_t = 30.0)]
     timeout: f64,
 
-    /// Emit one JSON object on stdout
-    #[arg(long, global = true)]
+    /// Emit one JSON object on stdout (machine interface)
+    #[arg(long, global = true, hide = true)]
     json: bool,
 
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
 }
 
 #[derive(Subcommand, Debug)]
 enum Command {
-    /// Parse the note and syntax-check its @py blocks without executing code
-    Check {
-        /// Path to the note (.md)
-        note: PathBuf,
+    /// Write a quick note in the current terminal, then file it into a collection
+    Quick,
+    /// Open the interactive terminal UI (workspace picker, collection overview, reader)
+    Tui {
+        /// Write the current workspace root here on exit (for shell integration)
+        #[arg(long = "cwd-file", value_name = "PATH", hide = true)]
+        cwd_file: Option<PathBuf>,
     },
     /// Compile and run the note's @py blocks
     Run {
@@ -63,57 +68,46 @@ enum Command {
         /// Value for an `@input name` declaration; repeat for multiple inputs
         #[arg(long = "input", value_name = "KEY=VALUE")]
         inputs: Vec<String>,
+        /// Send a desktop notification with the result (same path as @trigger; trigger state is untouched)
+        #[arg(long)]
+        notify: bool,
     },
-    /// Parse a note and print its metadata (inputs, queries, triggers, output)
-    Inspect {
+    /// Parse the note and syntax-check its @py blocks without executing code
+    Check {
         /// Path to the note (.md)
         note: PathBuf,
     },
-    /// Open the interactive terminal UI (workspace picker, collection overview, reader)
-    Tui {
-        /// Write the current workspace root here on exit (for shell integration)
-        #[arg(long = "cwd-file", value_name = "PATH")]
-        cwd_file: Option<PathBuf>,
-    },
-    /// Write a quick note in the current terminal, then file it into a collection
-    Quick,
-    /// List registered workspaces, or add/remove one
-    Workspace {
-        #[command(subcommand)]
-        action: Option<WorkspaceAction>,
-        /// Print only the most recently used workspace
-        #[arg(long)]
-        last: bool,
-    },
-    /// Run the @trigger scheduler daemon
-    Daemon {
-        /// Evaluate triggers once for the current minute and exit
-        #[arg(long)]
-        once: bool,
-    },
+    /// List @trigger declarations with next run time and daemon status
+    Triggers,
     /// Show recent execution history from .state/history.jsonl
     History {
         /// Show at most this many recent entries
         #[arg(long, default_value_t = 20)]
         limit: usize,
-        /// Only use the most recently used workspace
-        #[arg(long)]
-        last: bool,
     },
-    /// List @trigger declarations in the vault with their next run time
-    Triggers {
-        /// Only use the most recently used workspace
-        #[arg(long)]
-        last: bool,
+    /// List registered workspaces, or add/remove one
+    Workspace {
+        #[command(subcommand)]
+        action: Option<WorkspaceAction>,
     },
-    /// Emit the vault wikilink index (notes, headings, links, backlinks, stats)
+    /// Run the @trigger scheduler daemon (normally managed by systemd)
+    Daemon {
+        /// Internal test hook: evaluate only the current minute once and exit
+        #[arg(long, hide = true)]
+        once: bool,
+    },
+    /// Parse a note and print its metadata (internal editor API)
+    #[command(hide = true)]
+    Inspect {
+        /// Path to the note (.md)
+        note: PathBuf,
+    },
+    /// Emit the vault wikilink index (internal editor API)
+    #[command(hide = true)]
     Links {
         /// Read this note's current contents from stdin (unsaved editor buffer overlay)
         #[arg(long = "stdin-note", value_name = "NOTE")]
         stdin_note: Option<PathBuf>,
-        /// Only use the most recently used workspace
-        #[arg(long)]
-        last: bool,
     },
 }
 
@@ -168,11 +162,24 @@ fn fail(command: &str, error: &NoteeError, json_mode: bool) -> ExitCode {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let root = cli.root.as_deref();
-    let direct = match &cli.command {
+    let Some(command) = cli.command.as_ref() else {
+        if cli.json {
+            return fail(
+                "tui",
+                &NoteeError::Invalid("`--json` 需要子命令".to_string()),
+                true,
+            );
+        }
+        return match tui::run(root, None) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => fail("tui", &error, false),
+        };
+    };
+    let direct = match command {
         Command::Tui { cwd_file } => Some(("tui", tui::run(root, cwd_file.as_deref()))),
         Command::Quick => Some(("quick", quick::run_quick(root))),
-        Command::Workspace { action, last } => {
-            Some(("workspace", run_workspace(action.as_ref(), *last, cli.json)))
+        Command::Workspace { action } => {
+            Some(("workspace", run_workspace(action.as_ref(), cli.json)))
         }
         Command::Daemon { once } => Some((
             "daemon",
@@ -181,16 +188,13 @@ fn main() -> ExitCode {
             }),
         )),
         Command::Inspect { note } => Some(("inspect", run_inspect(root, note, cli.json))),
-        Command::History { limit, last } => Some((
-            "history",
-            daemon::run_history(root, *limit, cli.json, *last),
-        )),
-        Command::Triggers { last } => {
-            Some(("triggers", daemon::run_triggers(root, cli.json, *last)))
+        Command::History { limit } => {
+            Some(("history", daemon::run_history(root, *limit, cli.json)))
         }
-        Command::Links { stdin_note, last } => Some((
+        Command::Triggers => Some(("triggers", daemon::run_triggers(root, cli.json))),
+        Command::Links { stdin_note } => Some((
             "links",
-            links::run_links(root, stdin_note.as_deref(), cli.json, *last),
+            links::run_links(root, stdin_note.as_deref(), cli.json),
         )),
         _ => None,
     };
@@ -200,7 +204,7 @@ fn main() -> ExitCode {
             Err(error) => fail(name, &error, cli.json),
         };
     }
-    let name = match &cli.command {
+    let name = match command {
         Command::Check { .. } => "check",
         Command::Run { .. } => "run",
         _ => unreachable!("direct commands are handled before execute"),
@@ -228,7 +232,10 @@ fn main() -> ExitCode {
 fn execute(cli: &Cli) -> Result<Outcome, NoteeError> {
     let timeout = timeout_duration(cli)?;
 
-    match &cli.command {
+    let Some(command) = cli.command.as_ref() else {
+        unreachable!("bare `notee` is handled in main");
+    };
+    match command {
         Command::Check { note } => {
             let (_root, note_abs) = resolve_root(note, cli.root.as_deref())?;
             let report = check_note(
@@ -254,10 +261,35 @@ fn execute(cli: &Cli) -> Result<Outcome, NoteeError> {
                 error: report.error,
             })
         }
-        Command::Run { note, inputs } => {
-            let inputs = parse_inputs(inputs)?;
-            let (root, note_abs) = resolve_root(note, cli.root.as_deref())?;
-            let report = run_note(
+        Command::Run {
+            note,
+            inputs,
+            notify,
+        } => {
+            let notify_meta = if *notify {
+                Some(notification_meta(note))
+            } else {
+                None
+            };
+            let inputs = match parse_inputs(inputs) {
+                Ok(inputs) => inputs,
+                Err(error) => {
+                    if let Some(meta) = &notify_meta {
+                        send_manual_notification(note, meta, None, Some(error.to_string()));
+                    }
+                    return Err(error);
+                }
+            };
+            let (root, note_abs) = match resolve_root(note, cli.root.as_deref()) {
+                Ok(resolved) => resolved,
+                Err(error) => {
+                    if let Some(meta) = &notify_meta {
+                        send_manual_notification(note, meta, None, Some(error.to_string()));
+                    }
+                    return Err(error);
+                }
+            };
+            let report = match run_note(
                 &note_abs,
                 &RunOptions {
                     root,
@@ -266,7 +298,18 @@ fn execute(cli: &Cli) -> Result<Outcome, NoteeError> {
                     inputs,
                     trigger: None,
                 },
-            )?;
+            ) {
+                Ok(report) => report,
+                Err(error) => {
+                    if let Some(meta) = &notify_meta {
+                        send_manual_notification(&note_abs, meta, None, Some(error.to_string()));
+                    }
+                    return Err(error);
+                }
+            };
+            if let Some(meta) = &notify_meta {
+                send_manual_notification(&note_abs, meta, Some(report.clone()), None);
+            }
             Ok(Outcome {
                 ok: report.ok,
                 command: "run",
@@ -289,36 +332,51 @@ fn execute(cli: &Cli) -> Result<Outcome, NoteeError> {
         | Command::Inspect { .. }
         | Command::Daemon { .. }
         | Command::History { .. }
-        | Command::Triggers { .. }
+        | Command::Triggers
         | Command::Links { .. } => {
             unreachable!("direct commands are handled before execute")
         }
     }
 }
 
-fn run_workspace(
-    action: Option<&WorkspaceAction>,
-    last: bool,
-    json_mode: bool,
-) -> Result<(), NoteeError> {
+fn notification_meta(note: &Path) -> (String, String) {
+    let Ok(text) = fs::read_to_string(note) else {
+        return (String::new(), "manual".to_string());
+    };
+    let doc = notee_core::parse_note_lenient(&text);
+    let title = notee_core::note_title(&doc, note);
+    let trigger = doc
+        .triggers
+        .first()
+        .map(notee_core::trigger_display)
+        .unwrap_or_else(|| "manual".to_string());
+    (title, trigger)
+}
+
+fn send_manual_notification(
+    note: &Path,
+    meta: &(String, String),
+    report: Option<notee_core::RunReport>,
+    error: Option<String>,
+) {
+    let run = TriggerRun {
+        note: note.display().to_string(),
+        title: meta.0.clone(),
+        trigger: meta.1.clone(),
+        report,
+        error,
+        late_minutes: 0,
+    };
+    if !notify::notify_fired(&run) {
+        eprintln!("notee: 警告: 桌面通知发送失败（notify-send 不可用或返回非零）");
+    }
+}
+
+fn run_workspace(action: Option<&WorkspaceAction>, json_mode: bool) -> Result<(), NoteeError> {
     match action {
-        Some(WorkspaceAction::Add { path }) => {
-            if last {
-                return Err(NoteeError::Invalid(
-                    "--last 不能和 workspace add/remove 一起用".to_string(),
-                ));
-            }
-            workspace::add_workspace_cli(path, json_mode)
-        }
-        Some(WorkspaceAction::Remove { path }) => {
-            if last {
-                return Err(NoteeError::Invalid(
-                    "--last 不能和 workspace add/remove 一起用".to_string(),
-                ));
-            }
-            workspace::remove_workspace_cli(path, json_mode)
-        }
-        None => workspace::print_workspace_list(last, json_mode),
+        Some(WorkspaceAction::Add { path }) => workspace::add_workspace_cli(path, json_mode),
+        Some(WorkspaceAction::Remove { path }) => workspace::remove_workspace_cli(path, json_mode),
+        None => workspace::print_workspace_list(json_mode),
     }
 }
 

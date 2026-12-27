@@ -185,6 +185,7 @@ const FIRED_KEYS: &[&str] = &[
     "status",
     "exit_code",
     "duration_ms",
+    "late_minutes",
     "error",
 ];
 
@@ -532,12 +533,17 @@ fn contract_history_triggers_and_daemon() {
     let triggers = parse_json(&output);
     let triggers_obj = assert_keys(
         &triggers,
-        &["ok", "command", "root", "triggers", "warnings"],
+        &["ok", "command", "root", "daemon", "triggers", "warnings"],
         "triggers",
     );
     assert_eq!(triggers_obj["ok"], true);
     assert_eq!(triggers_obj["command"], "triggers");
     assert_array_keys(&triggers_obj["triggers"], TRIGGER_KEYS, "triggers.triggers");
+    assert_keys(
+        &triggers_obj["daemon"],
+        &["alive", "heartbeat_ms", "roots", "watching"],
+        "triggers.daemon",
+    );
     for warning in triggers_obj["warnings"].as_array().unwrap() {
         assert!(warning.is_string());
     }
@@ -668,7 +674,7 @@ fn contract_global_multi_workspace_shapes() {
     let triggers = parse_json(&run(&["--json", "triggers"]));
     let triggers_obj = assert_keys(
         &triggers,
-        &["ok", "command", "roots", "triggers", "warnings"],
+        &["ok", "command", "roots", "daemon", "triggers", "warnings"],
         "triggers multi",
     );
     let mut trigger_keys = TRIGGER_KEYS.to_vec();
@@ -679,11 +685,10 @@ fn contract_global_multi_workspace_shapes() {
         "triggers multi.items",
     );
 
-    let triggers_last = parse_json(&run(&["--json", "triggers", "--last"]));
     assert_keys(
-        &triggers_last,
-        &["ok", "command", "root", "triggers", "warnings"],
-        "triggers last",
+        &triggers_obj["daemon"],
+        &["alive", "heartbeat_ms", "roots", "watching"],
+        "triggers multi.daemon",
     );
 
     let daemon = parse_json(&run(&["--json", "daemon", "--once"]));

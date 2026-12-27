@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 use std::env;
 use std::fs;
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -1572,6 +1573,11 @@ pub(crate) fn write_cwd_file(path: &Path, root: &Path) -> Result<(), NoteeError>
 }
 
 pub fn run(root: Option<&Path>, cwd_file: Option<&Path>) -> Result<(), NoteeError> {
+    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+        return Err(NoteeError::Invalid(
+            "tui 需要在交互式终端里运行".to_string(),
+        ));
+    }
     let initial_root = initial_tui_root(root)?;
     let registry = Registry::load_default()?;
     let mut session = Session::new(registry, initial_root)?;

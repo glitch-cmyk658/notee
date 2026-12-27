@@ -12,7 +12,8 @@ pub mod vault;
 
 pub use ast::*;
 pub use daemon::{
-    list_triggers, run_due, ScheduleOptions, TickReport, TriggerInfo, TriggerList, TriggerRun,
+    list_triggers, run_due, run_due_since, ScheduleOptions, TickReport, TriggerInfo, TriggerList,
+    TriggerRun, CATCHUP_WINDOW_MS,
 };
 pub use error::NoteeError;
 pub use exec::{

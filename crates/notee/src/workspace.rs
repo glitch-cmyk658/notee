@@ -503,38 +503,12 @@ pub fn registered_scope() -> Result<Scope, NoteeError> {
     Ok(Scope { roots, warnings })
 }
 
-fn last_workspace() -> Result<PathBuf, NoteeError> {
-    let registry = Registry::load_default()?;
-    registry
-        .entries()
-        .into_iter()
-        .find(|entry| entry.valid)
-        .map(|entry| fs::canonicalize(&entry.path).unwrap_or(entry.path))
-        .ok_or_else(|| {
-            NoteeError::Invalid(
-                "还没有可用的工作区；先用 `notee workspace add <路径>` 登记".to_string(),
-            )
-        })
-}
-
-/// Resolve `--root` / `--last` / `NOTEE_ROOT` / all registered workspaces.
+/// Resolve `--root` / `NOTEE_ROOT` / all registered workspaces.
 ///
-/// Explicit `--root` always scopes to one vault. `--last` picks the most
-/// recently used workspace. `NOTEE_ROOT` behaves like `--root`. Otherwise every
-/// registered workspace is included; cwd inside a vault does not narrow it.
-pub fn resolve_scope(explicit_root: Option<&Path>, last: bool) -> Result<Scope, NoteeError> {
-    if last && explicit_root.is_some() {
-        return Err(NoteeError::Invalid(
-            "--root 和 --last 不能同时使用".to_string(),
-        ));
-    }
-    if last {
-        let root = last_workspace()?;
-        return Ok(Scope {
-            roots: vec![root],
-            warnings: Vec::new(),
-        });
-    }
+/// Explicit `--root` always scopes to one vault. `NOTEE_ROOT` behaves like
+/// `--root`. Otherwise every registered workspace is included; cwd inside a
+/// vault does not narrow it.
+pub fn resolve_scope(explicit_root: Option<&Path>) -> Result<Scope, NoteeError> {
     if explicit_root.is_some() || env::var_os("NOTEE_ROOT").is_some() {
         let root = resolve_vault_root(explicit_root)?;
         return Ok(Scope {
@@ -612,21 +586,9 @@ fn print_json(payload: &serde_json::Value) -> Result<(), NoteeError> {
     Ok(())
 }
 
-pub fn print_workspace_list(last: bool, json_mode: bool) -> Result<(), NoteeError> {
+pub fn print_workspace_list(json_mode: bool) -> Result<(), NoteeError> {
     let registry = Registry::load_default()?;
-    let mut entries = registry.entries();
-    if last {
-        entries = entries
-            .into_iter()
-            .find(|entry| entry.valid)
-            .into_iter()
-            .collect();
-        if entries.is_empty() {
-            return Err(NoteeError::Invalid(
-                "还没有可用的工作区；先用 `notee workspace add <路径>` 登记".to_string(),
-            ));
-        }
-    }
+    let entries = registry.entries();
     if json_mode {
         return print_json(&json!({
             "ok": true,
@@ -641,10 +603,8 @@ pub fn print_workspace_list(last: bool, json_mode: bool) -> Result<(), NoteeErro
     for entry in &entries {
         println!("{}", entry.path.display());
     }
-    if !last {
-        for entry in registry.entries().iter().filter(|entry| !entry.valid) {
-            eprintln!("notee: 警告: 工作区目录不存在：{}", entry.path.display());
-        }
+    for entry in entries.iter().filter(|entry| !entry.valid) {
+        eprintln!("notee: 警告: 工作区目录不存在：{}", entry.path.display());
     }
     Ok(())
 }
