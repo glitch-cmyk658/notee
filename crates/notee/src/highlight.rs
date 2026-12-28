@@ -18,6 +18,8 @@ pub struct RowPiece {
 #[derive(Debug, Clone, Default)]
 pub struct VisualRow {
     pub pieces: Vec<RowPiece>,
+    /// 1-based source line this row belongs to (wrapped rows share a line).
+    pub line: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -445,6 +447,7 @@ fn push_char(
     link: Option<usize>,
     style: Style,
     width: usize,
+    line: usize,
     current: &mut Vec<RowPiece>,
     row_width: &mut usize,
     rows: &mut Vec<VisualRow>,
@@ -462,6 +465,7 @@ fn push_char(
         if *row_width > 0 && *row_width + w > width {
             rows.push(VisualRow {
                 pieces: std::mem::take(current),
+                line,
             });
             *row_width = 0;
         }
@@ -506,13 +510,17 @@ pub fn build_reader_layout(
                 link,
                 style,
                 width,
+                index + 1,
                 &mut current,
                 &mut row_width,
                 &mut rows,
             );
         }
         if !current.is_empty() {
-            rows.push(VisualRow { pieces: current });
+            rows.push(VisualRow {
+                pieces: current,
+                line: index + 1,
+            });
         } else if rows.len() == before && index + 1 == lines.len() {
             rows.push(VisualRow::default());
         }

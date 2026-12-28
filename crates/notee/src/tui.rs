@@ -8,7 +8,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use notee_core::markdown::content_lines;
 use notee_core::vault::NoteRecord;
-use notee_core::{list_triggers, parse_links, LinkOccurrence, NoteeError, TriggerInfo, Vault};
+use notee_core::{
+    list_triggers, parse_links, search_vault, LinkOccurrence, NoteeError, SearchHit, SearchOptions,
+    TriggerInfo, Vault,
+};
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -54,6 +57,8 @@ struct ReaderState {
     occurrences: Vec<LinkOccurrence>,
     scroll: usize,
     layout: Option<ReaderLayout>,
+    /// Source line (1-based) to jump to once the layout is built.
+    pending_line: Option<usize>,
 }
 
 impl ReaderState {
@@ -66,12 +71,32 @@ impl ReaderState {
             occurrences,
             scroll: 0,
             layout: None,
+            pending_line: None,
         }
     }
 
     fn ensure_layout(&mut self, width: usize) {
         if self.layout.as_ref().map(|l| l.width) != Some(width) {
             self.layout = Some(build_reader_layout(&self.text, width, &self.occurrences));
+        }
+    }
+
+    fn at_line(mut self, line: Option<usize>) -> Self {
+        self.pending_line = line;
+        self
+    }
+
+    /// After `ensure_layout`, scroll so the pending source line is near the top.
+    fn apply_pending_line(&mut self) {
+        let Some(line) = self.pending_line.take() else {
+            return;
+        };
+        let Some(layout) = &self.layout else {
+            self.pending_line = Some(line);
+            return;
+        };
+        if let Some(row) = layout.rows.iter().position(|row| row.line >= line) {
+            self.scroll = row.saturating_sub(1);
         }
     }
 }
@@ -106,6 +131,18 @@ struct NoteInput {
 struct CollectionInput {
     name: String,
     message: String,
+}
+
+struct SearchInput {
+    query: String,
+    message: String,
+}
+
+struct SearchState {
+    query: String,
+    hits: Vec<SearchHit>,
+    selected: usize,
+    scroll: usize,
 }
 
 fn move_sel(selected: &mut usize, len: usize, delta: isize) {
@@ -144,6 +181,8 @@ struct App {
     trigger_picker: Option<TriggerPicker>,
     note_input: Option<NoteInput>,
     collection_input: Option<CollectionInput>,
+    search_input: Option<SearchInput>,
+    search: Option<SearchState>,
     declared_collections: BTreeSet<String>,
     collection_warning: Option<String>,
     status: String,
@@ -167,6 +206,8 @@ impl App {
             trigger_picker: None,
             note_input: None,
             collection_input: None,
+            search_input: None,
+            search: None,
             declared_collections: BTreeSet::new(),
             collection_warning: None,
             status: String::new(),
@@ -368,8 +409,14 @@ impl App {
         if self.collection_input.is_some() {
             return self.handle_collection_input_key(key);
         }
+        if self.search_input.is_some() {
+            return self.handle_search_input_key(key);
+        }
         if self.trigger_picker.is_some() {
             return self.handle_trigger_picker_key(key);
+        }
+        if self.search.is_some() && self.reader.is_none() {
+            return self.handle_search_key(key);
         }
         if let Some('w') = ui_plain(&key) {
             return Action::SwitchWorkspace;
@@ -441,8 +488,131 @@ impl App {
                 self.clear_status();
                 Action::None
             }
+            KeyCode::Char('/') => {
+                self.search_input = Some(SearchInput {
+                    query: String::new(),
+                    message: String::new(),
+                });
+                self.clear_status();
+                Action::None
+            }
             _ => Action::None,
         }
+    }
+
+    fn handle_search_input_key(&mut self, key: KeyEvent) -> Action {
+        let Some(mut input) = self.search_input.take() else {
+            return Action::None;
+        };
+        match key.code {
+            KeyCode::Esc => self.clear_status(),
+            KeyCode::Enter => {
+                let query = input.query.trim().to_string();
+                if query.is_empty() {
+                    input.message = "搜索词不能为空".to_string();
+                    self.search_input = Some(input);
+                    return Action::None;
+                }
+                match search_vault(
+                    &self.vault,
+                    &SearchOptions {
+                        query: query.clone(),
+                        ..Default::default()
+                    },
+                ) {
+                    Ok(hits) => {
+                        self.search = Some(SearchState {
+                            query,
+                            hits,
+                            selected: 0,
+                            scroll: 0,
+                        });
+                        self.clear_status();
+                    }
+                    Err(error) => {
+                        input.message = error.to_string();
+                        self.search_input = Some(input);
+                    }
+                }
+            }
+            _ => {
+                edit_text(&key, &mut input.query);
+                input.message.clear();
+                self.search_input = Some(input);
+            }
+        }
+        Action::None
+    }
+
+    fn handle_search_key(&mut self, key: KeyEvent) -> Action {
+        let Some(mut state) = self.search.take() else {
+            return Action::None;
+        };
+        let mut keep = true;
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') => {
+                self.clear_status();
+                keep = false;
+            }
+            KeyCode::Char('j') | KeyCode::Down => {
+                move_sel(&mut state.selected, state.hits.len(), 1);
+                self.clear_status();
+            }
+            KeyCode::Char('k') | KeyCode::Up => {
+                move_sel(&mut state.selected, state.hits.len(), -1);
+                self.clear_status();
+            }
+            KeyCode::Char('g') => {
+                state.selected = 0;
+                state.scroll = 0;
+                self.clear_status();
+            }
+            KeyCode::Char('G') => {
+                state.selected = state.hits.len().saturating_sub(1);
+                self.clear_status();
+            }
+            KeyCode::Char('/') => {
+                self.search_input = Some(SearchInput {
+                    query: state.query.clone(),
+                    message: String::new(),
+                });
+                self.clear_status();
+                keep = false;
+            }
+            KeyCode::Enter => {
+                if let Some(hit) = state.hits.get(state.selected) {
+                    let line = hit.matches.first().map(|m| m.line);
+                    if let Some(note) = self.vault.note(Path::new(&hit.path)) {
+                        self.reader = Some(
+                            ReaderState::new(
+                                note.abs_path.clone(),
+                                note.title.clone(),
+                                note.text.clone(),
+                            )
+                            .at_line(line),
+                        );
+                        self.clear_status();
+                    } else {
+                        self.set_status(
+                            format!("笔记不存在：{}", hit.rel_path),
+                            MessageKind::Error,
+                        );
+                    }
+                }
+            }
+            KeyCode::Char('e') => {
+                if let Some(hit) = state.hits.get(state.selected) {
+                    let path = PathBuf::from(&hit.path);
+                    self.search = Some(state);
+                    return Action::Edit(path);
+                }
+            }
+            _ => {}
+        }
+        if keep {
+            self.search = Some(state);
+        }
+        Action::None
     }
 
     fn handle_note_input_key(&mut self, key: KeyEvent) -> Action {
@@ -695,6 +865,24 @@ impl App {
         }
         self.rebuild_tabs();
         self.refresh_visible(selected_path.as_deref());
+        if let Some(query) = self.search.as_ref().map(|state| state.query.clone()) {
+            match search_vault(
+                &self.vault,
+                &SearchOptions {
+                    query,
+                    ..Default::default()
+                },
+            ) {
+                Ok(hits) => {
+                    if let Some(search) = self.search.as_mut() {
+                        search.hits = hits;
+                        search.selected = search.selected.min(search.hits.len().saturating_sub(1));
+                        search.scroll = search.scroll.min(search.selected);
+                    }
+                }
+                Err(_) => self.search = None,
+            }
+        }
         if let Some((path, scroll)) = &reader_snapshot {
             match self.vault.note(path).cloned() {
                 Some(note) => {
@@ -810,6 +998,8 @@ impl App {
         self.body_height = chunks[1].height.max(1) as usize;
         if self.reader.is_some() {
             self.render_reader(frame, chunks[0], chunks[1], chunks[2], chunks[3]);
+        } else if self.search.is_some() {
+            self.render_search_results(frame, chunks[0], chunks[1], chunks[2], chunks[3]);
         } else {
             self.render_list(frame, chunks[0], chunks[1], chunks[2], chunks[3]);
         }
@@ -822,6 +1012,38 @@ impl App {
         if self.collection_input.is_some() {
             self.render_collection_input(frame);
         }
+        if self.search_input.is_some() {
+            self.render_search_input(frame);
+        }
+    }
+
+    fn render_search_input(&self, frame: &mut Frame) {
+        let Some(input) = &self.search_input else {
+            return;
+        };
+        let area = frame.area();
+        let width = area.width.saturating_sub(6).clamp(40, 72).min(area.width);
+        let inner = width.saturating_sub(2) as usize;
+        let mut lines = vec![
+            Line::from(Span::styled(" 搜索词：", Style::default().fg(Color::Gray))),
+            Line::from(Span::styled(
+                fit(&format!("  {}▏", input.query), inner),
+                edit_style(),
+            )),
+            Line::from(Span::styled(
+                fit(" 空格分隔多个词，需全部匹配；不区分大小写", inner),
+                dim(),
+            )),
+        ];
+        if !input.message.is_empty() {
+            lines.push(Line::from(Span::styled(
+                fit(&format!(" {}", input.message), inner),
+                Style::default().fg(Color::Red),
+            )));
+        }
+        lines.push(Line::from(Span::styled(" Enter 搜索 · Esc 取消", dim())));
+        let height = (lines.len() as u16 + 2).min(area.height);
+        draw_popup(frame, width, height, " 全文搜索 ", lines);
     }
 
     fn render_note_input(&self, frame: &mut Frame) {
@@ -1035,7 +1257,117 @@ impl App {
             Paragraph::new(Line::from(Span::styled(fit(&text, width_px), style))),
             status_area,
         );
-        let help = "←/→ 合集 j/k 选择 Enter 阅读 e 编辑 n 新建 c 新合集 t 触发器 w 工作区 q 退出";
+        let help =
+            "/ 搜索 ←/→ 合集 j/k 选择 Enter 阅读 e 编辑 n 新建 c 新合集 t 触发器 w 工作区 q 退出";
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                fit(&format!(" {help}"), width_px),
+                dim(),
+            ))),
+            footer,
+        );
+    }
+
+    fn render_search_results(
+        &mut self,
+        frame: &mut Frame,
+        header: Rect,
+        body: Rect,
+        status_area: Rect,
+        footer: Rect,
+    ) {
+        let Some(search) = self.search.as_mut() else {
+            return;
+        };
+        let width_px = body.width as usize;
+        let header_line = format!(" 搜索：{} · {} 篇匹配", search.query, search.hits.len());
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                fit(&header_line, header.width as usize),
+                accent_bold(Color::Cyan),
+            ))),
+            header,
+        );
+        let visible_count = (self.body_height / CARD_HEIGHT).max(1);
+        scroll_into(
+            search.selected,
+            &mut search.scroll,
+            visible_count,
+            search.hits.len(),
+        );
+        let mut lines = Vec::new();
+        if search.hits.is_empty() {
+            lines.push(Line::from(""));
+            lines.push(Line::from(Span::styled(
+                "  没有匹配的笔记（按 / 改搜索词，Esc 返回列表）",
+                dim(),
+            )));
+        } else {
+            for (offset, hit) in search
+                .hits
+                .iter()
+                .skip(search.scroll)
+                .take(visible_count)
+                .enumerate()
+            {
+                let selected = search.scroll + offset == search.selected;
+                let bg = if selected {
+                    selected_bg()
+                } else {
+                    Style::default()
+                };
+                let head = format!(
+                    "{}{}  {}",
+                    if selected { "▶ " } else { "  " },
+                    hit.title,
+                    hit.rel_path
+                );
+                let head_style = if selected {
+                    bg.fg(Color::Cyan)
+                } else {
+                    Style::default().add_modifier(Modifier::BOLD)
+                };
+                lines.push(Line::from(Span::styled(fit(&head, width_px), head_style)));
+                let snippet = match hit.matches.first() {
+                    Some(first) if hit.matches.len() > 1 => format!(
+                        "  L{}: {}（共 {} 行）",
+                        first.line,
+                        first.text,
+                        hit.matches.len()
+                    ),
+                    Some(first) => format!("  L{}: {}", first.line, first.text),
+                    None => "  （匹配标题/文件名/元数据）".to_string(),
+                };
+                lines.push(Line::from(Span::styled(
+                    fit(&snippet, width_px),
+                    bg.fg(Color::Gray),
+                )));
+                lines.push(Line::from(Span::styled(" ".repeat(width_px), bg)));
+            }
+        }
+        frame.render_widget(Paragraph::new(lines), body);
+
+        let (text, style) = if !self.status.is_empty() {
+            (self.status.clone(), message_style(self.status_kind))
+        } else if let Some(hit) = search.hits.get(search.selected) {
+            (
+                format!(
+                    " 搜索「{}」· {}/{} · {}",
+                    search.query,
+                    search.selected + 1,
+                    search.hits.len(),
+                    hit.rel_path
+                ),
+                dim(),
+            )
+        } else {
+            (format!(" 搜索「{}」· 0 篇匹配", search.query), dim())
+        };
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(fit(&text, width_px), style))),
+            status_area,
+        );
+        let help = "j/k 选择 Enter 阅读 e 编辑 / 改搜索词 Esc 返回列表 q 退出";
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 fit(&format!(" {help}"), width_px),
@@ -1089,6 +1421,7 @@ impl App {
                 return;
             };
             reader.ensure_layout(width_px);
+            reader.apply_pending_line();
             if let Some(layout) = &reader.layout {
                 reader.scroll = reader.scroll.min(layout.rows.len().saturating_sub(height));
             }
@@ -2691,5 +3024,117 @@ mod tests {
             note_meta(&note, 3_600_000),
             "#期末 · priority=P1 status=doing · 1h"
         );
+    }
+
+    fn type_chars(app: &mut App, text: &str) {
+        for ch in text.chars() {
+            app.handle_key(key(KeyCode::Char(ch)));
+        }
+    }
+
+    #[test]
+    fn search_input_runs_vault_search_and_esc_returns_to_list() {
+        let (_dir, mut app) = make_app();
+        app.handle_key(key(KeyCode::Char('/')));
+        assert!(app.search_input.is_some());
+        type_chars(&mut app, "正文");
+        app.handle_key(key(KeyCode::Enter));
+        assert!(app.search_input.is_none());
+        let search = app.search.as_ref().unwrap();
+        assert_eq!(search.query, "正文");
+        assert_eq!(search.hits.len(), 1);
+        assert_eq!(search.hits[0].title, "A");
+        assert_eq!(search.hits[0].matches[0].line, 5);
+
+        // Enter opens the reader and remembers the first matched line.
+        app.handle_key(key(KeyCode::Enter));
+        assert_eq!(app.reader.as_ref().unwrap().pending_line, Some(5));
+        // Esc from the reader returns to the search results.
+        app.handle_key(key(KeyCode::Esc));
+        assert!(app.reader.is_none());
+        assert!(app.search.is_some());
+        // Esc again closes the results and returns to the original list.
+        app.handle_key(key(KeyCode::Esc));
+        assert!(app.search.is_none());
+        assert!(app.status.is_empty());
+    }
+
+    #[test]
+    fn search_input_rejects_empty_query_and_empty_results_stay_browsable() {
+        let (_dir, mut app) = make_app();
+        app.handle_key(key(KeyCode::Char('/')));
+        type_chars(&mut app, "   ");
+        app.handle_key(key(KeyCode::Enter));
+        assert!(app.search.is_none());
+        assert!(app
+            .search_input
+            .as_ref()
+            .unwrap()
+            .message
+            .contains("不能为空"));
+        app.handle_key(key(KeyCode::Esc));
+        assert!(app.search_input.is_none());
+
+        app.handle_key(key(KeyCode::Char('/')));
+        type_chars(&mut app, "不存在的词");
+        app.handle_key(key(KeyCode::Enter));
+        let search = app.search.as_ref().unwrap();
+        assert!(search.hits.is_empty());
+        // Navigation and Enter on an empty result list are no-ops.
+        app.handle_key(key(KeyCode::Char('j')));
+        app.handle_key(key(KeyCode::Enter));
+        assert!(app.reader.is_none());
+        assert!(app.search.is_some());
+    }
+
+    #[test]
+    fn search_results_navigate_edit_and_reopen_query() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("vault");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join(".notee"), "").unwrap();
+        fs::write(root.join("x.md"), "# X\n关键词 一\n").unwrap();
+        fs::write(root.join("y.md"), "# Y\n关键词 二\n").unwrap();
+        let vault = Vault::load(&root).unwrap();
+        let mut app = App::new(root.clone(), vault);
+
+        app.handle_key(key(KeyCode::Char('/')));
+        type_chars(&mut app, "关键词");
+        app.handle_key(key(KeyCode::Enter));
+        let search = app.search.as_ref().unwrap();
+        assert_eq!(search.hits.len(), 2);
+        assert_eq!(search.hits[0].rel_path, "x.md");
+        app.handle_key(key(KeyCode::Char('j')));
+        assert_eq!(app.search.as_ref().unwrap().selected, 1);
+        match app.handle_key(key(KeyCode::Char('e'))) {
+            Action::Edit(path) => assert_eq!(path, root.join("y.md")),
+            other => panic!("expected Edit, got {}", matches!(other, Action::None)),
+        }
+
+        // `/` reopens the input prefilled with the previous query.
+        app.handle_key(key(KeyCode::Char('/')));
+        assert_eq!(app.search_input.as_ref().unwrap().query, "关键词");
+        assert!(app.search.is_none());
+        app.handle_key(key(KeyCode::Esc));
+        assert!(app.search_input.is_none());
+        assert!(app.search.is_none());
+    }
+
+    #[test]
+    fn reader_scrolls_to_pending_hit_line() {
+        let text = (1..=20)
+            .map(|line| format!("第 {line} 行"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut reader =
+            ReaderState::new(PathBuf::from("/v/a.md"), "A".to_string(), text).at_line(Some(15));
+        reader.ensure_layout(40);
+        reader.apply_pending_line();
+        assert_eq!(reader.pending_line, None);
+        assert!(reader.scroll > 0);
+        let layout = reader.layout.as_ref().unwrap();
+        let first_visible = &layout.rows[reader.scroll];
+        assert!(first_visible.line <= 15);
+        assert!(first_visible.line >= 14);
     }
 }
