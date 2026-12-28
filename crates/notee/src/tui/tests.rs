@@ -1,0 +1,979 @@
+use super::render::{note_meta, preview_for};
+use super::session::write_cwd_file;
+use super::*;
+
+use std::fs;
+use std::path::PathBuf;
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use notee_core::vault::NoteRecord;
+
+use crate::ui::TerminalAction;
+use crate::workspace::{Registry, WorkspaceEntry};
+
+fn temp_vault() -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("vault");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join(".notee"), "").unwrap();
+    fs::write(
+        root.join("a.md"),
+        "@property collection=\"概念\"\n\n# A\n\n正文长一点\n",
+    )
+    .unwrap();
+    fs::write(root.join("b.md"), "@property collection=\"题型\"\n\n# B\n").unwrap();
+    fs::write(root.join("c.md"), "# C\n").unwrap();
+    (dir, root)
+}
+
+fn key(code: KeyCode) -> KeyEvent {
+    KeyEvent::new(code, KeyModifiers::NONE)
+}
+
+fn make_app() -> (tempfile::TempDir, App) {
+    let (dir, root) = temp_vault();
+    let vault = Vault::load(&root).unwrap();
+    (dir, App::new(root, vault))
+}
+
+#[test]
+fn collection_restore_and_counts() {
+    let (_dir, mut app) = make_app();
+    assert_eq!(app.current_collection_key(), "概念");
+    app.restore_collection(Some("题型"));
+    assert_eq!(app.current_collection_key(), "题型");
+    app.restore_collection(Some(""));
+    assert_eq!(app.current_collection_key(), "");
+    app.restore_collection(Some("不存在"));
+    assert_eq!(app.current_collection_key(), "");
+    assert_eq!(app.notes_count(), 3);
+    assert_eq!(app.collections_count(), 2);
+}
+
+#[test]
+fn workspace_key_and_reader_scroll() {
+    let (_dir, mut app) = make_app();
+    assert!(matches!(
+        app.handle_key(key(KeyCode::Char('w'))),
+        Action::SwitchWorkspace
+    ));
+    app.handle_key(key(KeyCode::Enter));
+    assert!(app.reader.is_some());
+    app.body_height = 10;
+    app.reader.as_mut().unwrap().ensure_layout(80);
+    app.handle_key(key(KeyCode::Char('j')));
+    assert!(app.status.contains("无需滚动"), "{}", app.status);
+    app.body_height = 2;
+    app.handle_key(key(KeyCode::Char('j')));
+    assert!(app.reader.as_ref().unwrap().scroll > 0);
+    app.handle_key(key(KeyCode::Char('G')));
+    let bottom = app.reader.as_ref().unwrap().scroll;
+    app.handle_key(key(KeyCode::Char('j')));
+    assert_eq!(app.reader.as_ref().unwrap().scroll, bottom);
+    assert!(app.status.contains("到底部"), "{}", app.status);
+    app.handle_key(key(KeyCode::Char('g')));
+    app.handle_key(key(KeyCode::Char('k')));
+    assert_eq!(app.reader.as_ref().unwrap().scroll, 0);
+    assert!(app.status.contains("顶部"), "{}", app.status);
+    app.handle_key(key(KeyCode::Char('q')));
+    assert!(app.reader.is_none());
+}
+
+#[test]
+fn edit_key_returns_selected_and_reader_note_paths() {
+    let (_dir, mut app) = make_app();
+    let selected = app.selected_note().unwrap().abs_path.clone();
+    match app.handle_key(key(KeyCode::Char('e'))) {
+        Action::Edit(path) => assert_eq!(path, selected),
+        _ => panic!("expected edit action"),
+    }
+
+    app.handle_key(key(KeyCode::Enter));
+    assert!(app.reader.is_some());
+    match app.handle_key(key(KeyCode::Char('e'))) {
+        Action::Edit(path) => assert_eq!(path, selected),
+        _ => panic!("expected edit action in reader"),
+    }
+
+    // Empty declared collections have nothing to edit.
+    app.handle_key(key(KeyCode::Char('q')));
+    notee_core::add_declared_collection(&app.root, "空合集").unwrap();
+    app.rebuild_tabs();
+    app.restore_collection(Some("空合集"));
+    assert!(app.visible.is_empty());
+    assert!(matches!(
+        app.handle_key(key(KeyCode::Char('e'))),
+        Action::None
+    ));
+}
+
+#[test]
+fn reload_after_edit_refreshes_note_and_keeps_reader_scroll() {
+    let (_dir, mut app) = make_app();
+    let note_path = app.root.join("a.md");
+    app.handle_key(key(KeyCode::Enter));
+    app.reader.as_mut().unwrap().scroll = 4;
+    fs::write(
+        &note_path,
+        "@property collection=\"概念\"\n\n# A 改\n\n正文已更新\n\n第二段\n\n第三段\n",
+    )
+    .unwrap();
+    app.reload_after_edit();
+    let reader = app.reader.as_ref().unwrap();
+    assert_eq!(reader.title, "A 改");
+    assert!(reader.text.contains("正文已更新"));
+    assert_eq!(reader.scroll, 4);
+    assert!(app.status.contains("已重新加载"), "{}", app.status);
+    assert_eq!(app.selected_note().unwrap().abs_path, note_path);
+
+    // A note deleted by the user closes the reader and returns to the list.
+    fs::remove_file(&note_path).unwrap();
+    app.reload_after_edit();
+    assert!(app.reader.is_none());
+    assert!(app.status.contains("已被删除"), "{}", app.status);
+}
+
+#[test]
+fn reload_after_edit_reports_parse_failure_for_invalid_note() {
+    let (_dir, mut app) = make_app();
+    let note_path = app.root.join("a.md");
+    app.handle_key(key(KeyCode::Enter));
+    fs::write(&note_path, "bad\n@unknown thing\n").unwrap();
+    app.reload_after_edit();
+    assert!(app.reader.is_none());
+    assert!(app.status.contains("解析失败"), "{}", app.status);
+    assert!(app.status.contains("a.md"), "{}", app.status);
+    assert!(app.default_list_status().contains("a.md"));
+}
+
+#[test]
+fn reload_after_edit_reports_list_parse_failure_and_deletion() {
+    let (_dir, mut app) = make_app();
+    let note_path = app.root.join("c.md");
+    app.restore_collection(Some(""));
+    assert_eq!(app.selected_note().unwrap().abs_path, note_path);
+    assert!(app.reader.is_none());
+
+    fs::write(&note_path, "bad\n@unknown thing\n").unwrap();
+    app.reload_after_edit();
+    assert!(app.status.contains("解析失败"), "{}", app.status);
+    assert!(app.status.contains("c.md"), "{}", app.status);
+
+    fs::write(&note_path, "# C 2\n").unwrap();
+    app.reload_after_edit();
+    assert!(app.status.contains("已重新加载"), "{}", app.status);
+    assert_eq!(app.selected_note().unwrap().abs_path, note_path);
+
+    fs::remove_file(&note_path).unwrap();
+    app.reload_after_edit();
+    assert!(app.status.contains("已被删除"), "{}", app.status);
+    assert!(app.status.contains("列表"), "{}", app.status);
+}
+
+#[test]
+fn edit_key_ignores_modified_keys() {
+    let (_dir, mut app) = make_app();
+    let ctrl_e = KeyEvent::new(KeyCode::Char('e'), KeyModifiers::CONTROL);
+    assert!(matches!(app.handle_key(ctrl_e), Action::None));
+    app.handle_key(key(KeyCode::Enter));
+    assert!(app.reader.is_some());
+    let ctrl_e = KeyEvent::new(KeyCode::Char('e'), KeyModifiers::CONTROL);
+    assert!(matches!(app.handle_key(ctrl_e), Action::None));
+    assert!(app.reader.is_some());
+}
+
+#[test]
+fn session_after_edit_reloads_or_reports_editor_failure() {
+    let (dir, root) = temp_vault();
+    let config = dir.path().join("config/notee/config.json");
+    let state = dir.path().join("state/notee/state.json");
+    let mut registry = Registry::load_at(config, state).unwrap();
+    registry.add_workspace(&root);
+    let mut session = Session::new(registry, Some(root.clone())).unwrap();
+
+    let selected = session
+        .vault
+        .as_ref()
+        .unwrap()
+        .selected_note()
+        .unwrap()
+        .abs_path
+        .clone();
+    match session.handle_key(key(KeyCode::Char('e'))) {
+        TerminalAction::Edit(path) => assert_eq!(path, selected),
+        _ => panic!("expected TerminalAction::Edit"),
+    }
+
+    session.after_edit(Err("editor exited with status 1".to_string()));
+    let app = session.vault.as_ref().unwrap();
+    assert!(app.status.contains("编辑器失败"), "{}", app.status);
+
+    fs::write(&selected, "@property collection=\"概念\"\n\n# 新的 A\n").unwrap();
+    session.after_edit(Ok(()));
+    let app = session.vault.as_ref().unwrap();
+    assert_eq!(app.selected_note().unwrap().title, "新的 A");
+    assert!(app.status.contains("已重新加载"), "{}", app.status);
+}
+
+#[test]
+fn trigger_picker_lists_and_opens_notes() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("vault");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join(".notee"), "").unwrap();
+    fs::write(
+        root.join("a.md"),
+        "# Note A\n@trigger every day 08:00\n@py\nprint(1)\n@end\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("b.md"),
+        "# Note B\n@input who\n@trigger cron=\"* * * * *\"\n@py\nprint(who)\n@end\n",
+    )
+    .unwrap();
+    let vault = Vault::load(&root).unwrap();
+    let mut app = App::new(root.clone(), vault);
+    app.handle_key(key(KeyCode::Char('t')));
+    let entries = &app.trigger_picker.as_ref().unwrap().entries;
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].note, "a.md");
+    assert_eq!(entries[1].status, "disabled");
+    app.handle_key(key(KeyCode::Char('G')));
+    app.handle_key(key(KeyCode::Enter));
+    assert!(app.trigger_picker.is_none());
+    app.handle_key(key(KeyCode::Char('t')));
+    app.handle_key(key(KeyCode::Char('q')));
+    assert!(app.trigger_picker.is_none());
+    assert!(app.reader.is_some());
+}
+
+fn picker_entry(path: &str, valid: bool) -> WorkspaceEntry {
+    WorkspaceEntry {
+        path: PathBuf::from(path),
+        last_opened_ms: 0,
+        notes: Some(1),
+        collections: Some(1),
+        last_collection: None,
+        valid,
+    }
+}
+
+#[test]
+fn workspace_picker_navigation_and_quit_behavior() {
+    let entries = vec![
+        picker_entry("/home/u/notes", true),
+        picker_entry("/home/u/notee-promo", true),
+        picker_entry("/home/u/gone", false),
+    ];
+    let mut picker = PickerState::new(entries.clone(), false);
+    picker.handle_key(key(KeyCode::Char('j')));
+    assert_eq!(picker.selected, 1);
+    match picker.handle_key(key(KeyCode::Enter)) {
+        PickerAction::Open(index) => assert_eq!(index, 1),
+        _ => panic!("expected Open"),
+    }
+    picker.handle_key(key(KeyCode::Char('g')));
+    assert_eq!(picker.selected, 0);
+    let mut top = PickerState::new(entries.clone(), false);
+    assert!(matches!(
+        top.handle_key(key(KeyCode::Char('q'))),
+        PickerAction::Quit
+    ));
+    let mut back = PickerState::new(entries, true);
+    assert!(matches!(
+        back.handle_key(key(KeyCode::Char('q'))),
+        PickerAction::Back
+    ));
+    assert!(matches!(
+        back.handle_key(key(KeyCode::Esc)),
+        PickerAction::Back
+    ));
+}
+
+#[test]
+fn workspace_picker_add_input_validates_and_cancels() {
+    let mut picker = PickerState::new(Vec::new(), false);
+    assert!(matches!(
+        picker.handle_key(key(KeyCode::Char('a'))),
+        PickerAction::None
+    ));
+    assert!(matches!(
+        picker.handle_key(key(KeyCode::Enter)),
+        PickerAction::None
+    ));
+    assert!(picker.adding.as_ref().unwrap().message.contains("不能为空"));
+    assert!(matches!(
+        picker.handle_key(key(KeyCode::Char('/'))),
+        PickerAction::None
+    ));
+    assert!(matches!(
+        picker.handle_key(key(KeyCode::Char('t'))),
+        PickerAction::None
+    ));
+    assert!(matches!(
+        picker.handle_key(key(KeyCode::Enter)),
+        PickerAction::AddWorkspace(path) if path == "/t"
+    ));
+
+    let mut cancelled = PickerState::new(Vec::new(), false);
+    cancelled.handle_key(key(KeyCode::Char('a')));
+    cancelled.handle_key(key(KeyCode::Esc));
+    assert!(cancelled.adding.is_none());
+}
+
+#[test]
+fn note_input_creates_notes_in_current_collection() {
+    let (_dir, mut app) = make_app();
+    app.handle_key(key(KeyCode::Char('n')));
+    assert!(app.note_input.is_some());
+    for ch in "新笔记".chars() {
+        app.handle_key(key(KeyCode::Char(ch)));
+    }
+    app.handle_key(key(KeyCode::Enter));
+    assert!(app.note_input.is_none());
+    let path = app.root.join("新笔记.md");
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "@property collection=\"概念\"\n\n# 新笔记\n"
+    );
+    assert!(app.status.contains("已创建笔记"), "{}", app.status);
+    assert_eq!(app.notes_count(), 4);
+    assert_eq!(
+        app.selected_note().map(|note| note.title.as_str()),
+        Some("新笔记")
+    );
+
+    app.handle_key(key(KeyCode::Char('n')));
+    app.handle_key(key(KeyCode::Enter));
+    assert!(app
+        .note_input
+        .as_ref()
+        .unwrap()
+        .message
+        .contains("不能为空"));
+    app.handle_key(key(KeyCode::Esc));
+    assert!(app.note_input.is_none());
+
+    let inbox = app
+        .tabs
+        .iter()
+        .position(|tab| tab.collection.is_none())
+        .unwrap();
+    app.select_tab(inbox);
+    app.handle_key(key(KeyCode::Char('n')));
+    app.handle_key(key(KeyCode::Char('散')));
+    app.handle_key(key(KeyCode::Char('记')));
+    app.handle_key(key(KeyCode::Enter));
+    assert_eq!(
+        fs::read_to_string(app.root.join("散记.md")).unwrap(),
+        "# 散记\n"
+    );
+}
+
+#[test]
+fn collection_input_creates_persistent_empty_collection() {
+    let (_dir, mut app) = make_app();
+    app.handle_key(key(KeyCode::Char('c')));
+    assert!(app.collection_input.is_some());
+    for ch in "新合集".chars() {
+        app.handle_key(key(KeyCode::Char(ch)));
+    }
+    app.handle_key(key(KeyCode::Enter));
+    assert!(app.collection_input.is_none());
+    assert_eq!(app.current_collection_key(), "新合集");
+    assert!(app.visible.is_empty());
+    assert!(app.status.contains("已创建合集"), "{}", app.status);
+    assert_eq!(app.collections_count(), 3);
+    assert_eq!(
+        notee_core::load_declared_collections(&app.root).unwrap(),
+        vec!["新合集".to_string()]
+    );
+
+    // An empty declared collection survives a fresh TUI session.
+    let root = app.root.clone();
+    let vault = Vault::load(&root).unwrap();
+    let mut reopened = App::new(root.clone(), vault);
+    let index = reopened
+        .tabs
+        .iter()
+        .position(|tab| tab.collection.as_deref() == Some("新合集"))
+        .expect("declared empty collection tab");
+    reopened.select_tab(index);
+    assert!(reopened.visible.is_empty());
+
+    // Creating a note inside the empty collection files it there.
+    reopened.handle_key(key(KeyCode::Char('n')));
+    for ch in "第一篇".chars() {
+        reopened.handle_key(key(KeyCode::Char(ch)));
+    }
+    reopened.handle_key(key(KeyCode::Enter));
+    assert_eq!(
+        fs::read_to_string(root.join("第一篇.md")).unwrap(),
+        "@property collection=\"新合集\"\n\n# 第一篇\n"
+    );
+    assert_eq!(reopened.visible.len(), 1);
+
+    // Re-entering an existing collection just switches to it.
+    app.handle_key(key(KeyCode::Char('c')));
+    for ch in "概念".chars() {
+        app.handle_key(key(KeyCode::Char(ch)));
+    }
+    app.handle_key(key(KeyCode::Enter));
+    assert!(app.collection_input.is_none());
+    assert_eq!(app.current_collection_key(), "概念");
+    assert!(app.status.contains("已存在"), "{}", app.status);
+    // Switching to an existing note-derived collection must not add it to
+    // the explicit list.
+    assert_eq!(
+        notee_core::load_declared_collections(&app.root).unwrap(),
+        vec!["新合集".to_string()]
+    );
+
+    // Collections added externally show up after the tabs are rebuilt.
+    notee_core::add_declared_collection(&root, "外部合集").unwrap();
+    reopened.rebuild_tabs();
+    assert!(reopened
+        .tabs
+        .iter()
+        .any(|tab| tab.collection.as_deref() == Some("外部合集")));
+}
+
+#[test]
+fn collection_input_validates_names_and_reports_corrupt_list() {
+    let (_dir, mut app) = make_app();
+    app.handle_key(key(KeyCode::Char('c')));
+    app.handle_key(key(KeyCode::Enter));
+    assert!(app
+        .collection_input
+        .as_ref()
+        .unwrap()
+        .message
+        .contains("不能为空"));
+    for ch in "未收纳".chars() {
+        app.handle_key(key(KeyCode::Char(ch)));
+    }
+    app.handle_key(key(KeyCode::Enter));
+    assert!(app
+        .collection_input
+        .as_ref()
+        .unwrap()
+        .message
+        .contains("保留"));
+    app.handle_key(key(KeyCode::Esc));
+    assert!(app.collection_input.is_none());
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("vault");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join(".notee"), "").unwrap();
+    fs::write(root.join("a.md"), "# A\n").unwrap();
+    fs::write(
+        root.join("b.md"),
+        "@property collection=\"已有合集\"\n\n# B\n",
+    )
+    .unwrap();
+    fs::write(root.join(".notee-collections.json"), "{broken").unwrap();
+    let vault = Vault::load(&root).unwrap();
+    let mut app = App::new(root, vault);
+    assert!(
+        app.default_list_status().contains("合集清单读取失败"),
+        "{}",
+        app.default_list_status()
+    );
+    app.handle_key(key(KeyCode::Char('c')));
+    for ch in "已有合集".chars() {
+        app.handle_key(key(KeyCode::Char(ch)));
+    }
+    app.handle_key(key(KeyCode::Enter));
+    assert!(app.collection_input.is_none());
+    assert_eq!(app.current_collection_key(), "已有合集");
+    assert!(app.collection_warning.is_some());
+
+    app.handle_key(key(KeyCode::Char('c')));
+    for ch in "学习".chars() {
+        app.handle_key(key(KeyCode::Char(ch)));
+    }
+    app.handle_key(key(KeyCode::Enter));
+    assert!(app.collection_input.is_some());
+    let message = &app.collection_input.as_ref().unwrap().message;
+    assert!(
+        message.contains("损坏") && message.contains(".notee-collections.json"),
+        "{message}"
+    );
+}
+
+#[test]
+fn collection_input_switches_existing_long_name_but_rejects_new_overlong() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("vault");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join(".notee"), "").unwrap();
+    let long = "长".repeat(61);
+    fs::write(
+        root.join("long.md"),
+        format!("@property collection=\"{long}\"\n\n# 长\n"),
+    )
+    .unwrap();
+    let vault = Vault::load(&root).unwrap();
+    let mut app = App::new(root, vault);
+    assert_eq!(app.current_collection_key(), long);
+    app.handle_key(key(KeyCode::Char('c')));
+    for ch in long.chars() {
+        app.handle_key(key(KeyCode::Char(ch)));
+    }
+    app.handle_key(key(KeyCode::Enter));
+    assert!(
+        app.collection_input.is_none(),
+        "existing long collection should switch: {:?}",
+        app.collection_input.as_ref().map(|input| &input.message)
+    );
+    assert_eq!(app.current_collection_key(), long);
+    assert!(!notee_core::collections_path(&app.root).exists());
+
+    app.handle_key(key(KeyCode::Char('c')));
+    for ch in "另".repeat(61).chars() {
+        app.handle_key(key(KeyCode::Char(ch)));
+    }
+    app.handle_key(key(KeyCode::Enter));
+    assert!(app
+        .collection_input
+        .as_ref()
+        .unwrap()
+        .message
+        .contains("太长"));
+    assert!(!notee_core::collections_path(&app.root).exists());
+}
+
+#[test]
+fn session_persists_empty_collection_tab() {
+    let (dir, root) = temp_vault();
+    let config = dir.path().join("config/notee/config.json");
+    let state = dir.path().join("state/notee/state.json");
+    let mut registry = Registry::load_at(config.clone(), state.clone()).unwrap();
+    registry.add_workspace(&root);
+    registry.save().unwrap();
+
+    let mut session = Session::new(
+        Registry::load_at(config.clone(), state.clone()).unwrap(),
+        Some(root.clone()),
+    )
+    .unwrap();
+    {
+        let app = session.vault.as_mut().unwrap();
+        app.handle_key(key(KeyCode::Char('c')));
+        for ch in "空合集".chars() {
+            app.handle_key(key(KeyCode::Char(ch)));
+        }
+        app.handle_key(key(KeyCode::Enter));
+        assert_eq!(app.current_collection_key(), "空合集");
+        assert!(app.visible.is_empty());
+    }
+    session.finish();
+    session.registry.save().unwrap();
+    let saved = Registry::load_at(config, state).unwrap();
+    assert_eq!(saved.last_collection(&root).as_deref(), Some("空合集"));
+    assert_eq!(
+        saved
+            .entries()
+            .iter()
+            .find(|e| e.path == root)
+            .unwrap()
+            .collections,
+        Some(3)
+    );
+
+    let reopened = Session::new(saved, Some(root)).unwrap();
+    let app = reopened.vault.as_ref().unwrap();
+    assert_eq!(app.current_collection_key(), "空合集");
+    assert!(app.visible.is_empty());
+}
+
+#[test]
+fn collection_names_with_quotes_roundtrip_into_notes() {
+    let (_dir, mut app) = make_app();
+    let name = "学习 \"数学\" \\ 合集";
+    app.handle_key(key(KeyCode::Char('c')));
+    for ch in name.chars() {
+        app.handle_key(key(KeyCode::Char(ch)));
+    }
+    app.handle_key(key(KeyCode::Enter));
+    assert!(app.collection_input.is_none());
+    assert_eq!(app.current_collection_key(), name);
+    app.handle_key(key(KeyCode::Char('n')));
+    for ch in "引号笔记".chars() {
+        app.handle_key(key(KeyCode::Char(ch)));
+    }
+    app.handle_key(key(KeyCode::Enter));
+    assert_eq!(
+        fs::read_to_string(app.root.join("引号笔记.md")).unwrap(),
+        "@property collection=\"学习 \\\"数学\\\" \\\\ 合集\"\n\n# 引号笔记\n"
+    );
+
+    let vault = Vault::load(&app.root).unwrap();
+    let mut reopened = App::new(app.root.clone(), vault);
+    let names: Vec<String> = reopened
+        .tabs
+        .iter()
+        .filter_map(|tab| tab.collection.clone())
+        .collect();
+    assert!(names.contains(&name.to_string()), "{names:?}");
+    assert!(
+        !names.iter().any(|entry| entry.contains("\\\"")),
+        "{names:?}"
+    );
+    reopened.restore_collection(Some(name));
+    assert_eq!(reopened.visible.len(), 1);
+}
+
+#[test]
+fn workspace_picker_creates_and_registers_workspace() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config/notee/config.json");
+    let state = dir.path().join("state/notee/state.json");
+    let registry = Registry::load_at(config.clone(), state.clone()).unwrap();
+    let mut session = Session::new(registry, None).unwrap();
+    assert!(matches!(session.active, Active::Picker));
+
+    assert!(matches!(
+        session.handle_key(key(KeyCode::Char('a'))),
+        TerminalAction::Continue
+    ));
+    assert!(session.picker.as_ref().unwrap().adding.is_some());
+    assert!(matches!(
+        session.handle_key(key(KeyCode::Esc)),
+        TerminalAction::Continue
+    ));
+    assert!(session.picker.as_ref().unwrap().adding.is_none());
+
+    let target = dir.path().join("fresh/notes");
+    assert!(matches!(
+        session.handle_key(key(KeyCode::Char('a'))),
+        TerminalAction::Continue
+    ));
+    for ch in target.to_string_lossy().chars() {
+        assert!(matches!(
+            session.handle_key(key(KeyCode::Char(ch))),
+            TerminalAction::Continue
+        ));
+    }
+    assert!(matches!(
+        session.handle_key(key(KeyCode::Enter)),
+        TerminalAction::Continue
+    ));
+    assert!(matches!(session.active, Active::Vault));
+    let root = fs::canonicalize(&target).unwrap();
+    let app = session.vault.as_ref().unwrap();
+    assert_eq!(app.root, root);
+    assert!(root.join(".notee").exists());
+    assert!(app.status.contains("已创建工作区"), "{}", app.status);
+    session.finish();
+    session.registry.save().unwrap();
+    let saved = Registry::load_at(config, state).unwrap();
+    assert_eq!(saved.entries().len(), 1);
+    assert_eq!(saved.entries()[0].path, root);
+
+    let file = dir.path().join("afile");
+    fs::write(&file, "").unwrap();
+    assert!(matches!(
+        session.handle_key(key(KeyCode::Char('w'))),
+        TerminalAction::Continue
+    ));
+    assert!(matches!(session.active, Active::Picker));
+    assert!(matches!(
+        session.handle_key(key(KeyCode::Char('a'))),
+        TerminalAction::Continue
+    ));
+    for ch in file.to_string_lossy().chars() {
+        assert!(matches!(
+            session.handle_key(key(KeyCode::Char(ch))),
+            TerminalAction::Continue
+        ));
+    }
+    assert!(matches!(
+        session.handle_key(key(KeyCode::Enter)),
+        TerminalAction::Continue
+    ));
+    assert!(matches!(session.active, Active::Picker));
+    let picker = session.picker.as_ref().unwrap();
+    assert!(picker.adding.as_ref().unwrap().message.contains("不是目录"));
+}
+
+#[test]
+fn session_persists_collection_and_switches_workspaces() {
+    let (dir, root) = temp_vault();
+    let config = dir.path().join("config/notee/config.json");
+    let state = dir.path().join("state/notee/state.json");
+    let mut registry = Registry::load_at(config.clone(), state.clone()).unwrap();
+    registry.add_workspace(&root);
+    registry.save().unwrap();
+    let registry = Registry::load_at(config.clone(), state.clone()).unwrap();
+    let mut session = Session::new(registry, None).unwrap();
+    assert!(matches!(session.active, Active::Picker));
+    session.picker_open(0).unwrap();
+    let app = session.vault.as_mut().unwrap();
+    assert_eq!(app.root, root);
+    let index = app
+        .tabs
+        .iter()
+        .position(|t| t.collection.as_deref() == Some("题型"))
+        .unwrap();
+    app.select_tab(index);
+    session.open_picker_from_vault();
+    assert!(matches!(session.active, Active::Picker));
+    session.picker_back();
+    session.finish();
+    session.registry.save().unwrap();
+    let saved = Registry::load_at(config, state).unwrap();
+    assert_eq!(saved.last_collection(&root).as_deref(), Some("题型"));
+}
+
+#[test]
+fn cwd_file_records_workspace_root() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("notee-cwd");
+    let root = dir.path().join("vault");
+    write_cwd_file(&file, &root).unwrap();
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        format!("{}\n", root.display())
+    );
+}
+
+#[test]
+fn app_surfaces_parse_warnings_in_status_bar() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("vault");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join(".notee"), "").unwrap();
+    fs::write(root.join("good.md"), "# Good\n").unwrap();
+    fs::write(
+        root.join("legacy.md"),
+        "# Old reminder\n@notify 提醒\n@trigger cron=\"* * * * *\"\n",
+    )
+    .unwrap();
+
+    let vault = Vault::load(&root).unwrap();
+    let mut app = App::new(root, vault);
+    assert!(app.status.contains("解析警告"), "{}", app.status);
+    assert!(app.status.contains("legacy.md"), "{}", app.status);
+    assert!(app.default_list_status().contains("解析警告"));
+
+    app.handle_key(key(KeyCode::Char('j')));
+    assert!(app.status.is_empty());
+    assert!(app.default_list_status().contains("legacy.md"));
+
+    app.handle_key(key(KeyCode::Char('t')));
+    assert!(app.status.contains("触发器警告"), "{}", app.status);
+    assert!(app.status.contains("legacy.md"), "{}", app.status);
+}
+
+#[test]
+fn session_exit_merges_external_workspace_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = fs::canonicalize(dir.path()).unwrap();
+    let (_dir_a, a) = temp_vault();
+    let (_dir_c, c) = temp_vault();
+    let config = base.join("config/notee/config.json");
+    let state = base.join("state/notee/state.json");
+
+    let mut seed = Registry::load_at(config.clone(), state.clone()).unwrap();
+    seed.add_workspace(&a);
+    seed.save().unwrap();
+
+    let registry = Registry::load_at(config.clone(), state.clone()).unwrap();
+    let mut session = Session::new(registry, Some(a.clone())).unwrap();
+
+    // External `notee workspace add C` + state update while the TUI is open.
+    let mut external = Registry::load_at(config.clone(), state.clone()).unwrap();
+    external.add_workspace(&c);
+    external.touch_open(&c, 3, 2, "外部合集");
+    external.save().unwrap();
+
+    session.finish();
+    session.registry.save().unwrap();
+
+    let saved = Registry::load_at(config, state).unwrap();
+    let entries = saved.entries();
+    assert_eq!(entries.len(), 2, "entries: {entries:?}");
+    assert!(entries.iter().any(|entry| entry.path == a));
+    assert!(entries.iter().any(|entry| entry.path == c));
+    assert_eq!(saved.last_collection(&c).as_deref(), Some("外部合集"));
+    assert_eq!(
+        saved.entries().iter().find(|e| e.path == c).unwrap().notes,
+        Some(3)
+    );
+}
+
+#[test]
+fn session_exit_does_not_resurrect_externally_removed_workspace() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = fs::canonicalize(dir.path()).unwrap();
+    let (_dir_a, a) = temp_vault();
+    let config = base.join("config/notee/config.json");
+    let state = base.join("state/notee/state.json");
+
+    let registry = Registry::load_at(config.clone(), state.clone()).unwrap();
+    let mut session = Session::new(registry, Some(a.clone())).unwrap();
+
+    // External `notee workspace remove A` while the TUI is open.
+    let mut external = Registry::load_at(config.clone(), state.clone()).unwrap();
+    assert!(external.remove_workspace(&a));
+    external.save().unwrap();
+
+    // TUI exit records progress for the open vault and saves a second time.
+    session.finish();
+    session.registry.save().unwrap();
+
+    let saved = Registry::load_at(config, state).unwrap();
+    assert!(saved.entries().is_empty(), "entries: {:?}", saved.entries());
+    assert!(
+        saved
+            .state
+            .vaults
+            .iter()
+            .all(|vault| vault.path != a.to_string_lossy()),
+        "state: {:?}",
+        saved.state.vaults
+    );
+}
+
+#[test]
+fn preview_for_uses_shared_code_block_scanner() {
+    let text = "    ```md\n    # Not Preview\n# Title\n````\n# Still code\n````\n@py\nprint(\"x\")\n@end\n\n正文一\n正文二\n正文三\n";
+    assert_eq!(preview_for(text, "Title"), "正文一 · 正文二");
+}
+
+#[test]
+fn note_meta_shows_tags_and_custom_properties() {
+    let mut properties = std::collections::BTreeMap::new();
+    properties.insert("priority".to_string(), "P1".to_string());
+    properties.insert("status".to_string(), "doing".to_string());
+    let note = NoteRecord {
+        abs_path: PathBuf::from("/v/a.md"),
+        rel_path: PathBuf::from("a.md"),
+        title: "A".to_string(),
+        text: "# A\n".to_string(),
+        collection: None,
+        tags: vec!["期末".to_string()],
+        properties,
+        mtime_ms: 0,
+        triggers: Vec::new(),
+        required_inputs: Vec::new(),
+    };
+    assert_eq!(
+        note_meta(&note, 3_600_000),
+        "#期末 · priority=P1 status=doing · 1h"
+    );
+}
+
+fn type_chars(app: &mut App, text: &str) {
+    for ch in text.chars() {
+        app.handle_key(key(KeyCode::Char(ch)));
+    }
+}
+
+#[test]
+fn search_input_runs_vault_search_and_esc_returns_to_list() {
+    let (_dir, mut app) = make_app();
+    app.handle_key(key(KeyCode::Char('/')));
+    assert!(app.search_input.is_some());
+    type_chars(&mut app, "正文");
+    app.handle_key(key(KeyCode::Enter));
+    assert!(app.search_input.is_none());
+    let search = app.search.as_ref().unwrap();
+    assert_eq!(search.query, "正文");
+    assert_eq!(search.hits.len(), 1);
+    assert_eq!(search.hits[0].title, "A");
+    assert_eq!(search.hits[0].matches[0].line, 5);
+
+    // Enter opens the reader and remembers the first matched line.
+    app.handle_key(key(KeyCode::Enter));
+    assert_eq!(app.reader.as_ref().unwrap().pending_line, Some(5));
+    // Esc from the reader returns to the search results.
+    app.handle_key(key(KeyCode::Esc));
+    assert!(app.reader.is_none());
+    assert!(app.search.is_some());
+    // Esc again closes the results and returns to the original list.
+    app.handle_key(key(KeyCode::Esc));
+    assert!(app.search.is_none());
+    assert!(app.status.is_empty());
+}
+
+#[test]
+fn search_input_rejects_empty_query_and_empty_results_stay_browsable() {
+    let (_dir, mut app) = make_app();
+    app.handle_key(key(KeyCode::Char('/')));
+    type_chars(&mut app, "   ");
+    app.handle_key(key(KeyCode::Enter));
+    assert!(app.search.is_none());
+    assert!(app
+        .search_input
+        .as_ref()
+        .unwrap()
+        .message
+        .contains("不能为空"));
+    app.handle_key(key(KeyCode::Esc));
+    assert!(app.search_input.is_none());
+
+    app.handle_key(key(KeyCode::Char('/')));
+    type_chars(&mut app, "不存在的词");
+    app.handle_key(key(KeyCode::Enter));
+    let search = app.search.as_ref().unwrap();
+    assert!(search.hits.is_empty());
+    // Navigation and Enter on an empty result list are no-ops.
+    app.handle_key(key(KeyCode::Char('j')));
+    app.handle_key(key(KeyCode::Enter));
+    assert!(app.reader.is_none());
+    assert!(app.search.is_some());
+}
+
+#[test]
+fn search_results_navigate_edit_and_reopen_query() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("vault");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join(".notee"), "").unwrap();
+    fs::write(root.join("x.md"), "# X\n关键词 一\n").unwrap();
+    fs::write(root.join("y.md"), "# Y\n关键词 二\n").unwrap();
+    let vault = Vault::load(&root).unwrap();
+    let mut app = App::new(root.clone(), vault);
+
+    app.handle_key(key(KeyCode::Char('/')));
+    type_chars(&mut app, "关键词");
+    app.handle_key(key(KeyCode::Enter));
+    let search = app.search.as_ref().unwrap();
+    assert_eq!(search.hits.len(), 2);
+    assert_eq!(search.hits[0].rel_path, "x.md");
+    app.handle_key(key(KeyCode::Char('j')));
+    assert_eq!(app.search.as_ref().unwrap().selected, 1);
+    match app.handle_key(key(KeyCode::Char('e'))) {
+        Action::Edit(path) => assert_eq!(path, root.join("y.md")),
+        other => panic!("expected Edit, got {}", matches!(other, Action::None)),
+    }
+
+    // `/` reopens the input prefilled with the previous query.
+    app.handle_key(key(KeyCode::Char('/')));
+    assert_eq!(app.search_input.as_ref().unwrap().query, "关键词");
+    assert!(app.search.is_none());
+    app.handle_key(key(KeyCode::Esc));
+    assert!(app.search_input.is_none());
+    assert!(app.search.is_none());
+}
+
+#[test]
+fn reader_scrolls_to_pending_hit_line() {
+    let text = (1..=20)
+        .map(|line| format!("第 {line} 行"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut reader =
+        ReaderState::new(PathBuf::from("/v/a.md"), "A".to_string(), text).at_line(Some(15));
+    reader.ensure_layout(40);
+    reader.apply_pending_line();
+    assert_eq!(reader.pending_line, None);
+    assert!(reader.scroll > 0);
+    let layout = reader.layout.as_ref().unwrap();
+    let first_visible = &layout.rows[reader.scroll];
+    assert!(first_visible.line <= 15);
+    assert!(first_visible.line >= 14);
+}

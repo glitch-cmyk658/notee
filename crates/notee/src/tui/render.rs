@@ -1,0 +1,618 @@
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crossterm::event::KeyEvent;
+use notee_core::markdown::content_lines;
+use notee_core::vault::NoteRecord;
+use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::Paragraph;
+use ratatui::Frame;
+
+use crate::highlight::RowPiece;
+use crate::ui::{
+    accent_bold, dim, draw_popup, edit_style, fit, relative_to, selected_bg, shorten_home, width,
+};
+
+use super::{message_style, scroll_into, App, MessageKind, CARD_HEIGHT};
+
+impl App {
+    pub(super) fn render(&mut self, frame: &mut Frame) {
+        let chunks = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([
+                Constraint::Length(1),
+                Constraint::Min(1),
+                Constraint::Length(1),
+                Constraint::Length(1),
+            ])
+            .split(frame.area());
+        self.body_height = chunks[1].height.max(1) as usize;
+        if self.reader.is_some() {
+            self.render_reader(frame, chunks[0], chunks[1], chunks[2], chunks[3]);
+        } else if self.search.is_some() {
+            self.render_search_results(frame, chunks[0], chunks[1], chunks[2], chunks[3]);
+        } else {
+            self.render_list(frame, chunks[0], chunks[1], chunks[2], chunks[3]);
+        }
+        if self.trigger_picker.is_some() {
+            self.render_trigger_picker(frame);
+        }
+        if self.note_input.is_some() {
+            self.render_note_input(frame);
+        }
+        if self.collection_input.is_some() {
+            self.render_collection_input(frame);
+        }
+        if self.search_input.is_some() {
+            self.render_search_input(frame);
+        }
+    }
+
+    fn render_search_input(&self, frame: &mut Frame) {
+        let Some(input) = &self.search_input else {
+            return;
+        };
+        let area = frame.area();
+        let width = area.width.saturating_sub(6).clamp(40, 72).min(area.width);
+        let inner = width.saturating_sub(2) as usize;
+        let mut lines = vec![
+            Line::from(Span::styled(" 搜索词：", Style::default().fg(Color::Gray))),
+            Line::from(Span::styled(
+                fit(&format!("  {}▏", input.query), inner),
+                edit_style(),
+            )),
+            Line::from(Span::styled(
+                fit(" 空格分隔多个词，需全部匹配；不区分大小写", inner),
+                dim(),
+            )),
+        ];
+        if !input.message.is_empty() {
+            lines.push(Line::from(Span::styled(
+                fit(&format!(" {}", input.message), inner),
+                Style::default().fg(Color::Red),
+            )));
+        }
+        lines.push(Line::from(Span::styled(" Enter 搜索 · Esc 取消", dim())));
+        let height = (lines.len() as u16 + 2).min(area.height);
+        draw_popup(frame, width, height, " 全文搜索 ", lines);
+    }
+
+    fn render_note_input(&self, frame: &mut Frame) {
+        let Some(input) = &self.note_input else {
+            return;
+        };
+        let area = frame.area();
+        let width = area.width.saturating_sub(6).clamp(40, 72).min(area.width);
+        let inner = width.saturating_sub(2) as usize;
+        let target = match self
+            .tabs
+            .get(self.tab)
+            .and_then(|tab| tab.collection.as_deref())
+        {
+            Some(name) => format!("将放入合集：{name}"),
+            None => "将放入未收纳".to_string(),
+        };
+        let mut lines = vec![
+            Line::from(Span::styled(" 标题：", Style::default().fg(Color::Gray))),
+            Line::from(Span::styled(
+                fit(&format!("  {}▏", input.title), inner),
+                edit_style(),
+            )),
+            Line::from(Span::styled(fit(&format!(" {target}"), inner), dim())),
+        ];
+        if !input.message.is_empty() {
+            lines.push(Line::from(Span::styled(
+                fit(&format!(" {}", input.message), inner),
+                Style::default().fg(Color::Red),
+            )));
+        }
+        lines.push(Line::from(Span::styled(" Enter 创建 · Esc 取消", dim())));
+        let height = (lines.len() as u16 + 2).min(area.height);
+        draw_popup(frame, width, height, " 新建笔记 ", lines);
+    }
+
+    fn render_collection_input(&self, frame: &mut Frame) {
+        let Some(input) = &self.collection_input else {
+            return;
+        };
+        let area = frame.area();
+        let width = area.width.saturating_sub(6).clamp(40, 72).min(area.width);
+        let inner = width.saturating_sub(2) as usize;
+        let mut lines = vec![
+            Line::from(Span::styled(" 合集名：", Style::default().fg(Color::Gray))),
+            Line::from(Span::styled(
+                fit(&format!("  {}▏", input.name), inner),
+                edit_style(),
+            )),
+            Line::from(Span::styled(
+                fit(" 空合集也会保留，创建后按 n 新建笔记", inner),
+                dim(),
+            )),
+        ];
+        if !input.message.is_empty() {
+            lines.push(Line::from(Span::styled(
+                fit(&format!(" {}", input.message), inner),
+                Style::default().fg(Color::Red),
+            )));
+        }
+        lines.push(Line::from(Span::styled(" Enter 创建 · Esc 取消", dim())));
+        let height = (lines.len() as u16 + 2).min(area.height);
+        draw_popup(frame, width, height, " 新建合集 ", lines);
+    }
+
+    fn render_trigger_picker(&self, frame: &mut Frame) {
+        let Some(picker) = &self.trigger_picker else {
+            return;
+        };
+        let area = frame.area();
+        let width = area.width.saturating_sub(6).clamp(48, 96).min(area.width);
+        let height = (picker.entries.len() as u16 + 3)
+            .clamp(5, 18)
+            .min(area.height);
+        let max_rows = height.saturating_sub(3).max(1) as usize;
+        let selected = picker.selected.min(picker.entries.len().saturating_sub(1));
+        let start = selected.saturating_sub(max_rows.saturating_sub(1));
+        let inner = width.saturating_sub(2) as usize;
+        let mut lines = Vec::new();
+        if picker.entries.is_empty() {
+            lines.push(Line::from(Span::styled("  （暂无 @trigger）", dim())));
+        }
+        for (pos, info) in picker.entries.iter().enumerate().skip(start).take(max_rows) {
+            let active = pos == selected;
+            let title = if info.title.trim().is_empty() {
+                &info.note
+            } else {
+                &info.title
+            };
+            let text = format!(
+                "{}{}  {}  {}  [{}]",
+                if active { "▶ " } else { "  " },
+                info.next_run.as_deref().unwrap_or("—"),
+                info.status,
+                title,
+                info.trigger
+            );
+            let style = if active {
+                accent_bold(Color::Cyan).bg(crate::ui::SELECTED_BG)
+            } else {
+                Style::default()
+            };
+            lines.push(Line::from(Span::styled(fit(&text, inner), style)));
+        }
+        if let Some(info) = picker.entries.get(selected) {
+            let mut detail = format!(" 笔记：{}", info.note);
+            if let Some(message) = &info.message {
+                detail.push_str(" · ");
+                detail.push_str(message);
+            }
+            let style = if info.message.is_some() {
+                Style::default().fg(Color::Yellow)
+            } else {
+                dim()
+            };
+            lines.push(Line::from(Span::styled(fit(&detail, inner), style)));
+        }
+        draw_popup(
+            frame,
+            width,
+            height,
+            " 触发器 · j/k 选择 · Enter 打开 · r 刷新 · Esc 关闭 ",
+            lines,
+        );
+    }
+
+    fn render_list(
+        &mut self,
+        frame: &mut Frame,
+        header: Rect,
+        body: Rect,
+        status_area: Rect,
+        footer: Rect,
+    ) {
+        let mut tabs = vec![Span::raw(" ")];
+        for (index, tab) in self.tabs.iter().enumerate() {
+            let style = if index == self.tab {
+                accent_bold(Color::Cyan).add_modifier(Modifier::UNDERLINED)
+            } else {
+                dim().add_modifier(Modifier::UNDERLINED)
+            };
+            tabs.extend([
+                Span::styled(format!(" {} ", tab.name), style),
+                Span::raw("  "),
+            ]);
+        }
+        frame.render_widget(Paragraph::new(Line::from(tabs)), header);
+
+        let width_px = body.width as usize;
+        let visible_count = (self.body_height / CARD_HEIGHT).max(1);
+        scroll_into(
+            self.selected,
+            &mut self.list_scroll,
+            visible_count,
+            self.visible.len(),
+        );
+        let mut lines = Vec::new();
+        if self.visible.is_empty() {
+            lines.push(Line::from(""));
+            let hint = if self
+                .tabs
+                .get(self.tab)
+                .is_some_and(|tab| tab.collection.is_some())
+            {
+                "  这个合集里还没有笔记（按 n 新建）"
+            } else {
+                "  未收纳里还没有笔记（按 n 新建）"
+            };
+            lines.push(Line::from(Span::styled(hint, dim())));
+        } else {
+            let now = now_ms();
+            for (offset, &index) in self
+                .visible
+                .iter()
+                .skip(self.list_scroll)
+                .take(visible_count)
+                .enumerate()
+            {
+                let selected = self.list_scroll + offset == self.selected;
+                let note = &self.vault.notes()[index];
+                let bg = if selected {
+                    selected_bg()
+                } else {
+                    Style::default()
+                };
+                let meta = note_meta(note, now);
+                let title = fit(&note.title, width_px.saturating_sub(2 + width(&meta) + 1));
+                let head = format!("{}{}  {}", if selected { "▶ " } else { "  " }, title, meta);
+                let head_style = if selected {
+                    bg.fg(Color::Cyan)
+                } else {
+                    Style::default().add_modifier(Modifier::BOLD)
+                };
+                lines.push(Line::from(Span::styled(fit(&head, width_px), head_style)));
+                let preview = format!("  {}", preview_for(&note.text, &note.title));
+                lines.push(Line::from(Span::styled(
+                    fit(&preview, width_px),
+                    bg.fg(Color::Gray),
+                )));
+                lines.push(Line::from(Span::styled(" ".repeat(width_px), bg)));
+            }
+        }
+        frame.render_widget(Paragraph::new(lines), body);
+
+        let (text, style) = if !self.status.is_empty() {
+            (self.status.clone(), message_style(self.status_kind))
+        } else {
+            (self.default_list_status(), dim())
+        };
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(fit(&text, width_px), style))),
+            status_area,
+        );
+        let help =
+            "/ 搜索 ←/→ 合集 j/k 选择 Enter 阅读 e 编辑 n 新建 c 新合集 t 触发器 w 工作区 q 退出";
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                fit(&format!(" {help}"), width_px),
+                dim(),
+            ))),
+            footer,
+        );
+    }
+
+    fn render_search_results(
+        &mut self,
+        frame: &mut Frame,
+        header: Rect,
+        body: Rect,
+        status_area: Rect,
+        footer: Rect,
+    ) {
+        let Some(search) = self.search.as_mut() else {
+            return;
+        };
+        let width_px = body.width as usize;
+        let header_line = format!(" 搜索：{} · {} 篇匹配", search.query, search.hits.len());
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                fit(&header_line, header.width as usize),
+                accent_bold(Color::Cyan),
+            ))),
+            header,
+        );
+        let visible_count = (self.body_height / CARD_HEIGHT).max(1);
+        scroll_into(
+            search.selected,
+            &mut search.scroll,
+            visible_count,
+            search.hits.len(),
+        );
+        let mut lines = Vec::new();
+        if search.hits.is_empty() {
+            lines.push(Line::from(""));
+            lines.push(Line::from(Span::styled(
+                "  没有匹配的笔记（按 / 改搜索词，Esc 返回列表）",
+                dim(),
+            )));
+        } else {
+            for (offset, hit) in search
+                .hits
+                .iter()
+                .skip(search.scroll)
+                .take(visible_count)
+                .enumerate()
+            {
+                let selected = search.scroll + offset == search.selected;
+                let bg = if selected {
+                    selected_bg()
+                } else {
+                    Style::default()
+                };
+                let head = format!(
+                    "{}{}  {}",
+                    if selected { "▶ " } else { "  " },
+                    hit.title,
+                    hit.rel_path
+                );
+                let head_style = if selected {
+                    bg.fg(Color::Cyan)
+                } else {
+                    Style::default().add_modifier(Modifier::BOLD)
+                };
+                lines.push(Line::from(Span::styled(fit(&head, width_px), head_style)));
+                let snippet = match hit.matches.first() {
+                    Some(first) if hit.matches.len() > 1 => format!(
+                        "  L{}: {}（共 {} 行）",
+                        first.line,
+                        first.text,
+                        hit.matches.len()
+                    ),
+                    Some(first) => format!("  L{}: {}", first.line, first.text),
+                    None => "  （匹配标题/文件名/元数据）".to_string(),
+                };
+                lines.push(Line::from(Span::styled(
+                    fit(&snippet, width_px),
+                    bg.fg(Color::Gray),
+                )));
+                lines.push(Line::from(Span::styled(" ".repeat(width_px), bg)));
+            }
+        }
+        frame.render_widget(Paragraph::new(lines), body);
+
+        let (text, style) = if !self.status.is_empty() {
+            (self.status.clone(), message_style(self.status_kind))
+        } else if let Some(hit) = search.hits.get(search.selected) {
+            (
+                format!(
+                    " 搜索「{}」· {}/{} · {}",
+                    search.query,
+                    search.selected + 1,
+                    search.hits.len(),
+                    hit.rel_path
+                ),
+                dim(),
+            )
+        } else {
+            (format!(" 搜索「{}」· 0 篇匹配", search.query), dim())
+        };
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(fit(&text, width_px), style))),
+            status_area,
+        );
+        let help = "j/k 选择 Enter 阅读 e 编辑 / 改搜索词 Esc 返回列表 q 退出";
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                fit(&format!(" {help}"), width_px),
+                dim(),
+            ))),
+            footer,
+        );
+    }
+
+    pub(super) fn default_list_status(&self) -> String {
+        let name = self
+            .tabs
+            .get(self.tab)
+            .map(|t| t.name.as_str())
+            .unwrap_or("");
+        let base = format!(
+            " NoteE · {} · {} · {} 篇",
+            shorten_home(&self.root),
+            name,
+            self.visible.len()
+        );
+        match self.warning_status() {
+            Some(warning) => format!(" {warning} ·{base}"),
+            None => base,
+        }
+    }
+
+    pub(super) fn warning_status(&self) -> Option<String> {
+        let mut warnings = Vec::new();
+        if let Some(warning) = self.parse_warning_status() {
+            warnings.push(warning);
+        }
+        if let Some(warning) = &self.collection_warning {
+            warnings.push(warning.clone());
+        }
+        (!warnings.is_empty()).then(|| warnings.join(" · "))
+    }
+
+    fn render_reader(
+        &mut self,
+        frame: &mut Frame,
+        header: Rect,
+        body: Rect,
+        status_area: Rect,
+        footer: Rect,
+    ) {
+        let width_px = body.width.max(1) as usize;
+        let height = body.height.max(1) as usize;
+        let (title, links, rel, rows) = {
+            let Some(reader) = self.reader.as_mut() else {
+                return;
+            };
+            reader.ensure_layout(width_px);
+            reader.apply_pending_line();
+            if let Some(layout) = &reader.layout {
+                reader.scroll = reader.scroll.min(layout.rows.len().saturating_sub(height));
+            }
+            let rows: Vec<Vec<RowPiece>> = reader
+                .layout
+                .as_ref()
+                .map(|l| {
+                    l.rows
+                        .iter()
+                        .skip(reader.scroll)
+                        .take(height)
+                        .map(|r| r.pieces.clone())
+                        .collect()
+                })
+                .unwrap_or_default();
+            (
+                reader.title.clone(),
+                reader.occurrences.len(),
+                relative_to(&self.root, &reader.path),
+                rows,
+            )
+        };
+        let header_width = header.width as usize;
+        let right = format!("{links} 链接 ");
+        let left = fit(
+            &format!(" {title} · {rel}"),
+            header_width.saturating_sub(width(&right)),
+        );
+        let gap = header_width.saturating_sub(width(&left) + width(&right));
+        frame.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::styled(left, accent_bold(Color::Cyan)),
+                Span::raw(" ".repeat(gap)),
+                Span::styled(right, dim()),
+            ])),
+            header,
+        );
+
+        let lines: Vec<Line> = rows
+            .into_iter()
+            .map(|pieces| {
+                Line::from(
+                    pieces
+                        .into_iter()
+                        .map(|piece| {
+                            let style = piece_style(&piece, None);
+                            Span::styled(piece.text, style)
+                        })
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .collect();
+        frame.render_widget(Paragraph::new(lines), body);
+
+        let (status, style) = if !self.status.is_empty() {
+            (format!(" {}", self.status), message_style(self.status_kind))
+        } else if let Some(warning) = self.warning_status() {
+            (format!(" {warning}"), message_style(MessageKind::Warn))
+        } else {
+            (String::new(), dim())
+        };
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(fit(&status, width_px), style))),
+            status_area,
+        );
+        let help = "j/k 滚动 PgUp/PgDn 翻页 e 编辑 t 触发器 w 工作区 q 列表";
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                fit(&format!(" {help}"), width_px),
+                dim(),
+            ))),
+            footer,
+        );
+    }
+}
+
+pub(super) fn ui_plain(key: &KeyEvent) -> Option<char> {
+    crate::ui::plain_char(key)
+}
+
+pub(super) fn note_collection(note: &NoteRecord) -> Option<&str> {
+    note.collection
+        .as_deref()
+        .map(str::trim)
+        .filter(|c| !c.is_empty())
+}
+
+pub(super) fn now_ms() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis())
+        .unwrap_or(0)
+}
+
+pub(super) fn format_age(mtime_ms: u128, now: u128) -> String {
+    let secs = now.saturating_sub(mtime_ms) / 1000;
+    match secs {
+        0..=59 => "刚刚".to_string(),
+        60..=3599 => format!("{}m", secs / 60),
+        3600..=86_399 => format!("{}h", secs / 3600),
+        86_400..=2_591_999 => format!("{}d", secs / 86_400),
+        2_592_000..=31_535_999 => format!("{}mo", secs / (30 * 86_400)),
+        _ => format!("{}y", secs / (365 * 86_400)),
+    }
+}
+
+pub(super) fn note_meta(note: &NoteRecord, now: u128) -> String {
+    let mut parts = Vec::new();
+    if !note.tags.is_empty() {
+        parts.push(
+            note.tags
+                .iter()
+                .map(|tag| format!("#{tag}"))
+                .collect::<Vec<_>>()
+                .join(" "),
+        );
+    }
+    if !note.properties.is_empty() {
+        parts.push(
+            note.properties
+                .iter()
+                .map(|(key, value)| format!("{key}={value}"))
+                .collect::<Vec<_>>()
+                .join(" "),
+        );
+    }
+    parts.push(format_age(note.mtime_ms, now));
+    parts.join(" · ")
+}
+
+pub(super) fn preview_for(text: &str, title: &str) -> String {
+    let mut parts = Vec::new();
+    for (_, raw) in content_lines(text) {
+        let trimmed = raw.trim();
+        let clean = trimmed.trim_start_matches('#').trim();
+        if trimmed.is_empty() || trimmed.starts_with('@') || clean.is_empty() || clean == title {
+            continue;
+        }
+        parts.push(clean.to_string());
+        if parts.len() >= 2 {
+            break;
+        }
+    }
+    if parts.is_empty() {
+        "(空笔记)".to_string()
+    } else {
+        parts.join(" · ")
+    }
+}
+
+fn piece_style(piece: &RowPiece, selected: Option<usize>) -> Style {
+    match piece.link {
+        Some(index) if Some(index) == selected => Style::default()
+            .bg(Color::Yellow)
+            .fg(Color::Black)
+            .add_modifier(Modifier::BOLD),
+        Some(_) => Style::default()
+            .fg(Color::Cyan)
+            .add_modifier(Modifier::UNDERLINED),
+        None => piece.style,
+    }
+}

@@ -1,0 +1,298 @@
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::layout::{Constraint, Direction, Layout};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::Paragraph;
+use ratatui::Frame;
+
+use crate::ui::{
+    accent_bold, dim, draw_popup, edit_style, edit_text, fit, selected_bg, shorten_home,
+};
+use crate::workspace::WorkspaceEntry;
+
+use super::render::{format_age, now_ms};
+use super::{
+    message_style, move_sel, scroll_into, AddWorkspaceInput, MessageKind, PickerAction, PickerState,
+};
+
+impl AddWorkspaceInput {
+    fn new() -> Self {
+        Self {
+            path: String::new(),
+            message: String::new(),
+        }
+    }
+}
+
+impl PickerState {
+    pub(super) fn new(entries: Vec<WorkspaceEntry>, from_vault: bool) -> Self {
+        Self {
+            entries,
+            selected: 0,
+            scroll: 0,
+            from_vault,
+            adding: None,
+            status: String::new(),
+            status_kind: MessageKind::Info,
+            body_height: 20,
+        }
+    }
+
+    pub(super) fn set_status(&mut self, message: impl Into<String>, kind: MessageKind) {
+        self.status = message.into();
+        self.status_kind = kind;
+    }
+
+    fn clear_status(&mut self) {
+        self.status.clear();
+        self.status_kind = MessageKind::Info;
+    }
+
+    fn selected_entry(&self) -> Option<usize> {
+        (self.selected < self.entries.len()).then_some(self.selected)
+    }
+
+    fn move_selection(&mut self, delta: isize) {
+        move_sel(&mut self.selected, self.entries.len(), delta);
+        self.clear_status();
+    }
+
+    pub(super) fn set_add_error(&mut self, message: String) {
+        match self.adding.as_mut() {
+            Some(input) => input.message = message,
+            None => self.set_status(message, MessageKind::Error),
+        }
+    }
+
+    pub(super) fn handle_key(&mut self, key: KeyEvent) -> PickerAction {
+        if key.modifiers.contains(KeyModifiers::CONTROL) && matches!(key.code, KeyCode::Char('c')) {
+            return PickerAction::Quit;
+        }
+        if self.adding.is_some() {
+            return self.handle_add_key(key);
+        }
+        match key.code {
+            KeyCode::Char('q') => {
+                if self.from_vault {
+                    PickerAction::Back
+                } else {
+                    PickerAction::Quit
+                }
+            }
+            KeyCode::Esc => {
+                if self.from_vault {
+                    PickerAction::Back
+                } else {
+                    PickerAction::None
+                }
+            }
+            KeyCode::Char('j') | KeyCode::Down => {
+                self.move_selection(1);
+                PickerAction::None
+            }
+            KeyCode::Char('k') | KeyCode::Up => {
+                self.move_selection(-1);
+                PickerAction::None
+            }
+            KeyCode::Char('g') => {
+                self.selected = 0;
+                self.clear_status();
+                PickerAction::None
+            }
+            KeyCode::Char('G') => {
+                self.selected = self.entries.len().saturating_sub(1);
+                self.clear_status();
+                PickerAction::None
+            }
+            KeyCode::Char('a') => {
+                self.adding = Some(AddWorkspaceInput::new());
+                self.clear_status();
+                PickerAction::None
+            }
+            KeyCode::Enter => self
+                .selected_entry()
+                .map_or(PickerAction::None, PickerAction::Open),
+            _ => PickerAction::None,
+        }
+    }
+
+    fn handle_add_key(&mut self, key: KeyEvent) -> PickerAction {
+        let Some(mut input) = self.adding.take() else {
+            return PickerAction::None;
+        };
+        match key.code {
+            KeyCode::Esc => self.clear_status(),
+            KeyCode::Enter => {
+                let path = input.path.trim().to_string();
+                if path.is_empty() {
+                    input.message = "路径不能为空".to_string();
+                    self.adding = Some(input);
+                } else {
+                    self.adding = Some(input);
+                    return PickerAction::AddWorkspace(path);
+                }
+            }
+            _ => {
+                edit_text(&key, &mut input.path);
+                input.message.clear();
+                self.adding = Some(input);
+            }
+        }
+        PickerAction::None
+    }
+
+    pub(super) fn render(&mut self, frame: &mut Frame) {
+        let chunks = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([
+                Constraint::Length(1),
+                Constraint::Min(1),
+                Constraint::Length(1),
+                Constraint::Length(1),
+            ])
+            .split(frame.area());
+        let body = chunks[1];
+        let width_px = body.width.max(1) as usize;
+        self.body_height = body.height.max(1) as usize;
+        frame.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::raw(" "),
+                Span::styled("NoteE · 工作区", accent_bold(Color::Cyan)),
+                Span::raw(
+                    " ".repeat(
+                        (chunks[0].width as usize)
+                            .saturating_sub(17 + self.entries.len().to_string().len() + 5),
+                    ),
+                ),
+                Span::styled(format!("{} 个工作区 ", self.entries.len()), dim()),
+            ])),
+            chunks[0],
+        );
+
+        let visible_count = (self.body_height / 2).max(1);
+        scroll_into(
+            self.selected,
+            &mut self.scroll,
+            visible_count,
+            self.entries.len(),
+        );
+        let mut lines = Vec::new();
+        if self.entries.is_empty() {
+            lines.push(Line::from(""));
+            lines.push(Line::from(Span::styled("  还没有登记工作区", dim())));
+            lines.push(Line::from(Span::styled("  按 a 新建/添加工作区", dim())));
+        } else {
+            let now = now_ms();
+            for (offset, entry) in self
+                .entries
+                .iter()
+                .skip(self.scroll)
+                .take(visible_count)
+                .enumerate()
+            {
+                let selected = self.scroll + offset == self.selected;
+                let bg = if selected {
+                    selected_bg()
+                } else {
+                    Style::default()
+                };
+                let meta = match (entry.notes, entry.collections) {
+                    (Some(notes), Some(collections)) => format!("{notes} 篇 · {collections} 合集"),
+                    _ => "未统计".to_string(),
+                };
+                let path_text = shorten_home(&entry.path);
+                let head = format!(
+                    "{}{}  {}",
+                    if selected { "▶ " } else { "  " },
+                    path_text,
+                    meta
+                );
+                let style = if !entry.valid {
+                    bg.fg(Color::Red)
+                } else if selected {
+                    accent_bold(Color::Cyan).bg(crate::ui::SELECTED_BG)
+                } else {
+                    Style::default().add_modifier(Modifier::BOLD)
+                };
+                lines.push(Line::from(Span::styled(fit(&head, width_px), style)));
+                let detail = if !entry.valid {
+                    "  目录不存在或已移动".to_string()
+                } else if entry.last_opened_ms == 0 {
+                    "  还没打开过".to_string()
+                } else {
+                    let age = format_age(entry.last_opened_ms as u128, now);
+                    let opened = if age == "刚刚" {
+                        "上次打开 刚刚".into()
+                    } else {
+                        format!("上次打开 {age} 前")
+                    };
+                    match entry.last_collection.as_deref() {
+                        Some("") => format!("  {opened} · 未收纳"),
+                        Some(name) if !name.is_empty() => format!("  {opened} · 合集 {name}"),
+                        _ => format!("  {opened}"),
+                    }
+                };
+                lines.push(Line::from(Span::styled(
+                    fit(&detail, width_px),
+                    if entry.valid {
+                        bg.fg(Color::Gray)
+                    } else {
+                        bg.fg(Color::Red)
+                    },
+                )));
+            }
+        }
+        frame.render_widget(Paragraph::new(lines), body);
+
+        let (text, style) = if self.status.is_empty() {
+            (
+                format!(" NoteE · 工作区 · {} 个", self.entries.len()),
+                dim(),
+            )
+        } else {
+            (self.status.clone(), message_style(self.status_kind))
+        };
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(fit(&text, width_px), style))),
+            chunks[2],
+        );
+        let extra = if self.from_vault {
+            "  Esc 返回"
+        } else {
+            "  q 退出"
+        };
+        let help = format!("j/k 选择  Enter 打开  a 新建/添加工作区{extra}");
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                fit(&format!(" {help}"), width_px),
+                dim(),
+            ))),
+            chunks[3],
+        );
+
+        if let Some(input) = &self.adding {
+            let area = frame.area();
+            let width = area.width.saturating_sub(6).clamp(40, 72).min(area.width);
+            let inner = width.saturating_sub(2) as usize;
+            let mut lines = vec![
+                Line::from(Span::styled(
+                    fit(" 目录路径（支持 ~；不存在会自动创建并加 .notee）：", inner),
+                    dim(),
+                )),
+                Line::from(Span::styled(
+                    fit(&format!("  {}▏", input.path), inner),
+                    edit_style(),
+                )),
+            ];
+            if !input.message.is_empty() {
+                lines.push(Line::from(Span::styled(
+                    fit(&format!(" {}", input.message), inner),
+                    Style::default().fg(Color::Red),
+                )));
+            }
+            lines.push(Line::from(Span::styled(" Enter 确认 · Esc 取消", dim())));
+            let height = (lines.len() as u16 + 2).min(area.height);
+            draw_popup(frame, width, height, " 新建 / 添加工作区 ", lines);
+        }
+    }
+}

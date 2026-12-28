@@ -1,0 +1,279 @@
+use std::env;
+use std::fs;
+use std::io::IsTerminal;
+use std::path::{Path, PathBuf};
+
+use crossterm::event::KeyEvent;
+use notee_core::{NoteeError, Vault};
+use ratatui::Frame;
+
+use crate::ui::{shorten_home, TerminalAction};
+use crate::workspace::{self, Registry};
+
+use super::{Action, Active, App, MessageKind, PickerAction, PickerState, Session};
+
+fn initial_tui_root(explicit: Option<&Path>) -> Result<Option<PathBuf>, NoteeError> {
+    if explicit.is_some() || env::var_os("NOTEE_ROOT").is_some() {
+        return workspace::resolve_vault_root(explicit).map(Some);
+    }
+    let cwd = env::current_dir().map_err(|source| NoteeError::io(".".to_string(), source))?;
+    Ok(workspace::vault_ancestor(&cwd))
+}
+
+impl Session {
+    pub(super) fn new(
+        mut registry: Registry,
+        initial_root: Option<PathBuf>,
+    ) -> Result<Self, NoteeError> {
+        if let Some(root) = initial_root {
+            registry.add_workspace(&root);
+            let mut app = App::new(root.clone(), Vault::load(&root)?);
+            app.restore_collection(registry.last_collection(&root).as_deref());
+            registry.touch_open(
+                &root,
+                app.notes_count(),
+                app.collections_count(),
+                &app.current_collection_key(),
+            );
+            if let Err(error) = registry.save() {
+                app.set_status(format!("保存工作区状态失败：{error}"), MessageKind::Warn);
+            }
+            return Ok(Self {
+                registry,
+                vault: Some(app),
+                picker: None,
+                active: Active::Vault,
+            });
+        }
+        let mut initial_status = None;
+        registry.fill_missing_metadata();
+        if let Err(error) = registry.save() {
+            initial_status = Some((format!("保存工作区状态失败：{error}"), MessageKind::Warn));
+        }
+        let mut picker = PickerState::new(registry.entries(), false);
+        if let Some((message, kind)) = initial_status {
+            picker.set_status(message, kind);
+        }
+        Ok(Self {
+            registry,
+            vault: None,
+            picker: Some(picker),
+            active: Active::Picker,
+        })
+    }
+
+    fn render(&mut self, frame: &mut Frame) {
+        match (self.active, self.vault.as_mut(), self.picker.as_mut()) {
+            (Active::Vault, Some(app), _) => app.render(frame),
+            (Active::Picker, _, Some(picker)) => picker.render(frame),
+            _ => {}
+        }
+    }
+
+    fn set_status(&mut self, message: impl Into<String>, kind: MessageKind) {
+        let message = message.into();
+        match self.active {
+            Active::Vault => {
+                if let Some(app) = self.vault.as_mut() {
+                    app.set_status(message, kind);
+                }
+            }
+            Active::Picker => {
+                if let Some(picker) = self.picker.as_mut() {
+                    picker.set_status(message, kind);
+                }
+            }
+        }
+    }
+
+    fn save_warn(&mut self) {
+        if let Err(error) = self.registry.save() {
+            self.set_status(format!("保存工作区状态失败：{error}"), MessageKind::Warn);
+        }
+    }
+
+    fn sync_current_vault_state(&mut self) {
+        if let Some(app) = &self.vault {
+            self.registry.record_progress(
+                &app.root,
+                app.notes_count(),
+                app.collections_count(),
+                &app.current_collection_key(),
+            );
+        }
+    }
+
+    pub(super) fn open_picker_from_vault(&mut self) {
+        if self.vault.is_none() {
+            return;
+        }
+        self.sync_current_vault_state();
+        let save_error = self.registry.save().err();
+        self.picker = Some(PickerState::new(self.registry.entries(), true));
+        self.active = Active::Picker;
+        if let Some(error) = save_error {
+            self.set_status(format!("保存工作区状态失败：{error}"), MessageKind::Warn);
+        }
+    }
+
+    pub(super) fn picker_back(&mut self) {
+        if self.vault.is_some() {
+            self.picker = None;
+            self.active = Active::Vault;
+        }
+    }
+
+    pub(super) fn picker_open(&mut self, entry_index: usize) -> Result<(), NoteeError> {
+        let Some(entry) = self
+            .picker
+            .as_ref()
+            .and_then(|picker| picker.entries.get(entry_index))
+            .cloned()
+        else {
+            return Ok(());
+        };
+        if !entry.valid {
+            return Err(NoteeError::Invalid(format!(
+                "工作区目录不存在：{}",
+                entry.path.display()
+            )));
+        }
+        self.open_workspace(entry.path)
+    }
+
+    fn picker_add_workspace(&mut self, raw: &str) -> Result<(), NoteeError> {
+        let (root, created_dir, created_marker) =
+            workspace::prepare_workspace(Path::new(raw), true)?;
+        self.open_workspace(root.clone())?;
+        if self
+            .vault
+            .as_ref()
+            .is_some_and(|app| app.status.is_empty() && app.root == root)
+        {
+            let label = shorten_home(&root);
+            let message = if created_dir {
+                format!("已创建工作区（新建目录 + .notee）：{label}")
+            } else if created_marker {
+                format!("已添加工作区（创建 .notee）：{label}")
+            } else {
+                format!("已添加并打开工作区：{label}")
+            };
+            self.set_status(message, MessageKind::Info);
+        }
+        Ok(())
+    }
+
+    fn open_workspace(&mut self, root: PathBuf) -> Result<(), NoteeError> {
+        if self.vault.as_ref().is_some_and(|app| app.root == root) {
+            self.picker = None;
+            self.active = Active::Vault;
+            return Ok(());
+        }
+        let vault = Vault::load(&root)?;
+        let mut app = App::new(root.clone(), vault);
+        app.restore_collection(self.registry.last_collection(&root).as_deref());
+        self.registry.add_workspace(&root);
+        self.registry.touch_open(
+            &root,
+            app.notes_count(),
+            app.collections_count(),
+            &app.current_collection_key(),
+        );
+        self.vault = Some(app);
+        self.picker = None;
+        self.active = Active::Vault;
+        self.save_warn();
+        Ok(())
+    }
+
+    pub(super) fn finish(&mut self) {
+        self.sync_current_vault_state();
+    }
+
+    pub(super) fn handle_key(&mut self, key: KeyEvent) -> TerminalAction {
+        match self.active {
+            Active::Vault => {
+                let Some(app) = self.vault.as_mut() else {
+                    return TerminalAction::Continue;
+                };
+                match app.handle_key(key) {
+                    Action::None => TerminalAction::Continue,
+                    Action::Quit => TerminalAction::Quit,
+                    Action::SwitchWorkspace => {
+                        self.open_picker_from_vault();
+                        TerminalAction::Continue
+                    }
+                    Action::Edit(path) => TerminalAction::Edit(path),
+                }
+            }
+            Active::Picker => {
+                let Some(picker) = self.picker.as_mut() else {
+                    return TerminalAction::Continue;
+                };
+                let action = picker.handle_key(key);
+                match action {
+                    PickerAction::None => TerminalAction::Continue,
+                    PickerAction::Quit => TerminalAction::Quit,
+                    PickerAction::Back => {
+                        self.picker_back();
+                        TerminalAction::Continue
+                    }
+                    PickerAction::Open(index) => {
+                        if let Err(error) = self.picker_open(index) {
+                            self.set_status(format!("打开失败：{error}"), MessageKind::Error);
+                        }
+                        TerminalAction::Continue
+                    }
+                    PickerAction::AddWorkspace(path) => {
+                        if let Err(error) = self.picker_add_workspace(&path) {
+                            if let Some(picker) = self.picker.as_mut() {
+                                picker.set_add_error(format!("打开工作区失败：{error}"));
+                            }
+                        }
+                        TerminalAction::Continue
+                    }
+                }
+            }
+        }
+    }
+
+    pub(super) fn after_edit(&mut self, result: Result<(), String>) {
+        let Some(app) = self.vault.as_mut() else {
+            return;
+        };
+        match result {
+            Ok(()) => app.reload_after_edit(),
+            Err(error) => app.set_status(format!("编辑器失败：{error}"), MessageKind::Error),
+        }
+    }
+}
+
+pub(super) fn write_cwd_file(path: &Path, root: &Path) -> Result<(), NoteeError> {
+    fs::write(path, format!("{}\n", root.display()))
+        .map_err(|source| NoteeError::io(path.display().to_string(), source))
+}
+
+pub fn run(root: Option<&Path>, cwd_file: Option<&Path>) -> Result<(), NoteeError> {
+    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+        return Err(NoteeError::Invalid(
+            "tui 需要在交互式终端里运行".to_string(),
+        ));
+    }
+    let initial_root = initial_tui_root(root)?;
+    let registry = Registry::load_default()?;
+    let mut session = Session::new(registry, initial_root)?;
+    let result = crate::ui::run_terminal(
+        &mut session,
+        |session, frame| session.render(frame),
+        |session, key| session.handle_key(key),
+        |session, result| session.after_edit(result),
+    );
+    session.finish();
+    let save = session.registry.save();
+    result?;
+    if let (Some(file), Some(root)) = (cwd_file, session.vault.as_ref().map(|app| app.root.clone()))
+    {
+        write_cwd_file(file, &root)?;
+    }
+    save
+}
