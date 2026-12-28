@@ -29,13 +29,13 @@
 
 1. 写错指令（例如行首 `@propery`、`@trigger cron="99 99 * * *"`、没写 `@end` 的 `@py` 块）时，对应行会立刻标红并进入 `vim.diagnostic`（LazyVim 下显示为虚拟文本/符号列）；改对后马上消失，不用保存，一次会报出全部错误。
 2. 光标移到行首的 `@` 指令上按 `K` 看该指令的语法说明；移到 `[[双链]]` 上按 `K` 看目标路径、标题和锚点（断链/多义会给原因）；移到 `@py` 代码上按 `K` 看 Python hover（`@input`/`@query` 变量也带类型）。
-3. 行首输入 `@` 会补全指令名；`@property`/`@query` 后补全 `collection`/`tag`（`@query` 还有 `sort`）参数和取值（合集/标签来自库内笔记，包括未保存的内容；等号/引号/逗号会自动触发，空格后的键名菜单按 `<C-Space>`）。
+3. 行首输入 `@` 会补全指令名；`@property`/`@query` 后补全 `collection`/`tag`（`@query` 还有 `sort`）以及库内出现过的自定义属性键（如 `priority`、`status`）；条件操作符后补值（自定义属性值来自 `.notee-properties.json` 和笔记观测值），`sort` 也会补全 `key`/`-key`（等号/引号/逗号会自动触发，空格后的键名菜单按 `<C-Space>`）。
 4. `@py` 块里写 Python：输入 `.`、`[`、`"`、`'` 会自动弹补全（`<C-Space>` 手动弹），`Tab` 接受；`gd` 跳到同块里定义的函数（对注入的 `@input`/`@query` 变量或查询结果字段会跳回对应指令行）；类型/语法错误实时标出（来源 `basedpyright`），和 NoteE 自己的诊断一起显示，改对就消失。只对 `@py` 代码行生效，块外和普通 Markdown 不会弹 Python 补全；没写 `@end` 的未闭合 `@py` 块也能补全。
 5. Python 代理用 basedpyright（`uv tool install basedpyright` 装到 `~/.local/bin`，也会自动找 `pyright-langserver`）；没装时只提示一次，NoteE 原有功能照常。`NOTEE_PY_LSP` 可覆盖启动命令，`NOTEE_PY_LSP=""` 禁用。想关掉整个 LSP 自动启动：`require("notee").setup({ lsp = false })`；`:ck` 仍是整篇离线语法检查，断链高亮由插件自己负责。
 
 ## TUI 与随手记
 
-在终端里运行 `notee tui --root ~/notee-playground` 直接进本库；在任意目录直接运行 `notee tui` 会先到工作区选择页（`Enter` 打开并恢复上次合集、`a` 输入路径新建/添加工作区、`q` 退出），选择页只列登记过的库（`notee workspace` 列出路径、`notee workspace add DIR` 添加、`notee workspace remove DIR` 移出登记）。库内顶部合集 tab（`h`/`l` 或 `Tab` 切换）、卡片列表、`n` 输入标题在当前合集新建笔记、`c` 输入名字新建合集（空合集也会保留在库根 `.notee-collections.json`，退出重开仍在）、`e` 用外部编辑器编辑当前笔记（列表里改选中的、阅读器里改正看的；`$VISUAL`/`$EDITOR`/`nvim`，退出后自动刷新并保持位置）、`t` 触发器浮层（`j/k` 选择、`Enter` 打开对应笔记、`r` 刷新、`Esc`/`q` 关闭）、`w` 切工作区、`Enter` 进入只读阅读器（Markdown/Python 语法高亮、`j/k`/`PgUp`/`PgDn` 滚动）、`q` 退出。
+在终端里运行 `notee tui --root ~/notee-playground` 直接进本库；在任意目录直接运行 `notee tui` 会先到工作区选择页（`Enter` 打开并恢复上次合集、`a` 输入路径新建/添加工作区、`q` 退出），选择页只列登记过的库（`notee workspace` 列出路径、`notee workspace add DIR` 添加、`notee workspace remove DIR` 移出登记）。库内顶部合集 tab（`h`/`l` 或 `Tab` 切换）、卡片列表（标题、标签、自定义属性 `key=value`、时间与预览）、`/` 全文搜索当前库（输入词回车进结果页，`j/k` 选择、`Enter` 打开阅读器并滚到首个命中行、`e` 编辑、`/` 改搜索词、`Esc`/`q` 返回列表）、`n` 输入标题在当前合集新建笔记、`c` 输入名字新建合集（空合集也会保留在库根 `.notee-collections.json`，退出重开仍在）、`e` 用外部编辑器编辑当前笔记（列表里改选中的、阅读器里改正看的；`$VISUAL`/`$EDITOR`/`nvim`，退出后自动刷新并保持位置）、`t` 触发器浮层（`j/k` 选择、`Enter` 打开对应笔记、`r` 刷新、`Esc`/`q` 关闭）、`w` 切工作区、`Enter` 进入只读阅读器（Markdown/Python 语法高亮、`j/k`/`PgUp`/`PgDn` 滚动）、`q` 退出。
 `notee tui --cwd-file PATH` 退出时会把当前工作区根目录写进 `PATH`；在 fish 里包一层（和 yazi 的 `--cwd-file` 一样）就能在 `q` 退出后让当前 shell 留在所选工作区目录：
 
 ```fish
@@ -55,6 +55,10 @@ end
 ```
 
 `notee quick` 会在当前终端里用 nvim 写随手记；不带 `--root` 时退出后先选工作区再选合集（草稿放全局状态目录 `~/.local/state/notee/quick-draft.md`），`notee quick --root ~/notee-playground` 跳过工作区选择直接选合集。
+
+## 自定义属性与全文搜索
+
+`@property` 可写任意 `key="value"`（如 `status="doing" priority="P2"`）；本库根 `.notee-properties.json` 的 `orders` 声明 `priority`/`status` 的从小到大顺序。`@query` 支持 `= != > >= < <=` 属性条件和 `sort=key`/`-key`；`notee search 示例 --root ~/notee-playground` 跨笔记全文搜索（`--regex`/`--collection`/`--tag`/`--property`/`--limit`/`--json`，不带 `--root` 搜所有已登记工作区）。细节见 [[reference]]。
 
 ## 一行提醒
 

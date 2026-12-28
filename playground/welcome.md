@@ -107,7 +107,8 @@
 
 - [ ] 终端运行 `notee tui --root ~/notee-playground`。
 - [ ] 顶部合集 tab：`学习` / `工作` / `未收纳`（当前 tab 粗体+下划线）。用 `h`/`l`、`←`/`→` 或 `Tab`/`Shift+Tab` 切换。
-- [ ] 卡片列表：用 `j`/`k` 或 `↑`/`↓` 选择，`g`/`G` 跳首/尾；卡片显示标题、标签、相对时间和正文预览。
+- [ ] 卡片列表：用 `j`/`k` 或 `↑`/`↓` 选择，`g`/`G` 跳首/尾；卡片显示标题、标签、自定义属性（如 `priority=P2 status=doing`）、相对时间和正文预览。
+- [ ] 列表里按 `/` 输入 `示例` 回车进入搜索结果页：`j`/`k` 选择，`Enter` 打开阅读器并滚到首个命中行，`q`/`Esc` 回到搜索结果；在结果页按 `/` 带原词改搜索、按 `e` 编辑当前结果、`Esc`/`q` 返回原列表；按 `/` 后直接回车会提示搜索词不能为空，搜 `不存在的词` 显示 0 篇匹配但不会崩。
 - [ ] 切到 `学习` tab，选中 `学习示例` 按 `Enter` 进入只读阅读器；按 `j`/`k` 滚动、`PgUp`/`PgDn`（或 `u`/`d`）翻页、`g`/`G` 首尾、`q`/`Esc` 回列表（应仍在 `学习` 并选中 `学习示例`）。
 - [ ] 列表里按 `n`，输入标题（例如 `TUI 新建测试`）回车：在库根新建 `TUI-新建测试.md` 并出现在当前合集 tab；再切到 `未收纳` tab 按 `n` 建一篇，确认不会写 `@property`；输入框里按 `Esc` 取消不会建文件。
 - [ ] 列表里按 `c`，输入一个还没出现的合集名（例如 `TUI 新合集`）回车：顶部出现新合集 tab 并切过去，列表提示还没有笔记；在里面按 `n` 新建一篇笔记，确认写入了 `@property collection="TUI 新合集"`；按 `q` 退出后重新运行 `notee tui --root ~/notee-playground`，确认这个合集还在（库根会多出 `.notee-collections.json`）。再按 `c` 输入已有的合集名（例如 `学习`）回车，应直接切过去而不是报错；输入空名或 `未收纳` 回车会提示错误。
@@ -124,6 +125,7 @@
 
 - tab 顺序为 `学习`、`工作`、`未收纳`；非当前合集为细下划线，当前合集为粗体+下划线。
 - 卡片信息完整（`学习示例`/`工作示例` 的标签为 `示例`）；列表按修改时间倒序。
+- `/` 搜索结果页顶部显示 `搜索：<词> · N 篇匹配`，卡片显示标题、相对路径和首行命中 `L行号: 片段`；`Enter` 打开的阅读器定位在首个命中行附近；结果页 `e`/`/`/`Esc` 行为如操作所述，`q` 同样返回原列表。
 - 阅读器里 Markdown 与 Python 代码块都有语法高亮，双链高亮优先，底部显示链接总数；`q`/`Esc` 回列表时仍停在原合集和原笔记。
 - `n` 新建的笔记文件名按标题清洗（空格变 `-`、重名自动加 `-2`），当前合集 tab 下的文件开头有 `@property collection="<合集>"`，`未收纳` tab 下只有 `# 标题`；只生成标题骨架，正文用 nvim 写；空标题会提示不能为空。
 - `c` 创建的空合集保存在库根 `.notee-collections.json`，没有笔记也保留并在重开后出现；同名合集不会重复创建；空合集里 `n` 新建的笔记归入该合集。
@@ -183,6 +185,7 @@
 - [ ] 再新起一行写 `@py` 但不写 `@end`，观察报错；然后删掉这一行。
 - [ ] 把光标移到一行 `@property` 的 `@` 附近按 `K`；把光标移到 [[guide]] 上按 `K`。
 - [ ] 新起一行输入 `@` 等补全（或按 `<C-Space>`），选 `property` 后按空格，再按 `<C-Space>` 补全 `collection`，输入 `=` 补全值 `学习`。
+- [ ] 在 `@property ` 后补全时确认除了 `collection`/`tag` 还有本库出现过的 `priority`、`status`；输入 `status="` 看值补全 `todo`/`doing`/`done`；在 `@query q = ` 后补全自定义属性键并输入 `priority>=` 看值补全，`sort=` 后除了六种内置排序还有 `priority`/`-priority`/`status`/`-status`。
 - [ ] 在文末写 `@input greeting="hi"` 和一个 `@py ... @end` 块，在块里输入 `greeting.` 等 Python 补全弹出，打 `up` 后按 `Tab` 接受 `upper`。
 - [ ] 在块里写 `print(greeting.`（或停在 `greeting` 上按 `K`）看 Python hover；再写 `def helper(x: int) -> str:` 和 `print(helper("bad"))`，观察报错后把 `"bad"` 改成 `1`。
 - [ ] 把光标放在 `@py` 块内新起一行的空行上按 `<C-Space>`，确认也能弹 Python 补全；回到普通正文行输入 `greeting.`，确认不弹补全。
@@ -192,14 +195,44 @@
 - 改成 `@propery` 后立刻出现红色诊断（来源 `notee`），提示未知指令 `@propery`；改回 `@property` 后诊断立刻消失，不用保存文件。
 - `@py` 缺 `@end` 时在 `@py` 那行提示 unclosed `@py`（同样的实时诊断）。
 - `K` 在指令上显示该指令的语法说明；在双链上显示目标笔记（`guide.md`）的路径/标题（断链会说明目标不存在）。
-- 补全菜单给出指令名、`collection`/`tag` 键和当前库里的合集名；`[[...]]` 的候选补全仍是原来的 blink 来源。
+- 补全菜单给出指令名、`collection`/`tag`/自定义属性键（`priority`/`status`）和当前库里的合集/标签/属性值（顺序来自库根 `.notee-properties.json`）；`[[...]]` 的候选补全仍是原来的 blink 来源。
 - `@py` 里 `greeting.` 弹出 Python 方法补全，`Tab` 后写成 `greeting.upper()`；hover 显示 `(variable) greeting: str`；在 `greeting` 上按 `gd` 跳到 `@input greeting="hi"` 那一行；`@py` 里的类型错误实时标出（来源 `basedpyright`），改成 `1` 后立刻消失；普通正文里不弹 Python 补全。
 - `@py` 缺 `@end` 时块内仍可补全；若没装 basedpyright/pyright，会提示一次「未找到 Python 语言服务器」，NoteE 的诊断/hover/补全照常。
 - 诊断同时检查 NoteE 指令语法和 `@py` 里的 Python（basedpyright basic）；`:ck`/`:ce` 仍做整篇编译检查。
 
+## 自定义属性与全文搜索用例
+
+### 用例 11：自定义属性、@query 条件与 notee search
+
+**操作**
+
+- [ ] 终端运行 `notee inspect ~/notee-playground/学习示例.md`：确认输出里有 `properties:` 和 `priority=P2 status=doing`；加 `--json` 看 `properties` 对象。
+- [ ] 运行 `notee search 示例 --root ~/notee-playground`：看 grep 风格输出；再分别试 `notee search 示例 --property status=doing --root ~/notee-playground`、`notee search 示例 --collection 学习 --tag 示例 --root ~/notee-playground`、`notee search '示例|手册' --regex --root ~/notee-playground`、`notee search 示例 --limit 1 --root ~/notee-playground`。
+- [ ] 在任意目录运行 `notee search 示例`（不带 `--root`）：默认搜所有已登记工作区。
+- [ ] 新建一篇笔记（可放在本库根），写：
+
+  ```text
+  # 属性查询演示
+  @property collection="学习" status="doing" priority="P1"
+  @query q = collection="学习" status!="done" priority>="P2" sort=-priority
+  @py
+  for note in q:
+      print(note["title"], note["properties"])
+  @end
+  ```
+
+  然后 `notee run 那篇笔记.md`。
+- [ ] 改本库 `.notee-properties.json` 里 `priority` 的顺序（或删掉文件再 `notee search`/`notee run`），观察结果变化；再改回原样。写一个非法配置（例如 `{"version":1,"orders":{"sort":["a"]}}`）看加载报错，然后恢复。
+
+**预期**
+
+- `notee search` 字面模式空格分词、全部命中且不区分大小写；`--regex` 整条作为不区分大小写的多行正则（`^`/`$` 匹配行首尾）；`--property` 精确匹配且可重复（AND），`--collection`/`--tag` 同标志内 OR、标志间 AND；`--limit` 截断并提示总篇数；无结果显示 `（没有匹配的笔记）`；`--json` 给出 `query`/`regex`/`results`/`warnings`（单库带 `root`，多库带 `roots` 且每条结果带 `root`）。
+- `@query` 的属性条件 `!=`/`>`/`>=` 按字符串精确比较或 `.notee-properties.json` 的声明顺序比较；缺该属性的笔记不匹配（含 `!=`）；`sort=-priority` 按声明顺序倒序，没有 `priority` 的笔记排最后；注入结果每项有 `properties` 字典。
+- 把 `.notee-properties.json` 删掉后，数字仍按数字比较、其余按字符串；`"sort"` 是保留键，配置里声明它会让加载直接报错（TUI/查询等读库操作失败），不会悄悄忽略。
+
 ## 重置用例
 
-### 用例 11：恢复 playground 初始内容
+### 用例 12：恢复 playground 初始内容
 
 **操作**
 

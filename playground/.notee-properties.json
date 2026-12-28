@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "orders": {
+    "priority": ["P3", "P2", "P1"],
+    "status": ["todo", "doing", "done"]
+  }
+}
