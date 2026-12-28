@@ -439,19 +439,18 @@ local function paint_python_block(buf, block, wrapper)
   end
 end
 
-local function apply(buf)
-  if not vim.api.nvim_buf_is_valid(buf) then
-    return
-  end
-  vim.api.nvim_buf_clear_namespace(buf, ns, 0, -1)
-  local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
-  local wrapper = make_style_resolver()
-
+-- Scan NoteE structure with the same rules as the Rust parser. Returns:
+--   * directives: rows starting with a column-0 `@` outside fences/`@py`
+--     (including the `@py` and `@end` lines themselves),
+--   * blocks: `@py` bodies with their rows/raw lines/offsets, and
+--   * py_rows: a 0-based row set for lines that belong to a `@py` body.
+local function scan(lines)
   local fence = nil
   local in_py = false
   local directives = {}
   local block = nil
   local blocks = {}
+  local py_rows = {}
   for row = 0, #lines - 1 do
     local raw = lines[row + 1]
     local line, off = strip_bom(raw, row)
@@ -464,6 +463,7 @@ local function apply(buf)
         end
         table.insert(directives, { row = row, raw = raw })
       else
+        py_rows[row] = true
         table.insert(block.rows, row)
         table.insert(block.raws, raw)
         table.insert(block.offs, off)
@@ -489,11 +489,36 @@ local function apply(buf)
   if block then
     table.insert(blocks, block)
   end
+  return {
+    directives = directives,
+    blocks = blocks,
+    py_rows = py_rows,
+  }
+end
 
-  for _, item in ipairs(directives) do
+-- 0-based row set of lines inside NoteE `@py` bodies (excluding `@py`/`@end`).
+function M.py_rows(buf)
+  buf = buf or vim.api.nvim_get_current_buf()
+  if not vim.api.nvim_buf_is_valid(buf) then
+    return {}
+  end
+  local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+  return scan(lines).py_rows
+end
+
+local function apply(buf)
+  if not vim.api.nvim_buf_is_valid(buf) then
+    return
+  end
+  vim.api.nvim_buf_clear_namespace(buf, ns, 0, -1)
+  local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+  local wrapper = make_style_resolver()
+  local structure = scan(lines)
+
+  for _, item in ipairs(structure.directives) do
     paint_directive(buf, item.row, item.raw, wrapper)
   end
-  for _, item in ipairs(blocks) do
+  for _, item in ipairs(structure.blocks) do
     paint_python_block(buf, item, wrapper)
   end
 end

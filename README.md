@@ -27,7 +27,7 @@ NoteE 是一个以本地 Markdown 库为中心的轻量工作台：
 - **不依赖桌面环境或终端模拟器**：NoteE 不调用窗口管理器/桌面环境的接口，也不硬编码某个终端模拟器；`tui`、`quick`、`daemon` 只要求普通 Linux 终端。`quick` 使用 `nvim`（`NOTEE_NVIM` 可覆盖）。桌面快捷键和浮窗规则由用户在自己的桌面环境里用惯用的终端包一层，属于可选集成，不是运行依赖。
 - **输出用临时文件捕获，不走管道**：笔记里的 `subprocess.Popen(...)` 即使启动了继承 stdout/stderr 的后台进程，Python 主体退出后 `notee run` 也会正常返回，不会被占用管道的孙进程卡住；除超时外不会主动清理这类后台进程。
 - **桌面通知**：`@trigger` 和 `notee remind` 通过 `notify-send`（libnotify）发通知，需要系统有 `notify-send` 和正在运行的通知服务（Noctalia 等）；缺失时 `@trigger` 静默跳过（`notee run --notify` 会提示失败），`remind` 不吞提醒而是下一分钟重试并告警。通知内容会发到桌面，锁屏时也可能显示，提醒内容属于个人数据。
-- **nvim 插件**需要 Neovim 0.10+（使用 `vim.system`），并且 `notee` 在 PATH 中；双链补全依赖 blink.cmp，没装时插件不会接管插入模式键位；marksman 是可选的，误报过滤兼容层可用 `setup({ marksman_filter = false })` 关闭。库内笔记的实时语法检查由插件自动启动的 `notee lsp`（同一个二进制，无额外依赖）提供，可用 `setup({ lsp = false })` 关闭。**`@py` 的 Python 补全、hover、跳转和实时诊断**由 `notee lsp` 内部代理 basedpyright（优先探测 `basedpyright-langserver`，其次 `pyright-langserver`；`uv tool install basedpyright` 一条命令装好）；没装时保持原有 NoteE 功能并提示一次，可用 `NOTEE_PY_LSP` 覆盖命令或设为空串禁用。`@py` 语法高亮用 Python treesitter（缺 parser/query 时自动降级只高亮指令）；如果用了 render-markdown 一类的渲染插件，请把它渲染视图的 `conceallevel` 设为 2（`win_options = { conceallevel = { rendered = 2 } }`），`conceallevel=3` 会隐藏被还原的括号/下划线等字符。
+- **nvim 插件**需要 Neovim 0.10+（使用 `vim.system`），并且 `notee` 在 PATH 中；双链补全依赖 blink.cmp，没装时插件不会接管插入模式键位；marksman 是可选的，误报过滤兼容层可用 `setup({ marksman_filter = false })` 关闭。库内笔记的实时语法检查由插件自动启动的 `notee lsp`（同一个二进制，无额外依赖）提供，可用 `setup({ lsp = false })` 关闭。**`@py` 的 Python 补全、hover、跳转和实时诊断**由 `notee lsp` 内部代理 basedpyright（优先探测 `basedpyright-langserver`，其次 `pyright-langserver`；`uv tool install basedpyright` 一条命令装好）；没装时保持原有 NoteE 功能并提示一次，可用 `NOTEE_PY_LSP` 覆盖命令或设为空串禁用。`@py` 语法高亮用 Python treesitter（缺 parser/query 时自动降级只高亮指令）；如果用了 render-markdown 一类的渲染插件，请把它渲染视图的 `conceallevel` 设为 2（`win_options = { conceallevel = { rendered = 2 } }`），`conceallevel=3` 会隐藏被还原的括号/下划线等字符，并挂上 `custom_handlers = require("notee.markdown").custom_handlers()` 避免 `@py` 块内顶格 `#` 被当成标题。
 - **笔记库索引缓存**在 `.state/vault-index.json`，由 Rust 核心统一解析；按文件大小 + mtime + ctime（Unix）校验，删除、损坏或版本过旧会自动重建，缓存写入失败不影响笔记库读取。万一在保留 mtime 的备份/恢复或粗粒度时间戳介质上遇到陈旧结果，删掉该文件即可重建。
 
 ```bash
@@ -291,6 +291,7 @@ cd ~/notee-playground && nvim welcome.md
 - 库内笔记自动附加 NoteE 感知高亮（不依赖 LSP）：第 0 列 `@` 指令行（`@property`/`@trigger`/`@py`/`@end` 等）标出指令名（`NoteeDirective`，默认链到 `Keyword`）、双引号字符串（`NoteeString`，链到 `String`）和数字（`NoteeNumber`，链到 `Number`）；`@py ... @end` 块内把代码交给 Python treesitter 着色（关键字/字符串/注释/数字/内建/函数调用等，`hl_group` 走 `@capture.python` 回退），不执行、不依赖 LSP。
 - 按 Rust 解析器的结构规则扫描 buffer：指令只在第 0 列且不看 fence/`@py` 块内部，`\@` 不算指令，fence 最多 3 个前导空格，`@end` 行尾允许空白，未闭合的 `@py` 一直吃到文件末尾；`@py` 代码里被 markdown_inline 误当链接/代码段/强调的字符（`[str(health), "--no-color"]` 等）用去重后的 Python 捕获覆盖颜色，并用 `conceal = false` 还原被隐藏的括号/反引号/下划线/`_` 等字符；所有高亮优先级低于诊断（150），LSP 错误下划线和虚拟文本照常显示。颜色通过 `nocombine` 包装组随 `ColorScheme` 刷新。
 - 刷新：`TextChanged`/`TextChangedI` 60ms 防抖，`InsertLeave`/`BufWritePost`/`BufReadPost` 立即刷新，buffer 关闭时清理定时器；没有 Python treesitter parser/query 时静默降级为只高亮指令行。`render-markdown.nvim` 等渲染插件需把渲染时的 `conceallevel` 设为 2（`win_options = { conceallevel = { rendered = 2 } }`），否则 `conceallevel=3` 会隐藏上述还原字符。
+- 用 `render-markdown.nvim` 时，再在插件 `opts` 里挂上 `opts.custom_handlers = require("notee.markdown").custom_handlers()`：它复用内置 markdown 节点渲染，但跳过落在 `@py ... @end` 块内的 heading 节点，避免顶格 `# 注释` 被画成 Markdown 标题（边框、背景带、`#` 图标）；普通标题和其他节点渲染不变。没装 render-markdown 时该模块是无操作，不影响其他功能。
 
 **实时语法检查（LSP）**
 
@@ -360,7 +361,7 @@ cd ~/notee-playground && nvim welcome.md
 - **2026-12-28 并发与崩溃恢复（已完成）**：合集清单读写加锁；连续 daemon 每个库独立线程 tick（慢笔记不拖慢其他库或提醒）；Python LSP 崩溃自动重启（有上限）；daemon 锁竞争测试改为确定性握手。
 - **2026-12-28 nvim `:NoteeSearch`（已完成）**：在当前库调用 `notee search --json` 并把命中显示为悬浮结果列表（`路径:行号 片段`，仅元数据命中标 `(匹配标题/文件名)`，`j/k`、`<CR>` 跳到命中行、`q` 关闭）同时写入 quickfix；支持 `--regex`/`--collection`/`--tag`/`--property`/`--limit` 与无参数输入提示；抽出 nvim 浮窗/跳转公共工具 `ui.lua` 供 links/search 共用。
 - **2026-12-28 nvim 浮窗视觉与 `:ns` 简写（已完成）**：浮窗支持分段高亮（`NoteePath`/`NoteeLine`/`NoteeMatch`/`NoteeMeta`/`NoteeWarning`/`NoteeHeading`/`NoteeCollection` 等）；搜索、链接统计、反向链接浮窗和 `:ce` 输出面板加上配色与可见的选中行；`:NoteeSearch` 增加 buffer-local 简写 `:ns`（支持带参数）。
-- **2026-12-29 nvim/TUI 语法高亮一致性（已完成）**：nvim 新增 NoteE 感知高亮（`@` 指令名/双引号字符串/数字 + `@py` 块 Python treesitter 捕获，按去重区间覆盖 markdown_inline 误判，`conceal=false` 还原被隐藏字符，优先级压在诊断之下）；render-markdown 渲染视图 `conceallevel` 改为 2；TUI 对齐扫描规则与配色角色（指令行、统一标题、引用、Python 关键字/常量/内建与类型/函数调用/跨行三引号字符串/注释）；新增 `nvim/tests/syntax_headless.lua` 并接入 `scripts/check.sh`。
+- **2026-12-29 nvim/TUI 语法高亮一致性（已完成）**：nvim 新增 NoteE 感知高亮（`@` 指令名/双引号字符串/数字 + `@py` 块 Python treesitter 捕获，按去重区间覆盖 markdown_inline 误判，`conceal=false` 还原被隐藏字符，优先级压在诊断之下）；render-markdown 渲染视图 `conceallevel` 改为 2，并新增 `notee.markdown` 的 `custom_handlers.markdown` 跳过 `@py` 块内 heading 渲染；TUI 对齐扫描规则与配色角色（指令行、统一标题、引用、Python 关键字/常量/内建与类型/函数调用/跨行三引号字符串/注释）；新增 `nvim/tests/syntax_headless.lua` 并接入 `scripts/check.sh`。
 - 更后面：AI CLI 会话协议、SQLite 缓存等。
 
 ## 开发

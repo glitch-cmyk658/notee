@@ -352,6 +352,105 @@ for _, name in ipairs(new_tokens) do
 end
 check(found_number, "edited directive number gets highlighted after debounce")
 
+-- py_rows mirrors the @py structure used by the markdown integration.
+local current_lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+local function current_row_of(needle)
+  for index, line in ipairs(current_lines) do
+    if line == needle then
+      return index - 1
+    end
+  end
+  for index, line in ipairs(current_lines) do
+    if line:find(needle, 1, true) then
+      return index - 1
+    end
+  end
+  error("buffer line not found: " .. needle)
+end
+local py_open_row = current_row_of("@py")
+local py_end_row = current_row_of("@end")
+local py_comment_row = current_row_of("# 注释")
+local indented_py_row = current_row_of("  @py")
+local py_rows = syntax.py_rows(buf)
+check(py_rows[py_open_row] == nil, "py_rows excludes the @py line")
+check(py_rows[py_open_row + 1] == true, "py_rows includes @py body rows")
+check(py_rows[py_comment_row] == true, "py_rows includes column-0 comment rows")
+check(py_rows[py_end_row] == nil, "py_rows excludes the @end line")
+check(py_rows[escaped_row] == nil, "py_rows excludes directive rows")
+check(py_rows[indented_py_row] == nil, "py_rows ignores indented @py")
+check(py_rows[current_row_of("tail = 1")] == true, "py_rows includes unclosed @py tail")
+
+-- render-markdown handler: no render-markdown installed -> graceful no-op.
+local handlers = require("notee.markdown").custom_handlers()
+check(type(handlers.markdown.parse) == "function", "custom_handlers exposes markdown.parse")
+local no_plugin = require("notee.markdown").parse({ buf = buf })
+check(type(no_plugin) == "table" and #no_plugin == 0, "markdown handler degrades without render-markdown")
+
+-- render-markdown handler with mocked internals: skips headings inside @py.
+do
+  local mocked = {}
+  local function inject(name, mod)
+    mocked[name] = package.loaded[name]
+    package.loaded[name] = mod
+  end
+  local calls = {}
+  local heading_row = current_row_of("# 标题")
+  local function fake_render(name)
+    return {
+      execute = function(_, _, _, node)
+        calls[#calls + 1] = ("%s:%d"):format(name, node.start_row)
+      end,
+    }
+  end
+  inject("render-markdown.request.context", {
+    get = function()
+      return {
+        view = {
+          nodes = function(_, _, _, cb)
+            cb("heading", { start_row = py_comment_row })
+            cb("heading", { start_row = heading_row })
+            cb("paragraph", { start_row = 4 })
+          end,
+        },
+      }
+    end,
+  })
+  local rendered_marks = { { start_row = heading_row } }
+  inject("render-markdown.lib.marks", {
+    new = function()
+      return {
+        get = function()
+          return rendered_marks
+        end,
+      }
+    end,
+  })
+  inject("render-markdown.core.ts", {
+    parse = function()
+      return {}
+    end,
+  })
+  for _, name in ipairs({ "code", "dash", "document", "heading", "list", "paragraph", "quote", "section", "table" }) do
+    inject("render-markdown.render.markdown." .. name, fake_render(name))
+  end
+  inject("render-markdown.render.common.footnote", fake_render("footnote"))
+
+  package.loaded["notee.markdown"] = nil
+  local md = require("notee.markdown")
+  local marks = md.parse({ buf = buf })
+  check(marks == rendered_marks, "markdown handler returns builtin renderer marks")
+  local seen = table.concat(calls, ",")
+  check(not seen:find("heading:" .. py_comment_row, 1, true), "markdown handler skips heading inside @py")
+  check(seen:find("heading:" .. heading_row, 1, true) ~= nil, "markdown handler keeps regular heading")
+  check(seen:find("paragraph:4", 1, true) ~= nil, "markdown handler keeps other captures")
+
+  for name, mod in pairs(mocked) do
+    package.loaded[name] = mod
+  end
+  package.loaded["notee.markdown"] = nil
+  require("notee.markdown")
+end
+
 vim.fn.delete(root, "rf")
 
 if #failures > 0 then
