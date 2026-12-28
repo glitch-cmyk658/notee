@@ -1,6 +1,6 @@
 # 欢迎体验 NoteE
 
-这是独立的体验库（根目录有 `.notee`），**里面的东西可以随便改、随便新建**，坏了也不影响主库 `~/notes`。下面按用例逐条列出「操作 / 预期」，建议在库根用 `nvim welcome.md` 从上往下试；`:ce`、`:ck`、`:co`、`:links`、`:NoteeSearch` 都在库内笔记里执行。
+这是独立的体验库（根目录有 `.notee`），**里面的东西可以随便改、随便新建**，坏了也不影响主库 `~/notes`。下面按用例逐条列出「操作 / 预期」，建议在库根用 `nvim welcome.md` 从上往下试；`:ce`、`:ck`、`:co`、`:links`、`:NoteeSearch`（简写 `:ns`）都在库内笔记里执行。
 
 ## 双链跳转用例
 
@@ -209,7 +209,7 @@
 - [ ] 终端运行 `notee inspect ~/notee-playground/学习示例.md`：确认输出里有 `properties:` 和 `priority=P2 status=doing`；加 `--json` 看 `properties` 对象。
 - [ ] 运行 `notee search 示例 --root ~/notee-playground`：看 grep 风格输出；再分别试 `notee search 示例 --property status=doing --root ~/notee-playground`、`notee search 示例 --collection 学习 --tag 示例 --root ~/notee-playground`、`notee search '示例|手册' --regex --root ~/notee-playground`、`notee search 示例 --limit 1 --root ~/notee-playground`。
 - [ ] 在任意目录运行 `notee search 示例`（不带 `--root`）：默认搜所有已登记工作区。
-- [ ] 在库内笔记（如本页）执行 `:NoteeSearch 示例`：看悬浮结果列表；用 `j`/`k` 选一条按 `<CR>` 跳到命中行，浮窗关闭；再试 `:NoteeSearch --collection 学习 示例`、`:NoteeSearch --regex 示例` 看过滤效果；执行不带查询词的 `:NoteeSearch` 看输入提示（`Esc` 取消）；`q` 关闭浮窗。再执行 `:copen` 查看同时写入的 quickfix。
+- [ ] 在库内笔记（如本页）执行 `:NoteeSearch 示例` 或简写 `:ns 示例`：看悬浮结果列表（路径/行号/命中词/提示有不同配色，选中行高亮）；用 `j`/`k` 选一条按 `<CR>` 跳到命中行，浮窗关闭；再试 `:ns --collection 学习 示例`、`:NoteeSearch --regex 示例` 看过滤效果；执行不带查询词的 `:NoteeSearch` 或 `:ns` 看输入提示（`Esc` 取消）；`q` 关闭浮窗。再执行 `:copen` 查看同时写入的 quickfix。
 - [ ] 新建一篇笔记（可放在本库根），写：
 
   ```text
@@ -228,7 +228,7 @@
 **预期**
 
 - `notee search` 字面模式空格分词、全部命中且不区分大小写；`--regex` 整条作为不区分大小写的多行正则（`^`/`$` 匹配行首尾）；`--property` 精确匹配且可重复（AND），`--collection`/`--tag` 同标志内 OR、标志间 AND；`--limit` 截断并提示总篇数；无结果显示 `（没有匹配的笔记）`；`--json` 给出 `query`/`regex`/`results`/`warnings`（单库带 `root`，多库带 `roots` 且每条结果带 `root`）。
-- `:NoteeSearch` 只在当前笔记库内搜索，悬浮结果每行显示 `相对路径:行号  片段`（只有标题/文件名/元数据命中时显示 `(匹配标题/文件名)`）；`<CR>` 跳到对应笔记的命中行并关闭浮窗，`q`/`Esc` 关闭；同样的命中写入标题为 `NoteE: search <查询>` 的 quickfix，可用 `:cnext`/`:copen` 导航，`:co` 一并清掉。
+- `:NoteeSearch`（简写 `:ns`，可带参数）只在当前笔记库内搜索，悬浮结果每行显示 `相对路径:行号  片段`（只有标题/文件名/元数据命中时显示 `(匹配标题/文件名)`，字面查询会在片段里高亮查询词）；`<CR>` 跳到对应笔记的命中行并关闭浮窗，`q`/`Esc` 关闭；同样的命中写入标题为 `NoteE: search <查询>` 的 quickfix，可用 `:cnext`/`:copen` 导航，`:co` 一并清掉。
 - `@query` 的属性条件 `!=`/`>`/`>=` 按字符串精确比较或 `.notee-properties.json` 的声明顺序比较；缺该属性的笔记不匹配（含 `!=`）；`sort=-priority` 按声明顺序倒序，没有 `priority` 的笔记排最后；注入结果每项有 `properties` 字典。
 - 把 `.notee-properties.json` 删掉后，数字仍按数字比较、其余按字符串；`"sort"` 是保留键，配置里声明它会让加载直接报错（TUI/查询等读库操作失败），不会悄悄忽略。
 

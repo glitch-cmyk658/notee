@@ -253,6 +253,19 @@ for _, win in ipairs(vim.api.nvim_list_wins()) do
 end
 check(bl_win ~= nil, "backlinks window found")
 if bl_win then
+    local bl_buf = vim.api.nvim_win_get_buf(bl_win)
+    local float_ns = vim.api.nvim_get_namespaces()["notee_float"]
+    local bl_marks = float_ns
+        and vim.api.nvim_buf_get_extmarks(bl_buf, float_ns, 0, -1, { details = true })
+        or {}
+    local bl_hls = {}
+    for _, m in ipairs(bl_marks) do
+        bl_hls[m[4].hl_group] = true
+    end
+    check(float_ns ~= nil, "notee_float namespace exists")
+    check(bl_hls["NoteePath"] == true, "backlinks highlight paths")
+    check(bl_hls["NoteeLine"] == true, "backlinks highlight line numbers")
+    check(bl_hls["NoteeHint"] == true, "backlinks highlight footer hint")
     vim.api.nvim_set_current_win(bl_win)
     vim.api.nvim_win_set_cursor(bl_win, { 1, 0 })
     vim.api.nvim_feedkeys(
@@ -323,8 +336,10 @@ vim.cmd("edit " .. vim.fn.fnameescape(root2 .. "/a.md"))
 buf = current_buf()
 check(links.open_stats(buf) == true, "open_stats returns true")
 local stats_lines = nil
+local stats_win = nil
 for _, win in ipairs(vim.api.nvim_list_wins()) do
     if vim.api.nvim_win_get_config(win).relative ~= "" then
+        stats_win = win
         stats_lines = vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(win), 0, -1, false)
     end
 end
@@ -334,6 +349,27 @@ check(stats_text:find("学习", 1, true) ~= nil, "stats float shows collection")
 check(stats_text:find("a.md:4", 1, true) ~= nil, "stats float lists broken link source")
 check(stats_text:find("解析警告", 1, true) ~= nil, "stats float shows warnings section: " .. stats_text)
 check(stats_text:find("broken.md", 1, true) ~= nil, "stats float lists skipped note: " .. stats_text)
+if stats_win then
+    local float_ns = vim.api.nvim_get_namespaces()["notee_float"]
+    local stats_marks = float_ns
+        and vim.api.nvim_buf_get_extmarks(
+            vim.api.nvim_win_get_buf(stats_win),
+            float_ns,
+            0,
+            -1,
+            { details = true }
+        )
+        or {}
+    local stats_hls = {}
+    for _, m in ipairs(stats_marks) do
+        stats_hls[m[4].hl_group] = true
+    end
+    check(stats_hls["NoteeHeading"] == true, "stats highlight section headings")
+    check(stats_hls["NoteeCollection"] == true, "stats highlight collection names")
+    check(stats_hls["NoteeLinkBroken"] == true, "stats highlight broken links")
+    check(stats_hls["NoteeWarning"] == true, "stats highlight parse warnings")
+    check(stats_hls["NoteeHint"] == true, "stats highlight footer hint")
+end
 vim.fn.delete(root2, "rf")
 
 -- Full-text search picker (`:NoteeSearch`): uses the Rust CLI for the current vault.
@@ -376,6 +412,26 @@ check(s_text:find("alpha.md:4", 1, true) ~= nil, "search lists alpha match: " ..
 check(s_text:find("beta.md:1", 1, true) ~= nil, "search lists beta match")
 check(s_text:find("delta.md:2", 1, true) ~= nil, "search lists delta match")
 check(s_text:find("j/k", 1, true) ~= nil, "search float shows footer hint")
+if s_win then
+    local float_ns = vim.api.nvim_get_namespaces()["notee_float"]
+    local s_marks = float_ns
+        and vim.api.nvim_buf_get_extmarks(
+            vim.api.nvim_win_get_buf(s_win),
+            float_ns,
+            0,
+            -1,
+            { details = true }
+        )
+        or {}
+    local s_hls = {}
+    for _, m in ipairs(s_marks) do
+        s_hls[m[4].hl_group] = true
+    end
+    check(s_hls["NoteePath"] == true, "search highlight paths")
+    check(s_hls["NoteeLine"] == true, "search highlight line numbers")
+    check(s_hls["NoteeMatch"] == true, "search highlight matched words")
+    check(s_hls["NoteeHint"] == true, "search highlight footer hint")
+end
 local qf = vim.fn.getqflist({ title = 1, items = 1 })
 check(
     type(qf.title) == "string" and qf.title == "NoteE: search Beta",
@@ -414,6 +470,23 @@ check(
     s_text:find("meta.md  (匹配标题/文件名)", 1, true) ~= nil,
     "meta-only search row: " .. s_text
 )
+if s_win then
+    local float_ns = vim.api.nvim_get_namespaces()["notee_float"]
+    local meta_marks = vim.api.nvim_buf_get_extmarks(
+        vim.api.nvim_win_get_buf(s_win),
+        float_ns,
+        0,
+        -1,
+        { details = true }
+    )
+    local has_meta = false
+    for _, m in ipairs(meta_marks) do
+        if m[4].hl_group == "NoteeMeta" then
+            has_meta = true
+        end
+    end
+    check(has_meta, "meta-only search row is dimmed")
+end
 qf = vim.fn.getqflist({ title = 1, items = 1 })
 check(#(qf.items or {}) == 1, "meta-only search sets one quickfix entry")
 if s_win then
@@ -472,6 +545,22 @@ if s_win then
     vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("q", true, false, true), "mx", false)
 end
 check(find_float() == nil, ":NoteeSearch float closes with q")
+
+-- `:ns` is the buffer-local abbreviation for `:NoteeSearch` (args allowed).
+vim.cmd("edit " .. vim.fn.fnameescape(alpha))
+vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(":ns Beta<CR>", true, false, true), "mx", false)
+vim.wait(1500, function()
+    return find_float() ~= nil
+end, 20)
+s_win = find_float()
+s_text = s_win and float_text(s_win) or ""
+check(s_win ~= nil, ":ns abbreviation opens search float")
+check(s_text:find("alpha.md:4", 1, true) ~= nil, ":ns forwards query words: " .. s_text)
+if s_win then
+    vim.api.nvim_set_current_win(s_win)
+    vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("q", true, false, true), "mx", false)
+end
+check(find_float() == nil, ":ns search float closes with q")
 -- Force a rebuild of the link index after adding meta.md for later tests.
 links.invalidate()
 

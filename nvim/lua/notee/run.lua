@@ -86,13 +86,27 @@ local function show_output(lines, header_hl)
   vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
   vim.bo[buf].modifiable = false
   vim.api.nvim_buf_clear_namespace(buf, ns, 0, -1)
-  if #lines[1] > 0 then
-    vim.api.nvim_buf_set_extmark(buf, ns, 0, 0, {
-      end_row = 0,
-      end_col = #lines[1],
-      hl_group = header_hl,
-      priority = 10,
-    })
+  local function mark(row, hl)
+    local line = lines[row + 1]
+    if line and #line > 0 then
+      vim.api.nvim_buf_set_extmark(buf, ns, row, 0, {
+        end_row = row,
+        end_col = #line,
+        hl_group = hl,
+        priority = 10,
+      })
+    end
+  end
+  mark(0, header_hl)
+  for i = 2, #lines do
+    local line = lines[i]
+    if line:match("^%-%- ") then
+      mark(i - 1, "NoteeHeading")
+    elseif line:match("^notee: ") then
+      mark(i - 1, "NoteeErr")
+    elseif line == "(no output)" then
+      mark(i - 1, "NoteeMeta")
+    end
   end
   local src_win = vim.api.nvim_get_current_win()
   local win = output.win

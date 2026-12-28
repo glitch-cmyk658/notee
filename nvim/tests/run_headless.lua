@@ -64,8 +64,9 @@ end)
 check(
   abbrevs:find("NoteeRun", 1, true) ~= nil
     and abbrevs:find("NoteeCheck", 1, true) ~= nil
-    and abbrevs:find("NoteeClear", 1, true) ~= nil,
-  "buffer-local command abbreviations ce/ck/co are registered"
+    and abbrevs:find("NoteeClear", 1, true) ~= nil
+    and abbrevs:find("NoteeSearch", 1, true) ~= nil,
+  "buffer-local command abbreviations ce/ck/co/ns are registered"
 )
 
 -- @input parsing is delegated to `notee inspect --json` (Rust is the single
@@ -150,6 +151,21 @@ check(
 )
 check(output_text():find("NoteE run · FAILED", 1, true) ~= nil, "failure header present")
 check(vim.api.nvim_get_current_win() == note_win, "focus still on original note window")
+-- Output panel colors the header and section/diagnostic lines.
+local out_ns = vim.api.nvim_get_namespaces()["notee_output"]
+local failed_buf = find_output()
+local out_marks = failed_buf
+    and out_ns
+    and vim.api.nvim_buf_is_valid(failed_buf)
+    and vim.api.nvim_buf_get_extmarks(failed_buf, out_ns, 0, -1, { details = true })
+    or {}
+local out_hls = {}
+for _, m in ipairs(out_marks) do
+  out_hls[m[4].hl_group] = true
+end
+check(out_hls["NoteeOutputErr"] == true, "failed output header uses NoteeOutputErr")
+check(out_hls["NoteeHeading"] == true, "output section labels use NoteeHeading")
+check(out_hls["NoteeErr"] == true, "output error line uses NoteeErr")
 
 vim.fn.delete(root, "rf")
 

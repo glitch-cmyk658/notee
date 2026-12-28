@@ -41,6 +41,17 @@ local function set_highlights()
     "NoteeLinkBroken:DiagnosticWarn",
     "NoteeOutputOk:DiagnosticOk",
     "NoteeOutputErr:DiagnosticError",
+    "NoteePath:Directory",
+    "NoteeLine:Number",
+    "NoteeMatch:Search",
+    "NoteeMeta:Comment",
+    "NoteeHint:Comment",
+    "NoteeHeading:Title",
+    "NoteeCollection:Function",
+    "NoteeWarning:DiagnosticWarn",
+    "NoteeNumber:Number",
+    "NoteeOk:DiagnosticOk",
+    "NoteeErr:DiagnosticError",
   }) do
     local group, link = pair:match("^(.-):(.*)$")
     vim.api.nvim_set_hl(0, group, { link = link, default = true })
@@ -198,8 +209,14 @@ function M.attach(buf)
   vim.b[buf].notee_attached, vim.b[buf].notee_root = true, root
   if M.config.keymaps then
     vim.api.nvim_buf_call(buf, function()
-      for lhs, rhs in pairs({ ce = "NoteeRun", ck = "NoteeCheck", co = "NoteeClear", links = "NoteeLinks" }) do
-        vim.cmd(("cnoreabbrev <buffer> <expr> %s (getcmdtype() == ':' && getcmdline() ==# '%s') ? '%s' : '%s'"):format(lhs, lhs, rhs, lhs))
+      for lhs, rhs in pairs({
+        ce = "NoteeRun",
+        ck = "NoteeCheck",
+        co = "NoteeClear",
+        links = "NoteeLinks",
+        ns = "NoteeSearch",
+      }) do
+        vim.cmd(("cnoreabbrev <buffer> <expr> %s (getcmdtype() == ':' && getcmdline() =~# '^%s\\%%([[:space:]].*\\)\\?$') ? '%s' : '%s'"):format(lhs, lhs, rhs, lhs))
       end
     end)
     M.apply_keymaps(buf)

@@ -349,6 +349,38 @@ local function cname(c)
   return c.name == "" and "（未收纳）" or c.name
 end
 
+local function stat_summary(items)
+  local parts = {}
+  for i, item in ipairs(items) do
+    if i > 1 then
+      parts[#parts + 1] = { " · ", "NoteeHint" }
+    end
+    parts[#parts + 1] = { item[1] .. " ", "NoteeMeta" }
+    parts[#parts + 1] = { tostring(item[2]), item[3] or "NoteeNumber" }
+  end
+  return parts
+end
+
+-- Split a snippet into segments, highlighting `[[wikilinks]]` inside it.
+local function wikilink_segments(text)
+  local parts, pos = {}, 1
+  while true do
+    local s, e = text:find("%[%[.-%]%]", pos)
+    if not s then
+      break
+    end
+    if s > pos then
+      parts[#parts + 1] = { text:sub(pos, s - 1) }
+    end
+    parts[#parts + 1] = { text:sub(s, e), "NoteeLink" }
+    pos = e + 1
+  end
+  if pos <= #text then
+    parts[#parts + 1] = { text:sub(pos) }
+  end
+  return #parts > 0 and parts or { text }
+end
+
 function M.open_stats(buf)
   buf = buf or vim.api.nvim_get_current_buf()
   local root = vim.b[buf].notee_root or M.find_vault(vim.api.nvim_buf_get_name(buf))
@@ -361,54 +393,88 @@ function M.open_stats(buf)
     echo("NoteE: 读取链接索引失败：" .. (err or "unknown error"), "WarningMsg")
     return false
   end
+  local bad = function(count)
+    return count > 0 and "NoteeErr" or "NoteeNumber"
+  end
   local lines = {
-    ("笔记 %d · 链接 %d · 已解析 %d · 坏链 %d · 多义 %d · 缺标题 %d · 孤儿 %d"):format(
-      stats.notes, stats.links, stats.resolved, stats.broken,
-      stats.ambiguous, stats.missing_heading, stats.orphans
-    ),
+    stat_summary({
+      { "笔记", stats.notes },
+      { "链接", stats.links },
+      { "已解析", stats.resolved, "NoteeOk" },
+      { "坏链", stats.broken, bad(stats.broken) },
+      { "多义", stats.ambiguous, bad(stats.ambiguous) },
+      { "缺标题", stats.missing_heading, bad(stats.missing_heading) },
+      { "孤儿", stats.orphans },
+    }),
     "",
-    "按合集",
+    { { "按合集", "NoteeHeading" } },
   }
   local name_width = 8
   for _, c in ipairs(stats.collections) do
     name_width = math.max(name_width, vim.fn.strdisplaywidth(cname(c)) + 2)
   end
   for _, c in ipairs(stats.collections) do
-    lines[#lines + 1] = ("  %s%d 篇   %d 链接   坏链 %d   多义 %d   缺标题 %d"):format(
-      cname(c) .. string.rep(" ", math.max(0, name_width - vim.fn.strdisplaywidth(cname(c)))),
-      c.notes, c.links, c.broken, c.ambiguous, c.missing_heading
-    )
+    lines[#lines + 1] = {
+      { "  " },
+      {
+        cname(c) .. string.rep(" ", math.max(0, name_width - vim.fn.strdisplaywidth(cname(c)))),
+        "NoteeCollection",
+      },
+      { tostring(c.notes), "NoteeNumber" },
+      { " 篇   ", "NoteeMeta" },
+      { tostring(c.links), "NoteeNumber" },
+      { " 链接   ", "NoteeMeta" },
+      { "坏链 ", "NoteeMeta" },
+      { tostring(c.broken), bad(c.broken) },
+      { "   ", "NoteeMeta" },
+      { "多义 ", "NoteeMeta" },
+      { tostring(c.ambiguous), bad(c.ambiguous) },
+      { "   ", "NoteeMeta" },
+      { "缺标题 ", "NoteeMeta" },
+      { tostring(c.missing_heading), bad(c.missing_heading) },
+    }
   end
   if #stats.collections == 0 then
-    lines[#lines + 1] = "  （空库）"
+    lines[#lines + 1] = { { "  （空库）", "NoteeMeta" } }
   end
   lines[#lines + 1] = ""
-  lines[#lines + 1] = "坏链（Enter 跳到来源行）"
+  lines[#lines + 1] = {
+    { "坏链", "NoteeHeading" },
+    { "（Enter 跳到来源行）", "NoteeHint" },
+  }
   local broken_rows = {}
   if #stats.broken_links == 0 then
-    lines[#lines + 1] = "  （没有坏链）"
+    lines[#lines + 1] = { { "  （没有坏链）", "NoteeMeta" } }
   end
   for _, entry in ipairs(stats.broken_links) do
-    lines[#lines + 1] = ("  %s:%d  [[%s]]"):format(
-      vim.fn.fnamemodify(entry.source, ":~:."), entry.line, entry.label
-    )
+    lines[#lines + 1] = {
+      { "  " },
+      { vim.fn.fnamemodify(entry.source, ":~:."), "NoteePath" },
+      { ":" .. entry.line, "NoteeLine" },
+      { "  " },
+      { "[[" .. entry.label .. "]]", "NoteeLinkBroken" },
+    }
     broken_rows[#lines] = entry
   end
   local warnings = stats.warnings or {}
   if #warnings > 0 then
     lines[#lines + 1] = ""
-    lines[#lines + 1] = ("解析警告（%d）"):format(#warnings)
+    lines[#lines + 1] = { { ("解析警告（%d）"):format(#warnings), "NoteeHeading" } }
     for _, warning in ipairs(warnings) do
-      lines[#lines + 1] = "  " .. warning
+      lines[#lines + 1] = { { "  " .. warning, "NoteeWarning" } }
     end
   end
   lines[#lines + 1] = ""
-  lines[#lines + 1] = "q / Esc 关闭"
+  lines[#lines + 1] = { { "q / Esc 关闭", "NoteeHint" } }
   close_float(backlinks)
   local s = open_float(
     (" NoteE 链接统计 · %s "):format(vim.fn.fnamemodify(root, ":~:.")),
     lines, nil, 0.8, 0.75, 110
   )
+  pcall(function()
+    vim.wo[s.win].cursorline = true
+    vim.wo[s.win].cursorlineopt = "line"
+  end)
   vim.keymap.set("n", "<CR>", function()
     local entry = broken_rows[vim.api.nvim_win_get_cursor(0)[1]]
     if entry then
@@ -444,15 +510,27 @@ function M.toggle_backlinks(buf)
   for i, b in ipairs(entries) do
     local context = trim(b.text or "")
     context = #context > 90 and (context:sub(1, 89) .. "…") or context
-    lines[i] = ("%2d. %s:%d  %s"):format(i, vim.fn.fnamemodify(b.source, ":~:."), b.line, context)
+    local parts = {
+      { ("%2d. "):format(i), "NoteeHint" },
+      { vim.fn.fnamemodify(b.source, ":~:."), "NoteePath" },
+      { ":" .. b.line, "NoteeLine" },
+      { "  " },
+    }
+    vim.list_extend(parts, wikilink_segments(context))
+    lines[i] = parts
   end
   if #lines == 0 then
-    lines = { "(没有反向链接)" }
+    lines = { { { "(没有反向链接)", "NoteeMeta" } } }
   end
-  lines[#lines + 1], lines[#lines + 2] = "", "j/k 选择 · Enter 跳转 · q 关闭"
+  lines[#lines + 1] = ""
+  lines[#lines + 2] = { { "j/k 选择 · Enter 跳转 · q 关闭", "NoteeHint" } }
   close_float(backlinks)
   local title = (entry and entry.title) or vim.fn.fnamemodify(note_path, ":t:r")
   backlinks = open_float((" NoteE 反向链接 · %s · %d "):format(title, #entries), lines, "notee-backlinks", 0.6, 0.5, 100)
+  pcall(function()
+    vim.wo[backlinks.win].cursorline = true
+    vim.wo[backlinks.win].cursorlineopt = "line"
+  end)
   vim.keymap.set("n", "<C-b>", function()
     close_float(backlinks)
   end, { buffer = backlinks.buf, nowait = true, desc = "NoteE: 关闭反向链接" })

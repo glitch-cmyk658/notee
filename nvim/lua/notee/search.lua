@@ -102,7 +102,68 @@ local function run_cli(root, args)
   return data
 end
 
+-- Highlight plain query words inside a truncated snippet. Regex queries keep
+-- the snippet uncolored (Rust's regex syntax may not match Vim's).
+local function snippet_segments(text, query, plain)
+  local shown = fit(text, 90)
+  if #shown == 0 then
+    return { { "(空行)", "NoteeMeta" } }
+  end
+  if not plain then
+    return { { shown } }
+  end
+  local words = {}
+  for word in (query or ""):gmatch("%S+") do
+    words[#words + 1] = word:lower()
+  end
+  if #words == 0 then
+    return { { shown } }
+  end
+  local lower = shown:lower()
+  local ranges = {}
+  for _, word in ipairs(words) do
+    local init = 1
+    while true do
+      local s, e = lower:find(word, init, true)
+      if not s then
+        break
+      end
+      ranges[#ranges + 1] = { s, e + 1 }
+      init = e + 1
+    end
+  end
+  if #ranges == 0 then
+    return { { shown } }
+  end
+  table.sort(ranges, function(a, b)
+    return a[1] < b[1]
+  end)
+  local merged = {}
+  for _, r in ipairs(ranges) do
+    local last = merged[#merged]
+    if last and r[1] <= last[2] then
+      last[2] = math.max(last[2], r[2])
+    else
+      merged[#merged + 1] = { r[1], r[2] }
+    end
+  end
+  local parts, pos = {}, 1
+  for _, r in ipairs(merged) do
+    if r[1] > pos then
+      parts[#parts + 1] = { shown:sub(pos, r[1] - 1) }
+    end
+    parts[#parts + 1] = { shown:sub(r[1], r[2] - 1), "NoteeMatch" }
+    pos = r[2]
+  end
+  if pos <= #shown then
+    parts[#parts + 1] = { shown:sub(pos) }
+  end
+  return parts
+end
+
 local function build_rows(data, root)
+  local query = data.query or ""
+  local plain = data.regex ~= true
   local rows, lines = {}, {}
   local hits = type(data.results) == "table" and data.results or {}
   for _, hit in ipairs(hits) do
@@ -115,14 +176,22 @@ local function build_rows(data, root)
     local matches = type(hit.matches) == "table" and hit.matches or {}
     if #matches == 0 then
       rows[#rows + 1] = { path = path, line = 1, text = "(匹配标题/文件名)" }
-      lines[#lines + 1] = ("%s  (匹配标题/文件名)"):format(rel)
+      lines[#lines + 1] = {
+        { rel, "NoteePath" },
+        { "  (匹配标题/文件名)", "NoteeMeta" },
+      }
     else
       for _, matched in ipairs(matches) do
         local lnum = tonumber(matched.line) or 1
         local text = trim(tostring(matched.text or ""))
         rows[#rows + 1] = { path = path, line = lnum, text = text }
-        local shown = #text == 0 and "(空行)" or fit(text, 90)
-        lines[#lines + 1] = ("%s:%d  %s"):format(rel, lnum, shown)
+        local parts = {
+          { rel, "NoteePath" },
+          { ":" .. lnum, "NoteeLine" },
+          { "  " },
+        }
+        vim.list_extend(parts, snippet_segments(text, query, plain))
+        lines[#lines + 1] = parts
       end
     end
   end
@@ -154,20 +223,20 @@ function M.search_root(root, args)
 
   local body = {}
   if #rows == 0 then
-    body[#body + 1] = "（没有匹配的笔记）"
+    body[#body + 1] = { { "（没有匹配的笔记）", "NoteeMeta" } }
   else
     vim.list_extend(body, lines)
   end
   local warnings = data.warnings or {}
   if #warnings > 0 then
     body[#body + 1] = ""
-    body[#body + 1] = ("警告（%d）"):format(#warnings)
+    body[#body + 1] = { { ("警告（%d）"):format(#warnings), "NoteeHeading" } }
     for _, warning in ipairs(warnings) do
-      body[#body + 1] = "  " .. fit(warning, 100)
+      body[#body + 1] = { { "  " .. fit(warning, 100), "NoteeWarning" } }
     end
   end
   body[#body + 1] = ""
-  body[#body + 1] = "j/k 选择 · Enter 跳转 · q 关闭"
+  body[#body + 1] = { { "j/k 选择 · Enter 跳转 · q 关闭", "NoteeHint" } }
 
   if open_float_state then
     ui.close_float(open_float_state)

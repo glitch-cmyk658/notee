@@ -282,7 +282,7 @@ cd ~/notee-playground && nvim welcome.md
 | `:NoteeRun` / `:NoteeCheck` / `:NoteeClear` | 上面三个命令的完整名 |
 | `:NoteeBacklinks` | 切换反向链接浮窗 |
 | `:links` / `:NoteeLinks` | 链接统计浮窗：总数/已解析/坏链/多义/缺标题/孤儿、按合集统计、坏链列表（`<CR>` 跳到来源行） |
-| `:NoteeSearch` | 在当前笔记库全文搜索（参数同 `notee search`：`--regex`/`--collection`/`--tag`/`--property`/`--limit`，不带查询词时提示输入）；结果同时写入 quickfix 并弹出悬浮列表（`j/k` 选择、`<CR>` 跳到命中行、`q`/`<Esc>` 关闭） |
+| `:NoteeSearch` / `:ns` | 在当前笔记库全文搜索（参数同 `notee search`：`--regex`/`--collection`/`--tag`/`--property`/`--limit`，不带查询词时提示输入）；结果同时写入 quickfix 并弹出悬浮列表（`j/k` 选择、`<CR>` 跳到命中行、`q`/`<Esc>` 关闭；路径/行号/命中词/提示分别着色，选中行高亮） |
 
 运行结果显示在底部可滚动 scratch 分屏；失败时 Python traceback 里的笔记行号会进 quickfix（`:copen`）；输出区按 `q` / `<Esc>` 关闭。
 
@@ -353,6 +353,7 @@ cd ~/notee-playground && nvim welcome.md
 - **2026-12-28 自定义属性与全文搜索（已完成）**：`@property` 支持任意 `key="value"` 自定义属性；库根 `.notee-properties.json` 的 `orders` 声明枚举顺序；`@query` 支持 `= != > >= < <=` 属性条件与自定义属性排序；`inspect`/`links`/`@query` 注入结果带 `properties`，TUI 卡片显示、LSP 补全与 hover 同步；新增 `notee search`（跨登记工作区、`--regex`/`--collection`/`--tag`/`--property`/`--limit`/`--json`）与 TUI `/` 搜索（结果列表、打开阅读器自动滚到首个命中行）。
 - **2026-12-28 并发与崩溃恢复（已完成）**：合集清单读写加锁；连续 daemon 每个库独立线程 tick（慢笔记不拖慢其他库或提醒）；Python LSP 崩溃自动重启（有上限）；daemon 锁竞争测试改为确定性握手。
 - **2026-12-28 nvim `:NoteeSearch`（已完成）**：在当前库调用 `notee search --json` 并把命中显示为悬浮结果列表（`路径:行号 片段`，仅元数据命中标 `(匹配标题/文件名)`，`j/k`、`<CR>` 跳到命中行、`q` 关闭）同时写入 quickfix；支持 `--regex`/`--collection`/`--tag`/`--property`/`--limit` 与无参数输入提示；抽出 nvim 浮窗/跳转公共工具 `ui.lua` 供 links/search 共用。
+- **2026-12-28 nvim 浮窗视觉与 `:ns` 简写（已完成）**：浮窗支持分段高亮（`NoteePath`/`NoteeLine`/`NoteeMatch`/`NoteeMeta`/`NoteeWarning`/`NoteeHeading`/`NoteeCollection` 等）；搜索、链接统计、反向链接浮窗和 `:ce` 输出面板加上配色与可见的选中行；`:NoteeSearch` 增加 buffer-local 简写 `:ns`（支持带参数）。
 - 更后面：AI CLI 会话协议、SQLite 缓存等。
 
 ## 开发

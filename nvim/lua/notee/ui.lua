@@ -1,6 +1,8 @@
 -- Shared floating-window and navigation helpers for the Notee nvim plugin.
 local M = {}
 
+local ns = vim.api.nvim_create_namespace("notee_float")
+
 function M.trim(s)
   return (s:gsub("^%s+", ""):gsub("%s+$", ""))
 end
@@ -37,10 +39,45 @@ function M.close_float(state)
   end
 end
 
+-- A line is either a plain string or a list of `{ text, hl_group }` segments.
+local function write_lines(buf, lines)
+  local texts = {}
+  for i, line in ipairs(lines) do
+    if type(line) == "string" then
+      texts[i] = line
+    else
+      local parts = {}
+      for _, seg in ipairs(line) do
+        parts[#parts + 1] = seg[1] or ""
+      end
+      texts[i] = table.concat(parts)
+    end
+  end
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, texts)
+  for i, line in ipairs(lines) do
+    if type(line) == "table" then
+      local col = 0
+      for _, seg in ipairs(line) do
+        local text, hl = seg[1] or "", seg[2]
+        local len = #text
+        if hl and len > 0 then
+          pcall(vim.api.nvim_buf_set_extmark, buf, ns, i - 1, col, {
+            end_row = i - 1,
+            end_col = col + len,
+            hl_group = hl,
+            priority = 100,
+          })
+        end
+        col = col + len
+      end
+    end
+  end
+end
+
 function M.open_float(title, lines, filetype, wr, hr, cap)
   local buf = vim.api.nvim_create_buf(false, true)
   vim.bo[buf].buftype, vim.bo[buf].bufhidden, vim.bo[buf].swapfile = "nofile", "wipe", false
-  vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+  write_lines(buf, lines)
   vim.bo[buf].modifiable = false
   vim.bo[buf].filetype = filetype or ""
   local width = math.min(
@@ -61,6 +98,11 @@ function M.open_float(title, lines, filetype, wr, hr, cap)
   })
   vim.wo[win].wrap, vim.wo[win].number, vim.wo[win].signcolumn = false, false, "no"
   vim.wo[win].relativenumber = false
+  -- The theme's CursorLine matches NormalFloat's background, so use Visual
+  -- for the selected row to keep the picker cursor visible.
+  pcall(function()
+    vim.wo[win].winhighlight = "CursorLine:Visual"
+  end)
   local s = { win = win, buf = buf }
   for _, lhs in ipairs({ "q", "<Esc>" }) do
     vim.keymap.set("n", lhs, function()
