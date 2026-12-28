@@ -156,6 +156,31 @@ local fake_diags = {
 local kept = links.filter_marksman_diagnostics(buf, fake_diags)
 check(#kept == 1 and kept[1].message:find("'missing'", 1, true) ~= nil, "marksman filter drops resolved link diagnostics only")
 
+-- marksman adapter: optional, idempotent, only patches marksman clients.
+local marksman = require("notee.adapters.marksman")
+local filtered_seen
+local marksman_client = {
+    name = "marksman",
+    handlers = {
+        ["textDocument/publishDiagnostics"] = function(_, result)
+            filtered_seen = result.diagnostics
+        end,
+    },
+}
+check(marksman.install(marksman_client) == true, "marksman adapter installs a handler")
+check(marksman.install(marksman_client) == false, "marksman adapter install is idempotent")
+marksman_client.handlers["textDocument/publishDiagnostics"](nil, {
+    uri = vim.uri_from_bufnr(buf),
+    diagnostics = fake_diags,
+}, {}, nil)
+check(
+    filtered_seen ~= nil
+        and #filtered_seen == 1
+        and filtered_seen[1].message:find("'missing'", 1, true) ~= nil,
+    "marksman adapter filters diagnostics through the wrapped handler"
+)
+check(marksman.install({ name = "pyright" }) == false, "marksman adapter ignores other clients")
+
 set_cursor_on("[[Beta]]", 4)
 check(links.jump_at_cursor(buf) == true, "jump_at_cursor returns true")
 check(

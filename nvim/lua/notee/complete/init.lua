@@ -1,6 +1,12 @@
 local M = {}
 
+local blink = require("notee.adapters.blink")
+
 local suppress_until, suppress_keys, setup_done, show_pending = 0, false, false, false
+
+local function cfg()
+  return require("notee").config or {}
+end
 
 local function trim(s)
   return (s:gsub("^%s+", ""):gsub("%s+$", ""))
@@ -305,6 +311,9 @@ function M.suppress(ms)
 end
 
 local function maybe_show()
+  if not cfg().complete_auto_show then
+    return
+  end
   local now = (vim.uv or vim.loop).now()
   if show_pending or vim.fn.mode() ~= "i" or suppress_keys or now < suppress_until or not M.active() then
     return
@@ -312,17 +321,15 @@ local function maybe_show()
   show_pending = true
   vim.schedule(function()
     show_pending = false
+    if not cfg().complete_auto_show then
+      return
+    end
     local now2 = (vim.uv or vim.loop).now()
     if vim.fn.mode() ~= "i" or suppress_keys or now2 < suppress_until or not M.active() then
       return
     end
-    local ok, blink = pcall(require, "blink.cmp")
-    if not ok then
-      return
-    end
-    local vis_ok, visible = pcall(blink.is_menu_visible)
-    if not (vis_ok and visible) then
-      pcall(blink.show, { providers = { "notee" } })
+    if blink.available() and not blink.visible() then
+      blink.show({ "notee" })
     end
   end)
 end
@@ -346,54 +353,43 @@ local function feed(keys)
   vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(keys, true, false, true), "n", false)
 end
 
-local function visible_blink()
-  local ok, blink = pcall(require, "blink.cmp")
-  if not ok then
-    return nil
-  end
-  local vis_ok, visible = pcall(blink.is_menu_visible)
-  return vis_ok and visible and blink or nil
-end
-
 function M.apply_keymaps(buf)
-  if not vim.api.nvim_buf_is_valid(buf) or not pcall(require, "blink.cmp") then
+  if not vim.api.nvim_buf_is_valid(buf) or not blink.available() then
     return
   end
   local function map(lhs, accept, desc)
     vim.keymap.set("i", lhs, function()
-      local b = visible_blink()
-      if b and accept(b) then
+      if blink.visible() and accept() then
         return
       end
       feed(lhs)
     end, { buffer = buf, desc = "NoteE: " .. desc })
   end
-  map("<Tab>", function(b) return b.select_and_accept() end, "接受补全 / Tab")
-  map("<S-Tab>", function(b) return b.select_prev() end, "上一个补全项")
-  map("<C-n>", function(b) return b.select_next() end, "下一个补全项")
-  map("<C-p>", function(b) return b.select_prev() end, "上一个补全项")
+  map("<Tab>", blink.select_and_accept, "接受补全 / Tab")
+  map("<S-Tab>", blink.select_prev, "上一个补全项")
+  map("<C-n>", blink.select_next, "下一个补全项")
+  map("<C-p>", blink.select_prev, "上一个补全项")
   local function nav(fn)
-    return function(b)
-      fn(b)
+    return function()
+      fn()
       return true
     end
   end
-  map("<Down>", nav(function(b) b.select_next() end), "下一个补全项")
-  map("<Up>", nav(function(b) b.select_prev() end), "上一个补全项")
-  map("<C-y>", function(b) return b.select_and_accept() end, "接受补全")
-  map("<CR>", function(b) return b.get_selected_item() ~= nil and b.accept() end, "换行 / 接受选中补全")
-  map("<C-e>", function(b) return b.hide() end, "关闭补全")
+  map("<Down>", nav(blink.select_next), "下一个补全项")
+  map("<Up>", nav(blink.select_prev), "上一个补全项")
+  map("<C-y>", blink.select_and_accept, "接受补全")
+  map("<CR>", function()
+    return blink.selected_item() ~= nil and blink.accept()
+  end, "换行 / 接受选中补全")
+  map("<C-e>", blink.hide, "关闭补全")
   vim.keymap.set("i", "<C-space>", function()
+    if not blink.available() then
+      return
+    end
     if M.active(buf) then
-      local ok, blink = pcall(require, "blink.cmp")
-      if ok then
-        pcall(blink.show, { providers = { "notee" } })
-      end
+      blink.show({ "notee" })
     elseif M.lsp_active_at(buf) then
-      local ok, blink = pcall(require, "blink.cmp")
-      if ok then
-        pcall(blink.show)
-      end
+      blink.show()
     end
   end, { buffer = buf, desc = "NoteE: 打开链接/指令补全" })
 end

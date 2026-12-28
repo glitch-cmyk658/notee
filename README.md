@@ -27,7 +27,7 @@ NoteE 是一个以本地 Markdown 库为中心的轻量工作台：
 - **不依赖桌面环境或终端模拟器**：NoteE 不调用窗口管理器/桌面环境的接口，也不硬编码某个终端模拟器；`tui`、`quick`、`daemon` 只要求普通 Linux 终端。`quick` 使用 `nvim`（`NOTEE_NVIM` 可覆盖）。桌面快捷键和浮窗规则由用户在自己的桌面环境里用惯用的终端包一层，属于可选集成，不是运行依赖。
 - **输出用临时文件捕获，不走管道**：笔记里的 `subprocess.Popen(...)` 即使启动了继承 stdout/stderr 的后台进程，Python 主体退出后 `notee run` 也会正常返回，不会被占用管道的孙进程卡住；除超时外不会主动清理这类后台进程。
 - **桌面通知**：`@trigger` 和 `notee remind` 通过 `notify-send`（libnotify）发通知，需要系统有 `notify-send` 和正在运行的通知服务（Noctalia 等）；缺失时 `@trigger` 静默跳过（`notee run --notify` 会提示失败），`remind` 不吞提醒而是下一分钟重试并告警。通知内容会发到桌面，锁屏时也可能显示，提醒内容属于个人数据。
-- **nvim 插件**需要 Neovim 0.10+（使用 `vim.system`），并且 `notee` 在 PATH 中；双链补全依赖 blink.cmp，没装时插件不会接管插入模式键位；marksman 是可选的，误报过滤兼容层可用 `setup({ marksman_filter = false })` 关闭。库内笔记的实时语法检查由插件自动启动的 `notee lsp`（同一个二进制，无额外依赖）提供，可用 `setup({ lsp = false })` 关闭。**`@py` 的 Python 补全、hover、跳转和实时诊断**由 `notee lsp` 内部代理 basedpyright（优先探测 `basedpyright-langserver`，其次 `pyright-langserver`；`uv tool install basedpyright` 一条命令装好）；没装时保持原有 NoteE 功能并提示一次，可用 `NOTEE_PY_LSP` 覆盖命令或设为空串禁用。`@py` 语法高亮用 Python treesitter（缺 parser/query 时自动降级只高亮指令）；如果用了 render-markdown 一类的渲染插件，请把它渲染视图的 `conceallevel` 设为 2（`win_options = { conceallevel = { rendered = 2 } }`），`conceallevel=3` 会隐藏被还原的括号/下划线等字符，并挂上 `custom_handlers = require("notee.markdown").custom_handlers()` 避免 `@py` 块内顶格 `#` 被当成标题。
+- **nvim 插件**需要 Neovim 0.10+（使用 `vim.system`），并且 `notee` 在 PATH 中；双链补全依赖 blink.cmp，没装时插件不会接管插入模式键位；blink 相关键位和自动弹菜单默认关闭（`complete_keymaps = false`、`complete_auto_show = false`），需要时在 `setup()` 里显式打开（见「宿主配置 API」）。marksman、render-markdown.nvim 都是可选的：相关私有 API 调用集中在 `notee/adapters/`，没装或内部接口变化时自动降级；marksman 误报过滤兼容层可用 `setup({ marksman_filter = false })` 关闭。库内笔记的实时语法检查由插件自动启动的 `notee lsp`（同一个二进制，无额外依赖）提供，可用 `setup({ lsp = false })` 关闭。**`@py` 的 Python 补全、hover、跳转和实时诊断**由 `notee lsp` 内部代理 basedpyright（优先探测 `basedpyright-langserver`，其次 `pyright-langserver`；`uv tool install basedpyright` 一条命令装好）；没装时保持原有 NoteE 功能并提示一次，可用 `NOTEE_PY_LSP` 覆盖命令或设为空串禁用。`@py` 语法高亮用 Python treesitter（缺 parser/query 时自动降级只高亮指令）；如果用了 render-markdown 一类的渲染插件，请把它渲染视图的 `conceallevel` 设为 2（`win_options = { conceallevel = { rendered = 2 } }`），`conceallevel=3` 会隐藏被还原的括号/下划线等字符，并挂上 `custom_handlers = require("notee.integration").markdown_handlers()` 避免 `@py` 块内顶格 `#` 被当成标题。
 - **笔记库索引缓存**在 `.state/vault-index.json`，由 Rust 核心统一解析；按文件大小 + mtime + ctime（Unix）校验，删除、损坏或版本过旧会自动重建，缓存写入失败不影响笔记库读取。万一在保留 mtime 的备份/恢复或粗粒度时间戳介质上遇到陈旧结果，删掉该文件即可重建。
 
 ```bash
@@ -286,12 +286,33 @@ cd ~/notee-playground && nvim welcome.md
 
 运行结果显示在底部可滚动 scratch 分屏；失败时 Python traceback 里的笔记行号会进 quickfix（`:copen`）；输出区按 `q` / `<Esc>` 关闭。
 
+**宿主配置 API 与默认行为**
+
+插件自己的第三方集成（blink.cmp、render-markdown.nvim、marksman）都收敛在 `nvim/lua/notee/adapters/`，缺失或不兼容时静默降级。个人 Neovim 配置只需要依赖 `notee.integration` 的少量公开函数：
+
+| API | 作用 |
+|---|---|
+| `require("notee.integration").complete(buf, row, col)` | 返回当前补全上下文：`"link"`（未闭合 `[[双链]]`）、`"lsp"`（`@` 指令行或 `@py` 代码）、`nil`（普通正文 / fence / 不适用）；`buf`/`row`/`col` 省略时用当前 buffer 和光标 |
+| `require("notee.integration").markdown_handlers()` | render-markdown.nvim 的 `custom_handlers` 表；未安装 render-markdown 时是无操作 |
+| `require("notee").setup(opts)` | 插件配置 |
+
+`setup(opts)` 默认值：`bin = "notee"`、`timeout = 30`、`output_height = 12`、`keymaps = true`（双链/命令/运行键位）、`complete_keymaps = false`（插入模式补全键位，需要 blink.cmp）、`complete_auto_show = false`（在 `[[` 上下文自动拉起 blink 菜单）、`marksman_filter = true`、`lsp = true`。`complete_keymaps` / `complete_auto_show` 默认保守关闭：想沿用插件接管 Tab/CR 键位和自动弹菜单的行为，在个人配置里显式打开：
+
+```lua
+require("notee").setup({
+  complete_keymaps = true,
+  complete_auto_show = true,
+})
+```
+
+`notee.complete.active()` / `active_at()` / `lsp_active()` / `lsp_active_at()` 和 `notee.markdown.custom_handlers()` 仍然保留（旧配置/测试兼容），新配置建议用上面的 `notee.integration`。
+
 **语法高亮**
 
 - 库内笔记自动附加 NoteE 感知高亮（不依赖 LSP）：第 0 列 `@` 指令行（`@property`/`@trigger`/`@py`/`@end` 等）标出指令名（`NoteeDirective`，默认链到 `Keyword`）、双引号字符串（`NoteeString`，链到 `String`）和数字（`NoteeNumber`，链到 `Number`）；`@py ... @end` 块内把代码交给 Python treesitter 着色（关键字/字符串/注释/数字/内建/函数调用等，`hl_group` 走 `@capture.python` 回退），不执行、不依赖 LSP。
 - 按 Rust 解析器的结构规则扫描 buffer：指令只在第 0 列且不看 fence/`@py` 块内部，`\@` 不算指令，fence 最多 3 个前导空格，`@end` 行尾允许空白，未闭合的 `@py` 一直吃到文件末尾；`@py` 代码里被 markdown_inline 误当链接/代码段/强调的字符（`[str(health), "--no-color"]` 等）用去重后的 Python 捕获覆盖颜色，并用 `conceal = false` 还原被隐藏的括号/反引号/下划线/`_` 等字符；所有高亮优先级低于诊断（150），LSP 错误下划线和虚拟文本照常显示。颜色通过 `nocombine` 包装组随 `ColorScheme` 刷新。
 - 刷新：`TextChanged`/`TextChangedI` 60ms 防抖，`InsertLeave`/`BufWritePost`/`BufReadPost` 立即刷新，buffer 关闭时清理定时器；没有 Python treesitter parser/query 时静默降级为只高亮指令行。`render-markdown.nvim` 等渲染插件需把渲染时的 `conceallevel` 设为 2（`win_options = { conceallevel = { rendered = 2 } }`），否则 `conceallevel=3` 会隐藏上述还原字符。
-- 用 `render-markdown.nvim` 时，再在插件 `opts` 里挂上 `opts.custom_handlers = require("notee.markdown").custom_handlers()`：它复用内置 markdown 节点渲染，但跳过落在 `@py ... @end` 块内的 heading 节点，避免顶格 `# 注释` 被画成 Markdown 标题（边框、背景带、`#` 图标）；普通标题和其他节点渲染不变。没装 render-markdown 时该模块是无操作，不影响其他功能。
+- 用 `render-markdown.nvim` 时，再在插件 `opts` 里挂上 `opts.custom_handlers = require("notee.integration").markdown_handlers()`：它复用内置 markdown 节点渲染，但跳过落在 `@py ... @end` 块内的 heading 节点，避免顶格 `# 注释` 被画成 Markdown 标题（边框、背景带、`#` 图标）；普通标题和其他节点渲染不变。没装 render-markdown 时该模块是无操作，不影响其他功能。
 
 **实时语法检查（LSP）**
 
@@ -307,7 +328,7 @@ cd ~/notee-playground && nvim welcome.md
 - `<CR>` / `gd`：跳转；`<C-o>` 返回跳转前位置。
 - `n`（未解析链接上）：选择合集（已有合集 / 新建合集 / 不归类）后新建目标笔记并打开；选了合集会在标题前写 `@property collection="..."`。
 - `<C-b>`：反向链接浮窗；`j/k` 选择一条引用，`<CR>` 跳到来源行。
-- 输入链接时的智能补全（配合 [blink.cmp](https://github.com/saghen/blink.cmp)）：
+  - 输入链接时的智能补全（配合 [blink.cmp](https://github.com/saghen/blink.cmp)，默认不接管插入模式键位/不自动弹菜单，需在 `setup()` 里设置 `complete_keymaps = true`、`complete_auto_show = true`）：
   - 在未闭合的 `[[` 后弹出文件名补全（只列 `.md` 文件名，不含当前笔记；重名时右侧标出所在目录），`Tab` 接受；若行尾还没有 `]]`，补全会自动补上并把光标留在 `]]` 前面，方便继续写 `#标题`。
   - 文件名后输入 `#` 弹出该笔记的 Markdown 标题（`#`/`##`... 的文本）补全，输入 `[[#` 则补全当前笔记的标题。
   - 补全打开时：`↑` / `↓`（以及 `<C-p>` / `<C-n>` / `<S-Tab>`）只移动菜单高亮，不把候选写进正文；`Tab` / `<C-y>` / 已选中时的 `<CR>` 接受，`<C-e>` 关闭；菜单未打开时这些键退回默认行为。`<C-space>` 可手动打开。插入模式键位由插件在 note buffer 内挂载，所以即使 blink 在 markdown 里默认关着也能用（需安装 blink.cmp；没有它插件不接管 Tab）。
@@ -316,20 +337,26 @@ cd ~/notee-playground && nvim welcome.md
 
     ```lua
     -- blink.cmp opts
+    local function notee_context(buf, row, col)
+      local ok, integration = pcall(require, "notee.integration")
+      if not ok then return nil end
+      local called, kind = pcall(integration.complete, buf, row, col)
+      return called and kind or nil
+    end
+
     enabled = function()
       if vim.bo.filetype:match("^markdown") then
-        local ok, notee = pcall(require, "notee.complete")
-        return ok and (notee.active() or notee.lsp_active())
+        return notee_context() ~= nil
       end
       -- ...原有判断
     end,
     sources = {
       default = function()
-        local ok, notee = pcall(require, "notee.complete")
-        if ok and notee.active() then
+        local kind = notee_context()
+        if kind == "link" then
           return { "notee" }
         end
-        if ok and notee.lsp_active() then
+        if kind == "lsp" then
           return { "lsp" }
         end
         -- ...原有来源
@@ -340,9 +367,9 @@ cd ~/notee-playground && nvim welcome.md
     },
     ```
 
-    `lsp_active()` 现在也覆盖 `@py` 代码行，来源用 `{ "lsp" }` 时 blink 会把代理返回的 Python 补全一起显示（触发字符 `.`/`[`/`"`/`'` 等由 `notee lsp` 提供）；`lsp_active_at` 在纯 Python 代码行没有「列必须 ≥ 1」的限制，空行也能弹。
-    另外为了 `↑`/`↓` 只选不写，`completion.list.selection.auto_insert` 需要在 `notee.complete.active_at(...)` 或 `notee.complete.lsp_active_at(...)` 的上下文返回 `false`，`completion.ghost_text.enabled` 也返回 `false`（否则选中候选时会直接预览/写入）。
-    另外如果你的配置里有 250ms 延迟弹出补全的定时器，在 `require("notee.complete").active()` 为真时需要提前 `return`，否则刚接受完补全 250ms 后菜单会重新弹回来（`notee.complete` 自己会在链接内触发补全）。
+    `integration.complete()` 的 `"lsp"` 覆盖 `@` 指令行与 `@py` 代码行，来源用 `{ "lsp" }` 时 blink 会把代理返回的 Python 补全一起显示（触发字符 `.`/`[`/`"`/`'` 等由 `notee lsp` 提供）。
+    另外为了 `↑`/`↓` 只选不写，`completion.list.selection.auto_insert` 需要在 `notee.integration.complete(...) ~= nil` 的上下文返回 `false`，`completion.ghost_text.enabled` 也返回 `false`（否则选中候选时会直接预览/写入）。
+    另外如果你的配置里有 250ms 延迟弹出补全的定时器，在 `require("notee.integration").complete() == "link"` 时需要提前 `return`，否则刚接受完补全 250ms 后菜单会重新弹回来（`notee.complete` 自己会在链接内触发补全）。
 - `:ce` 的必填 `@input` 解析走 `notee inspect --json`；链接索引、标题/合集提取、方案 A 解析、反向链接和链接统计统一由 `notee links --json` 从 Rust `Vault`/`LinkIndex` 构建，当前 buffer 的未保存内容通过 `--stdin-note` overlay 传入。nvim 侧只保留 5 秒内存缓存、当前 buffer overlay 和渲染/交互，不再维护第二套 Lua 索引或方案 A 解析器（写盘/改名/删除时失效并刷新已加载 buffer）。键位方面，插件在 `LspAttach` 的 scheduled 回调之后重新挂回自己的 buffer-local 映射，不再在每个 `CursorMoved` 轮询检查；`setup({ keymaps = false })` 可整体关闭插件键位。
 
 ## 计划

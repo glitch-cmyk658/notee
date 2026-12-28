@@ -19,37 +19,9 @@
 -- follows the same "plain markdown" behaviour for every other node.
 
 local syntax = require("notee.syntax")
+local render_markdown = require("notee.adapters.render_markdown")
 
 local M = {}
-
-local QUERY = [[
-    (fenced_code_block) @code
-
-    [
-        (thematic_break)
-        (minus_metadata)
-        (plus_metadata)
-    ] @dash
-
-    (document) @document
-
-    (link_reference_definition (link_label) @footnote)
-
-    [
-        (atx_heading)
-        (setext_heading)
-    ] @heading
-
-    (list_item) @list
-
-    (section (paragraph) @paragraph)
-
-    (block_quote) @quote
-
-    (section) @section
-
-    (pipe_table) @table
-]]
 
 local builtin = nil
 
@@ -59,26 +31,8 @@ local function load()
   if builtin ~= nil then
     return builtin or nil
   end
-  local ok, mods = pcall(function()
-    return {
-      Context = require("render-markdown.request.context"),
-      Marks = require("render-markdown.lib.marks"),
-      query = require("render-markdown.core.ts").parse("markdown", QUERY),
-      renders = {
-        code = require("render-markdown.render.markdown.code"),
-        dash = require("render-markdown.render.markdown.dash"),
-        document = require("render-markdown.render.markdown.document"),
-        footnote = require("render-markdown.render.common.footnote"),
-        heading = require("render-markdown.render.markdown.heading"),
-        list = require("render-markdown.render.markdown.list"),
-        paragraph = require("render-markdown.render.markdown.paragraph"),
-        quote = require("render-markdown.render.markdown.quote"),
-        section = require("render-markdown.render.markdown.section"),
-        table = require("render-markdown.render.markdown.table"),
-      },
-    }
-  end)
-  if not ok or type(mods) ~= "table" then
+  local mods = render_markdown.load()
+  if not mods then
     builtin = false
     return nil
   end

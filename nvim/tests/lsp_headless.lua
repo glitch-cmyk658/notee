@@ -190,6 +190,10 @@ local complete = require("notee.complete")
 vim.api.nvim_win_set_cursor(0, { 1, 2 })
 check(complete.lsp_active() == true, "lsp_active on a directive line")
 check(complete.lsp_active_at(buf, 1, 1) == true, "lsp_active_at directive line col 1")
+check(
+  require("notee.integration").complete(buf, 1, 1) == "lsp",
+  "integration.complete reports lsp context on a directive line"
+)
 check(complete.lsp_active_at(buf, 1, 0) == false, "lsp_active_at col 0 is not completion")
 check(complete.lsp_active_at(buf, 2, 0) == false, "lsp_active_at plain markdown is false")
 check(complete.active() == false, "wikilink completion inactive outside [[")

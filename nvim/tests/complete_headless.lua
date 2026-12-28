@@ -55,6 +55,15 @@ write("code.md", {
 
 require("notee").setup()
 local complete = require("notee.complete")
+local integration = require("notee.integration")
+
+-- Blink integration is opt-in by default; absent blink degrades quietly.
+check(require("notee").config.complete_keymaps == false, "complete_keymaps defaults to false")
+check(require("notee").config.complete_auto_show == false, "complete_auto_show defaults to false")
+local blink_adapter = require("notee.adapters.blink")
+check(blink_adapter.available() == false, "blink adapter reports unavailable without blink.cmp")
+check(blink_adapter.visible() == false, "blink adapter visible() is false without blink.cmp")
+check(blink_adapter.show({ "notee" }) == false, "blink adapter show() degrades without blink.cmp")
 
 local function open(path)
   vim.cmd("edit " .. vim.fn.fnameescape(path))
@@ -93,6 +102,7 @@ set_lines({ "[[be" })
 vim.api.nvim_win_set_cursor(0, { 1, 4 })
 local ctx = complete.context(buf, 1, 4)
 check(ctx ~= nil and ctx.kind == "file", "detects open file link")
+check(integration.complete(buf, 1, 4) == "link", "integration.complete reports link context")
 check(ctx and ctx.prefix == "be", "file prefix is 'be'")
 check(ctx and ctx.start_col == 2 and ctx.end_col == 4, "file replace range is [2, 4)")
 check(ctx and ctx.add_closing == true, "closing ]] is appended")
@@ -216,6 +226,11 @@ set_lines({ "plain text" })
 vim.api.nvim_win_set_cursor(0, { 1, 5 })
 check(complete.context(buf, 1, 5) == nil, "no context outside [[...")
 check(complete.active(buf) == false, "active() is false outside links")
+check(integration.complete(buf, 1, 5) == nil, "integration.complete is nil outside NoteE contexts")
+check(
+  type(integration.markdown_handlers().markdown.parse) == "function",
+  "integration.markdown_handlers exposes markdown.parse"
+)
 
 -- Without blink.cmp, insert-mode keymaps must not shadow the user's keys.
 complete.apply_keymaps(buf)

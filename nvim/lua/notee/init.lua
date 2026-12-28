@@ -5,9 +5,15 @@ M.config = {
   timeout = 30,
   output_height = 12,
   keymaps = true,
+  -- Blink.cmp integration is opt-in: without it NoteE never installs
+  -- insert-mode keymaps or opens the menu on its own.
+  complete_keymaps = false,
+  complete_auto_show = false,
   marksman_filter = true,
   lsp = true,
 }
+
+local marksman = require("notee.adapters.marksman")
 
 local setup_done = false
 
@@ -128,35 +134,10 @@ function M.setup(opts)
   })
 
   local function install_marksman_filter(client)
-    if M.config.marksman_filter == false or not client or client.name ~= "marksman" or client._notee_diag_filter then
+    if M.config.marksman_filter == false then
       return
     end
-    local handlers = type(client.handlers) == "table" and client.handlers or {}
-    client.handlers = handlers
-    local original = handlers["textDocument/publishDiagnostics"]
-      or vim.lsp.handlers["textDocument/publishDiagnostics"]
-    if type(original) ~= "function" then
-      return
-    end
-    client._notee_diag_filter = true
-    handlers["textDocument/publishDiagnostics"] = function(err, result, ctx, config)
-      if result and result.diagnostics and #result.diagnostics > 0 and result.uri then
-        local ok, buf = pcall(function()
-          return vim.fn.bufnr(vim.uri_to_fname(result.uri))
-        end)
-        if ok and buf and buf > 0 and vim.api.nvim_buf_is_loaded(buf) and vim.b[buf].notee_attached then
-          local filter_ok, filtered = pcall(
-            require("notee.links").filter_marksman_diagnostics,
-            buf,
-            result.diagnostics
-          )
-          if filter_ok and type(filtered) == "table" and #filtered ~= #result.diagnostics then
-            result = vim.tbl_extend("force", {}, result, { diagnostics = filtered })
-          end
-        end
-      end
-      return original(err, result, ctx, config)
-    end
+    pcall(marksman.install, client)
   end
 
   vim.api.nvim_create_autocmd({ "LspAttach", "BufEnter" }, {
@@ -226,7 +207,7 @@ function M.attach(buf)
   links.attach(buf)
   links.refresh(buf)
   require("notee.syntax").attach(buf)
-  if M.config.keymaps then
+  if M.config.keymaps and M.config.complete_keymaps then
     require("notee.complete").apply_keymaps(buf)
   end
   start_lsp(buf, root)
