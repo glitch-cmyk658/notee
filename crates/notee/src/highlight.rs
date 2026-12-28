@@ -4,9 +4,22 @@ use notee_core::LinkOccurrence;
 use ratatui::style::{Color, Modifier, Style};
 use unicode_width::UnicodeWidthChar;
 
-const PY_WORDS: &str = "False None True and as assert async await break class continue def del \
+const PY_WORDS: &str = "and as assert async await break class continue def del \
 elif else except finally for from global if import in is lambda nonlocal not or pass raise \
 return try while with yield";
+
+const PY_CONSTANTS: &str = "False None True";
+
+const PY_BUILTINS: &str = "abs aiter all anext any ascii bin bool breakpoint bytearray bytes \
+callable chr classmethod compile complex delattr dict dir divmod enumerate eval exec filter \
+float format frozenset getattr globals hasattr hash help hex id input int isinstance issubclass \
+iter len list locals map max memoryview min next object oct open ord pow print property range \
+repr reversed round set setattr slice sorted staticmethod str sum super tuple type vars zip \
+BaseException Exception ArithmeticError AttributeError BufferError EOFError FileNotFoundError \
+ImportError IndexError KeyError KeyboardInterrupt LookupError MemoryError NameError \
+NotImplementedError OSError OverflowError PermissionError RecursionError RuntimeError \
+StopIteration SyntaxError SystemExit TimeoutError TypeError UnicodeError ValueError \
+ZeroDivisionError";
 
 #[derive(Debug, Clone, Default)]
 pub struct RowPiece {
@@ -32,6 +45,17 @@ fn fg(c: Color) -> Style {
     Style::default().fg(c)
 }
 
+fn word_in(list: &str, word: &str) -> bool {
+    list.split_whitespace().any(|w| w == word)
+}
+
+/// Matches tree-sitter python's `@type` heuristic: `^[A-Z].*[a-z]`.
+fn is_type_name(word: &str) -> bool {
+    let mut chars = word.chars();
+    matches!(chars.next(), Some(c) if c.is_ascii_uppercase())
+        && chars.any(|c| c.is_ascii_lowercase())
+}
+
 fn st(c: Color, bold: bool, italic: bool, strike: bool) -> Style {
     let mut m = Modifier::empty();
     if bold {
@@ -46,21 +70,12 @@ fn st(c: Color, bold: bool, italic: bool, strike: bool) -> Style {
     fg(c).add_modifier(m)
 }
 
-fn heading_style(level: u8) -> Style {
-    const COLORS: [Color; 6] = [
-        Color::Cyan,
-        Color::Yellow,
-        Color::Green,
-        Color::Blue,
-        Color::Magenta,
-        Color::DarkGray,
-    ];
-    st(
-        COLORS[usize::from(level.clamp(1, 6)) - 1],
-        true,
-        false,
-        false,
-    )
+fn heading_style(_level: u8) -> Style {
+    st(Color::Cyan, true, false, false)
+}
+
+fn directive_style() -> Style {
+    st(Color::Magenta, true, false, false)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -74,6 +89,8 @@ struct Fence {
 struct HighlightState {
     fence: Option<Fence>,
     py: bool,
+    /// Delimiter of an open Python triple-quoted string (`"` or `'`).
+    triple: Option<char>,
 }
 
 struct ListPrefix {
@@ -86,17 +103,27 @@ fn space(ch: Option<char>) -> bool {
     matches!(ch, Some(' ' | '\t'))
 }
 
+/// CommonMark / `crates/notee-core/src/markdown.rs`: only spaces count for
+/// fence indentation (up to 3).
+fn leading_spaces(line: &str) -> usize {
+    line.chars().take_while(|&c| c == ' ').count()
+}
+
 fn fence_open(line: &str) -> Option<Fence> {
-    let t = line.trim_start();
-    let marker = t.chars().next().filter(|c| matches!(c, '`' | '~'))?;
-    let len = t.chars().take_while(|&c| c == marker).count();
+    let indent = leading_spaces(line);
+    if indent > 3 {
+        return None;
+    }
+    let rest = &line[indent..];
+    let marker = rest.chars().next().filter(|c| matches!(c, '`' | '~'))?;
+    let len = rest.chars().take_while(|&c| c == marker).count();
     if len < 3 {
         return None;
     }
-    let info = t[len..].trim();
-    if marker == '`' && info.contains('`') {
+    if marker == '`' && rest[len..].contains('`') {
         return None;
     }
+    let info = rest[len..].trim();
     let word = info
         .split(|c: char| c.is_whitespace() || c == ',' || c == '{')
         .next()
@@ -111,9 +138,28 @@ fn fence_open(line: &str) -> Option<Fence> {
 }
 
 fn fence_close(line: &str, f: Fence) -> bool {
-    let t = line.trim_start();
-    let n = t.chars().take_while(|&c| c == f.marker).count();
-    n >= f.len && t[n..].trim().is_empty()
+    let indent = leading_spaces(line);
+    if indent > 3 {
+        return false;
+    }
+    let rest = &line[indent..];
+    let n = rest.chars().take_while(|&c| c == f.marker).count();
+    n >= f.len && rest[n..].trim().is_empty()
+}
+
+fn is_py_open(line: &str) -> bool {
+    let Some(body) = line.strip_prefix('@') else {
+        return false;
+    };
+    let (keyword, rest) = match body.find(char::is_whitespace) {
+        Some(i) => (&body[..i], &body[i..]),
+        None => (body, ""),
+    };
+    keyword == "py" && rest.trim().is_empty()
+}
+
+fn is_py_end(line: &str) -> bool {
+    line.trim_end() == "@end"
 }
 
 fn list_prefix(line: &str, indent: usize) -> Option<ListPrefix> {
@@ -182,35 +228,100 @@ fn highlight_line(line: &str, state: &mut HighlightState) -> Vec<Style> {
         return styles;
     }
     let all = |s: &mut [Style], style| paint(&chars, s, 0, len, style);
-    let trimmed = line.trim();
     if let Some(f) = state.fence {
         if fence_close(line, f) {
             all(&mut styles, fg(Color::DarkGray));
             state.fence = None;
+            state.triple = None;
         } else if f.python {
-            python_line(line, &chars, &mut styles);
+            python_line(line, &chars, &mut styles, state);
         } else {
             all(&mut styles, fg(Color::Gray));
         }
     } else if state.py {
-        if trimmed == "@end" {
-            all(&mut styles, fg(Color::DarkGray));
+        if is_py_end(line) {
+            directive_line(line, &chars, &mut styles);
             state.py = false;
+            state.triple = None;
         } else {
-            python_line(line, &chars, &mut styles);
+            python_line(line, &chars, &mut styles, state);
         }
     } else if let Some(f) = fence_open(line) {
         all(&mut styles, fg(Color::DarkGray));
         state.fence = Some(f);
-    } else if trimmed == "@py" {
-        all(&mut styles, fg(Color::DarkGray));
+        state.triple = None;
+    } else if is_py_open(line) {
+        directive_line(line, &chars, &mut styles);
         state.py = true;
-    } else if trimmed == "@end" || line.starts_with('@') {
-        all(&mut styles, fg(Color::DarkGray));
+        state.triple = None;
+    } else if line.starts_with('@') {
+        directive_line(line, &chars, &mut styles);
     } else {
         markdown_line(line, &chars, &mut styles);
     }
     styles
+}
+
+/// `@directive` lines: `@name` uses the keyword role, double-quoted values the
+/// string role, bare numbers the number role, everything else stays default.
+fn directive_line(line: &str, chars: &[(usize, char)], styles: &mut [Style]) {
+    let len = line.len();
+    let name_end = match line[1..].find(char::is_whitespace) {
+        Some(i) => 1 + i,
+        None => len,
+    };
+    paint(chars, styles, 0, name_end, directive_style());
+    let mut pos = name_end;
+    while pos < len {
+        let ch = line[pos..].chars().next().expect("pos is within line");
+        if ch == '"' {
+            let start = pos;
+            let mut i = pos + 1;
+            let mut escaped = false;
+            while let Some(c) = line[i..].chars().next() {
+                i += c.len_utf8();
+                if escaped {
+                    escaped = false;
+                } else if c == '\\' {
+                    escaped = true;
+                } else if c == '"' {
+                    break;
+                }
+            }
+            paint(chars, styles, start, i, fg(Color::Green));
+            pos = i;
+        } else if ch.is_ascii_digit() {
+            let ident_prev = line[..pos]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c == '_' || c.is_alphanumeric());
+            if ident_prev {
+                pos += ch.len_utf8();
+            } else {
+                let start = pos;
+                let mut i = pos;
+                while let Some(c) = line[i..].chars().next() {
+                    if c.is_ascii_digit() {
+                        i += c.len_utf8();
+                    } else {
+                        break;
+                    }
+                }
+                let ident_next = line[i..]
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c == '_' || c.is_alphanumeric());
+                if ident_next {
+                    pos = i;
+                } else {
+                    paint(chars, styles, start, i, fg(Color::Yellow));
+                    pos = i;
+                }
+            }
+        } else {
+            pos += ch.len_utf8();
+        }
+    }
 }
 
 fn markdown_line(line: &str, chars: &[(usize, char)], styles: &mut [Style]) {
@@ -233,7 +344,7 @@ fn markdown_line(line: &str, chars: &[(usize, char)], styles: &mut [Style]) {
             }
         }
         paint(chars, styles, indent, end, fg(Color::Cyan));
-        let base = st(Color::Gray, false, true, false);
+        let base = st(Color::DarkGray, false, true, false);
         paint(chars, styles, end, total, base);
         inline(line, end, total, base, chars, styles);
     } else if let Some(p) = list_prefix(line, indent) {
@@ -369,10 +480,63 @@ fn emphasis_end(line: &str, pos: usize, end: usize, delim: &str) -> Option<usize
     None
 }
 
-fn python_line(line: &str, chars: &[(usize, char)], styles: &mut [Style]) {
+fn find_triple_close(line: &str, from: usize, q: char) -> Option<usize> {
+    let mut i = from;
+    while i < line.len() {
+        let ch = line[i..].chars().next()?;
+        if ch == '\\' {
+            i += ch.len_utf8();
+            if let Some(next) = line[i..].chars().next() {
+                i += next.len_utf8();
+            }
+        } else if ch == q {
+            let mut count = 0usize;
+            let mut j = i;
+            while j < line.len() && count < 3 && line[j..].starts_with(q) {
+                j += q.len_utf8();
+                count += 1;
+            }
+            if count == 3 {
+                return Some(j);
+            }
+            i = j.max(i + ch.len_utf8());
+        } else {
+            i += ch.len_utf8();
+        }
+    }
+    None
+}
+
+fn python_line(
+    line: &str,
+    chars: &[(usize, char)],
+    styles: &mut [Style],
+    state: &mut HighlightState,
+) {
     let len = line.len();
-    paint(chars, styles, 0, len, fg(Color::Gray));
-    let mut pos = 0;
+    if let Some(q) = state.triple {
+        match find_triple_close(line, 0, q) {
+            Some(end) => {
+                paint(chars, styles, 0, end, fg(Color::Green));
+                state.triple = None;
+                python_lex(line, chars, styles, state, end);
+            }
+            None => paint(chars, styles, 0, len, fg(Color::Green)),
+        }
+        return;
+    }
+    python_lex(line, chars, styles, state, 0);
+}
+
+fn python_lex(
+    line: &str,
+    chars: &[(usize, char)],
+    styles: &mut [Style],
+    state: &mut HighlightState,
+    from: usize,
+) {
+    let len = line.len();
+    let mut pos = from;
     while pos < len {
         let ch = line[pos..].chars().next().expect("pos is within line");
         if ch.is_whitespace() {
@@ -387,20 +551,39 @@ fn python_line(line: &str, chars: &[(usize, char)], styles: &mut [Style]) {
             );
             break;
         } else if ch == '"' || ch == '\'' {
-            let mut i = pos + ch.len_utf8();
-            let mut escaped = false;
-            while let Some(c) = line[i..].chars().next() {
-                i += c.len_utf8();
-                if escaped {
-                    escaped = false;
-                } else if c == '\\' {
-                    escaped = true;
-                } else if c == ch {
-                    break;
+            let quote_len = ch.len_utf8();
+            let triple = line[pos + quote_len..].starts_with(ch)
+                && line[pos + 2 * quote_len..].starts_with(ch);
+            if triple {
+                let start = pos;
+                let body = pos + 3 * quote_len;
+                match find_triple_close(line, body, ch) {
+                    Some(end) => {
+                        paint(chars, styles, start, end, fg(Color::Green));
+                        pos = end;
+                    }
+                    None => {
+                        paint(chars, styles, start, len, fg(Color::Green));
+                        state.triple = Some(ch);
+                        break;
+                    }
                 }
+            } else {
+                let mut i = pos + quote_len;
+                let mut escaped = false;
+                while let Some(c) = line[i..].chars().next() {
+                    i += c.len_utf8();
+                    if escaped {
+                        escaped = false;
+                    } else if c == '\\' {
+                        escaped = true;
+                    } else if c == ch {
+                        break;
+                    }
+                }
+                paint(chars, styles, pos, i, fg(Color::Green));
+                pos = i;
             }
-            paint(chars, styles, pos, i, fg(Color::Green));
-            pos = i;
         } else if ch.is_ascii_digit() {
             let start = pos;
             let mut i = pos;
@@ -425,7 +608,8 @@ fn python_line(line: &str, chars: &[(usize, char)], styles: &mut [Style]) {
                     break;
                 }
             }
-            if PY_WORDS.split_whitespace().any(|w| w == &line[start..i]) {
+            let word = &line[start..i];
+            if word_in(PY_WORDS, word) {
                 paint(
                     chars,
                     styles,
@@ -433,6 +617,26 @@ fn python_line(line: &str, chars: &[(usize, char)], styles: &mut [Style]) {
                     i,
                     st(Color::Magenta, true, false, false),
                 );
+            } else if word_in(PY_CONSTANTS, word) {
+                paint(chars, styles, start, i, fg(Color::Yellow));
+            } else if word_in(PY_BUILTINS, word)
+                || word == "self"
+                || word == "cls"
+                || is_type_name(word)
+            {
+                paint(chars, styles, start, i, fg(Color::Blue));
+            } else {
+                let mut look = i;
+                while let Some(c) = line[look..].chars().next() {
+                    if space(Some(c)) {
+                        look += c.len_utf8();
+                    } else {
+                        break;
+                    }
+                }
+                if line[look..].starts_with('(') {
+                    paint(chars, styles, start, i, fg(Color::Cyan));
+                }
             }
             pos = i;
         } else {
@@ -541,6 +745,10 @@ mod tests {
         styles[line[..start].chars().count()]
     }
 
+    fn keyword_style() -> Style {
+        st(Color::Magenta, true, false, false)
+    }
+
     #[test]
     fn markdown_and_python_highlighting() {
         let mut state = HighlightState::default();
@@ -548,6 +756,8 @@ mod tests {
         let styles = highlight_line(line, &mut state);
         assert_eq!(styles[0], fg(Color::DarkGray));
         assert_eq!(style_at(line, &styles, "标题 text"), heading_style(2));
+        assert_eq!(heading_style(1), heading_style(6));
+        assert_eq!(heading_style(3), st(Color::Cyan, true, false, false));
 
         let line = "a `code` **bold** *ital* _em_ ~~del~~ snake_case_name";
         let styles = highlight_line(line, &mut state);
@@ -566,38 +776,118 @@ mod tests {
         );
         assert_eq!(style_at(line, &styles, "snake_case_name"), Style::default());
 
-        let line = "```python";
-        assert!(highlight_line(line, &mut state)
-            .iter()
-            .all(|&s| s == fg(Color::DarkGray)));
+        let line = "> 引用 **粗体** `代码`";
+        let styles = highlight_line(line, &mut state);
+        assert_eq!(styles[0], fg(Color::Cyan));
+        assert_eq!(
+            style_at(line, &styles, "引用"),
+            st(Color::DarkGray, false, true, false)
+        );
+        assert_eq!(
+            style_at(line, &styles, "**粗体**"),
+            st(Color::DarkGray, false, true, false).add_modifier(Modifier::BOLD)
+        );
+        assert_eq!(style_at(line, &styles, "`代码`"), fg(Color::Green));
+
+        let line = r#"@property collection="AI笔记" tag="自动化","示例""#;
+        let styles = highlight_line(line, &mut state);
+        assert_eq!(style_at(line, &styles, "@property"), keyword_style());
+        assert_eq!(style_at(line, &styles, "\"AI笔记\""), fg(Color::Green));
+        assert_eq!(style_at(line, &styles, "collection"), Style::default());
+
+        let line = "@trigger every day 09:00";
+        let styles = highlight_line(line, &mut state);
+        assert_eq!(style_at(line, &styles, "@trigger"), keyword_style());
+        assert_eq!(style_at(line, &styles, "09"), fg(Color::Yellow));
+        assert_eq!(style_at(line, &styles, ":00"), Style::default());
+
+        let escaped = r#"\@property not="directive""#;
+        let styles = highlight_line(escaped, &mut state);
+        assert_eq!(style_at(escaped, &styles, "@property"), Style::default());
+
+        // Only up to 3 leading spaces open/close a fence (matches Rust parser).
+        highlight_line("   ```python", &mut state);
+        assert!(state.fence.is_some());
+        let styles = highlight_line("    ```", &mut state);
+        assert!(state.fence.is_some());
+        assert!(styles.iter().all(|&s| s == Style::default()));
         let line = "def greet(name): return \"hi\"  # note";
         let styles = highlight_line(line, &mut state);
-        assert_eq!(
-            style_at(line, &styles, "def"),
-            st(Color::Magenta, true, false, false)
-        );
+        assert_eq!(style_at(line, &styles, "def"), keyword_style());
+        assert_eq!(style_at(line, &styles, "greet"), fg(Color::Cyan));
         assert_eq!(style_at(line, &styles, "\"hi\""), fg(Color::Green));
         assert_eq!(
             style_at(line, &styles, "# note"),
             st(Color::DarkGray, false, true, false)
         );
-        assert!(highlight_line("```", &mut state)
+        assert!(highlight_line("   ```   ", &mut state)
             .iter()
             .all(|&s| s == fg(Color::DarkGray)));
+        assert!(state.fence.is_none());
 
-        assert!(highlight_line("@py", &mut state)
+        let line = "@py";
+        assert!(highlight_line(line, &mut state)
             .iter()
-            .all(|&s| s == fg(Color::DarkGray)));
+            .all(|&s| s == keyword_style()));
         let line = "if x == 1:  # c";
         let styles = highlight_line(line, &mut state);
-        assert_eq!(
-            style_at(line, &styles, "if"),
-            st(Color::Magenta, true, false, false)
-        );
+        assert_eq!(style_at(line, &styles, "if"), keyword_style());
         assert_eq!(style_at(line, &styles, "1"), fg(Color::Yellow));
-        assert!(highlight_line("@end", &mut state)
-            .iter()
-            .all(|&s| s == fg(Color::DarkGray)));
+        // Indented `@end` is Python code, not the block terminator.
+        let line = "  @end";
+        let styles = highlight_line(line, &mut state);
+        assert!(state.py);
+        assert_eq!(style_at(line, &styles, "@end"), Style::default());
+        // Trailing whitespace after a column-0 `@end` still closes the block.
+        let line = "@end  ";
+        let styles = highlight_line(line, &mut state);
+        assert!(!state.py);
+        assert_eq!(style_at(line, &styles, "@end"), keyword_style());
+        // Indented `@py` is not a directive at all.
+        let line = "  @py";
+        let styles = highlight_line(line, &mut state);
+        assert!(!state.py);
+        assert_eq!(style_at(line, &styles, "@py"), Style::default());
+
+        // Python roles: keywords/constants/builtins/function calls/strings.
+        assert_eq!(highlight_line("@py", &mut state), vec![keyword_style(); 3]);
+        let line = "result = print(str(health))";
+        let styles = highlight_line(line, &mut state);
+        assert_eq!(style_at(line, &styles, "print"), fg(Color::Blue));
+        assert_eq!(style_at(line, &styles, "str"), fg(Color::Blue));
+        assert_eq!(style_at(line, &styles, "result"), Style::default());
+        let line = "if ok and not done: greet( x )";
+        let styles = highlight_line(line, &mut state);
+        assert_eq!(style_at(line, &styles, "if"), keyword_style());
+        assert_eq!(style_at(line, &styles, "greet"), fg(Color::Cyan));
+        assert_eq!(style_at(line, &styles, "done"), Style::default());
+        let line = "path = Path.home() / self.dir";
+        let styles = highlight_line(line, &mut state);
+        assert_eq!(style_at(line, &styles, "Path"), fg(Color::Blue));
+        assert_eq!(style_at(line, &styles, "home"), fg(Color::Cyan));
+        assert_eq!(style_at(line, &styles, "self"), fg(Color::Blue));
+        let line = "flag = True; n = None; m = 25";
+        let styles = highlight_line(line, &mut state);
+        assert_eq!(style_at(line, &styles, "True"), fg(Color::Yellow));
+        assert_eq!(style_at(line, &styles, "None"), fg(Color::Yellow));
+        assert_eq!(style_at(line, &styles, "25"), fg(Color::Yellow));
+
+        // Triple-quoted strings continue across lines.
+        let line = "s = \"\"\"多行";
+        let styles = highlight_line(line, &mut state);
+        assert_eq!(style_at(line, &styles, "\"\"\"多行"), fg(Color::Green));
+        assert_eq!(state.triple, Some('"'));
+        let line = "字符串\"\"\" + x";
+        let styles = highlight_line(line, &mut state);
+        assert_eq!(style_at(line, &styles, "字符串\"\"\""), fg(Color::Green));
+        assert_eq!(style_at(line, &styles, "x"), Style::default());
+        assert_eq!(state.triple, None);
+
+        // An unclosed @py block runs to the end of the text.
+        let mut state = HighlightState::default();
+        highlight_line("@py", &mut state);
+        highlight_line("x = 1", &mut state);
+        assert!(state.py);
     }
 
     #[test]

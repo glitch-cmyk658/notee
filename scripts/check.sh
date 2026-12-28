@@ -29,7 +29,7 @@ cargo build --workspace
 if ! command -v nvim >/dev/null 2>&1; then
   echo "check: nvim not found; skipping headless plugin tests" >&2
 else
-  for test in headless run_headless complete_headless lsp_headless; do
+  for test in headless run_headless complete_headless lsp_headless syntax_headless; do
     echo "==> nvim/tests/$test.lua"
     nvim --headless -u NONE --cmd 'set rtp+=./nvim' -l "nvim/tests/$test.lua"
   done

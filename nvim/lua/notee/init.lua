@@ -50,6 +50,8 @@ local function set_highlights()
     "NoteeCollection:Function",
     "NoteeWarning:DiagnosticWarn",
     "NoteeNumber:Number",
+    "NoteeDirective:Keyword",
+    "NoteeString:String",
     "NoteeOk:DiagnosticOk",
     "NoteeErr:DiagnosticError",
   }) do
@@ -223,6 +225,7 @@ function M.attach(buf)
   end
   links.attach(buf)
   links.refresh(buf)
+  require("notee.syntax").attach(buf)
   if M.config.keymaps then
     require("notee.complete").apply_keymaps(buf)
   end
