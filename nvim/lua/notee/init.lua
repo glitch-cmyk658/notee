@@ -54,11 +54,15 @@ local function define_commands()
     NoteeClear = { "run", "clear", "NoteE: clear output panel and quickfix" },
     NoteeBacklinks = { "links", "toggle_backlinks", "NoteE: toggle backlinks for current note" },
     NoteeLinks = { "links", "open_stats", "NoteE: show vault wikilink statistics" },
+    NoteeSearch = { "search", "open", "NoteE: full-text search current vault", nargs = "*" },
   }
   for name, spec in pairs(cmds) do
-    vim.api.nvim_create_user_command(name, function()
-      require("notee." .. spec[1])[spec[2]](vim.api.nvim_get_current_buf())
-    end, { desc = spec[3] })
+    vim.api.nvim_create_user_command(name, function(opts)
+      require("notee." .. spec[1])[spec[2]](
+        vim.api.nvim_get_current_buf(),
+        spec.nargs and opts.fargs or nil
+      )
+    end, { desc = spec[3], nargs = spec.nargs or 0 })
   end
 end
 

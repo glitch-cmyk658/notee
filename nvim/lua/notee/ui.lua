@@ -1,0 +1,73 @@
+-- Shared floating-window and navigation helpers for the Notee nvim plugin.
+local M = {}
+
+function M.trim(s)
+  return (s:gsub("^%s+", ""):gsub("%s+$", ""))
+end
+
+function M.normalize(path)
+  if not path or path == "" then
+    return path
+  end
+  return vim.fs.normalize(vim.fn.fnamemodify(path, ":p"))
+end
+
+function M.echo(text, hl)
+  vim.api.nvim_echo({ { text, hl or "Comment" } }, true, {})
+end
+
+function M.jump_to(path, lnum)
+  local target = M.normalize(path)
+  vim.cmd("normal! m'")
+  if target ~= M.normalize(vim.api.nvim_buf_get_name(0)) then
+    vim.cmd("hide edit " .. vim.fn.fnameescape(target))
+  end
+  vim.api.nvim_win_set_cursor(0, { math.max(1, lnum or 1), 0 })
+  pcall(vim.cmd, "normal! zz")
+end
+
+function M.close_float(state)
+  local win, buf = state.win, state.buf
+  state.win, state.buf = nil, nil
+  if win and vim.api.nvim_win_is_valid(win) then
+    pcall(vim.api.nvim_win_close, win, true)
+  end
+  if buf and vim.api.nvim_buf_is_valid(buf) then
+    pcall(vim.api.nvim_buf_delete, buf, { force = true })
+  end
+end
+
+function M.open_float(title, lines, filetype, wr, hr, cap)
+  local buf = vim.api.nvim_create_buf(false, true)
+  vim.bo[buf].buftype, vim.bo[buf].bufhidden, vim.bo[buf].swapfile = "nofile", "wipe", false
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+  vim.bo[buf].modifiable = false
+  vim.bo[buf].filetype = filetype or ""
+  local width = math.min(
+    math.max(20, math.min(vim.o.columns - 4, math.floor(vim.o.columns * wr), cap or 110)),
+    math.max(20, vim.o.columns - 4)
+  )
+  local height = math.min(#lines, math.max(3, math.min(vim.o.lines - 4, math.floor(vim.o.lines * hr))))
+  local win = vim.api.nvim_open_win(buf, true, {
+    relative = "editor",
+    width = width,
+    height = math.max(1, height),
+    row = math.max(0, math.floor((vim.o.lines - math.max(1, height)) / 2) - 1),
+    col = math.max(0, math.floor((vim.o.columns - width) / 2)),
+    border = "rounded",
+    title = title,
+    title_pos = "center",
+    style = "minimal",
+  })
+  vim.wo[win].wrap, vim.wo[win].number, vim.wo[win].signcolumn = false, false, "no"
+  vim.wo[win].relativenumber = false
+  local s = { win = win, buf = buf }
+  for _, lhs in ipairs({ "q", "<Esc>" }) do
+    vim.keymap.set("n", lhs, function()
+      M.close_float(s)
+    end, { buffer = buf, nowait = true, desc = "NoteE: 关闭浮窗" })
+  end
+  return s
+end
+
+return M

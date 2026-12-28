@@ -336,6 +336,145 @@ check(stats_text:find("解析警告", 1, true) ~= nil, "stats float shows warnin
 check(stats_text:find("broken.md", 1, true) ~= nil, "stats float lists skipped note: " .. stats_text)
 vim.fn.delete(root2, "rf")
 
+-- Full-text search picker (`:NoteeSearch`): uses the Rust CLI for the current vault.
+local search = require("notee.search")
+write("meta.md", {
+    '@property collection="检索合集"',
+    "# Zeta",
+    "",
+})
+
+-- Drop the link-stats float left open above so window focus starts on a note.
+for _, win in ipairs(vim.api.nvim_list_wins()) do
+    if vim.api.nvim_win_get_config(win).relative ~= "" then
+        pcall(vim.api.nvim_win_close, win, true)
+    end
+end
+
+local function find_float()
+    for _, win in ipairs(vim.api.nvim_list_wins()) do
+        if
+            vim.api.nvim_win_get_config(win).relative ~= ""
+            and vim.bo[vim.api.nvim_win_get_buf(win)].filetype == "notee-search"
+        then
+            return win
+        end
+    end
+end
+
+local function float_text(win)
+    return table.concat(vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(win), 0, -1, false), "\n")
+end
+
+vim.cmd("edit " .. vim.fn.fnameescape(alpha))
+buf = current_buf()
+check(search.open(buf, { "Beta" }) == true, "search.open returns true")
+local s_win = find_float()
+check(s_win ~= nil, "search float opened")
+local s_text = s_win and float_text(s_win) or ""
+check(s_text:find("alpha.md:4", 1, true) ~= nil, "search lists alpha match: " .. s_text)
+check(s_text:find("beta.md:1", 1, true) ~= nil, "search lists beta match")
+check(s_text:find("delta.md:2", 1, true) ~= nil, "search lists delta match")
+check(s_text:find("j/k", 1, true) ~= nil, "search float shows footer hint")
+local qf = vim.fn.getqflist({ title = 1, items = 1 })
+check(
+    type(qf.title) == "string" and qf.title == "NoteE: search Beta",
+    "search sets quickfix title: " .. tostring(qf.title)
+)
+local qf_items = qf.items or {}
+check(#qf_items == 7, "search quickfix has seven match lines, got " .. #qf_items)
+if qf_items[1] then
+    check(
+        vim.fn.fnamemodify(vim.fn.bufname(qf_items[1].bufnr), ":t") == "beta.md"
+            and qf_items[1].lnum == 1,
+        "quickfix first entry is beta.md line 1 (most matches first)"
+    )
+end
+-- Enter on the alpha.md:4 row jumps there and closes the float.
+if s_win then
+    vim.api.nvim_set_current_win(s_win)
+    vim.api.nvim_win_set_cursor(s_win, { 4, 0 })
+    vim.api.nvim_feedkeys(
+        vim.api.nvim_replace_termcodes("<CR>", true, false, true),
+        "mx",
+        false
+    )
+    local jumped = vim.wait(1500, function()
+        return vim.api.nvim_buf_get_name(0):match("alpha%.md$") ~= nil and find_float() == nil
+    end, 20)
+    check(jumped, "Enter on a search result jumps and closes the float")
+    check(vim.api.nvim_win_get_cursor(0)[1] == 4, "search jump lands on alpha.md line 4")
+end
+
+-- Metadata-only hits (collection/title/filename) still produce a row.
+check(search.open(buf, { "meta" }) == true, "search meta-only returns true")
+s_win = find_float()
+s_text = s_win and float_text(s_win) or ""
+check(
+    s_text:find("meta.md  (匹配标题/文件名)", 1, true) ~= nil,
+    "meta-only search row: " .. s_text
+)
+qf = vim.fn.getqflist({ title = 1, items = 1 })
+check(#(qf.items or {}) == 1, "meta-only search sets one quickfix entry")
+if s_win then
+    vim.api.nvim_set_current_win(s_win)
+    vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("q", true, false, true), "mx", false)
+end
+
+-- --regex and --collection flags are forwarded to notee search.
+check(search.open(buf, { "--regex", "^beta body$" }) == true, "search --regex returns true")
+s_win = find_float()
+s_text = s_win and float_text(s_win) or ""
+check(
+    s_text:find("beta.md:3", 1, true) ~= nil and s_text:find("alpha.md", 1, true) == nil,
+    "regex search only lists the matching line: " .. s_text
+)
+check(search.open(buf, { "--collection", "检索合集", "Zeta" }) == true, "search --collection returns true")
+s_win = find_float()
+s_text = s_win and float_text(s_win) or ""
+check(
+    s_text:find("meta.md:2", 1, true) ~= nil and s_text:find("alpha.md", 1, true) == nil,
+    "collection filter limits results: " .. s_text
+)
+check(search.open(buf, { "--bogus", "x" }) == false, "unknown search flag is rejected")
+
+-- Without a query, :NoteeSearch prompts; cancelling does nothing.
+s_win = find_float()
+if s_win then
+    vim.api.nvim_set_current_win(s_win)
+    vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("q", true, false, true), "mx", false)
+end
+local asked_prompt = nil
+local original_input = vim.ui.input
+vim.ui.input = function(opts, cb)
+    asked_prompt = opts.prompt
+    cb("Beta")
+end
+check(search.open(buf, {}) == true, "search prompt path returns true")
+vim.ui.input = original_input
+check(asked_prompt and asked_prompt:find("搜索", 1, true) ~= nil, "search prompt text shown")
+s_win = find_float()
+check(s_win ~= nil, "prompted search opens float")
+if s_win then
+    vim.api.nvim_set_current_win(s_win)
+    vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("q", true, false, true), "mx", false)
+end
+check(find_float() == nil, "q closes search float")
+
+-- The user command forwards its arguments/flags to the search module.
+vim.cmd("NoteeSearch --regex ^beta")
+s_win = find_float()
+s_text = s_win and float_text(s_win) or ""
+check(s_win ~= nil, ":NoteeSearch opens the search float")
+check(s_text:find("beta.md:3", 1, true) ~= nil, ":NoteeSearch forwards flags: " .. s_text)
+if s_win then
+    vim.api.nvim_set_current_win(s_win)
+    vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("q", true, false, true), "mx", false)
+end
+check(find_float() == nil, ":NoteeSearch float closes with q")
+-- Force a rebuild of the link index after adding meta.md for later tests.
+links.invalidate()
+
 -- delta.md link by filename and to a heading
 links.invalidate()
 vim.cmd("edit " .. vim.fn.fnameescape(delta))

@@ -11,10 +11,10 @@
 NoteE 是一个以本地 Markdown 库为中心的轻量工作台：
 
 - **一个库，多种入口**：CLI、TUI、nvim 插件、`notee lsp`、`notee daemon` 和 `notee remind` 共用同一套 Rust 解析/索引/执行核心和同一份笔记数据，不是几个互不相干的小工具拼在一起。
-- **收集与整理**：TUI 里按合集浏览、阅读、新建、编辑笔记和合集，按 `/` 全文搜索；`notee search` 跨所有登记工作区全文搜索（支持正则与合集/标签/属性过滤）；`notee quick` 随手记；`[[双链]]` 支持高亮、跳转、反向链接和输入补全。合集默认由笔记里的 `@property collection` 决定，从 TUI 创建的空合集单独记在库根 `.notee-collections.json`。
+- **收集与整理**：TUI 里按合集浏览、阅读、新建、编辑笔记和合集，按 `/` 全文搜索；`notee search` 跨所有登记工作区全文搜索（支持正则与合集/标签/属性过滤），nvim 里 `:NoteeSearch` 在当前库搜索并弹出结果浮窗/quickfix；`notee quick` 随手记；`[[双链]]` 支持高亮、跳转、反向链接和输入补全。合集默认由笔记里的 `@property collection` 决定，从 TUI 创建的空合集单独记在库根 `.notee-collections.json`。
 - **查询与执行**：`@query` 按合集/标签/自定义属性筛选并排序笔记，再注入 Python；`@py ... @end` 块整篇先编译、再在同一 Python 命名空间里按顺序执行一次。正文默认不参与执行，结果不写回正文，stdout/stderr 和状态记录在 `.state/`，`@output` 可选把 stdout 导出到文件。
 - **调度与提醒**：`@trigger` 交给 `notee daemon` 按本地时间执行并发出桌面通知，睡眠/停机错过会补发；`notee remind` 提供不依赖笔记库的一行提醒。
-- **编辑器与语言支持**：nvim 插件提供 `:ce`/`:ck`/`:co`、双链跳转/反链/统计；`notee lsp` 提供实时 NoteE 语法诊断、指令补全、hover 和双链跳转，并代理 basedpyright/pyright 为 `@py` 块提供补全、hover、跳转和实时诊断。
+- **编辑器与语言支持**：nvim 插件提供 `:ce`/`:ck`/`:co`、双链跳转/反链/统计、`:NoteeSearch` 全文搜索；`notee lsp` 提供实时 NoteE 语法诊断、指令补全、hover 和双链跳转，并代理 basedpyright/pyright 为 `@py` 块提供补全、hover、跳转和实时诊断。
 - **纯文本与派生数据**：笔记是普通 Markdown 文件，合集、标签、自定义属性、查询、输入、输出、触发都写在笔记里；索引、运行状态、历史、锁和心跳都在 `.state/`，属于可重建的派生数据。
 
 完整定稿见 [DESIGN.md](DESIGN.md)。
@@ -270,7 +270,7 @@ cp -r playground ~/notee-playground
 cd ~/notee-playground && nvim welcome.md
 ```
 
-里面的 `welcome.md` 是按「操作 / 预期」整理的功能用例手册（双链、补全、反链、`:links`、代码笔记、TUI 与搜索、随手记、定时触发与执行历史）；`code-demo.md` 可以 `:ce` 运行，`prompt-demo.md` 演示 `@input` 输入提示，`trigger-demo.md` 用 `cron="* * * * *"` 演示 `notee triggers` / `notee daemon` / `history`，`reference.md` 附自定义属性、`.notee-properties.json` 与 `notee search` 示例。
+里面的 `welcome.md` 是按「操作 / 预期」整理的功能用例手册（双链、补全、反链、`:links`、`:NoteeSearch`、代码笔记、TUI 与搜索、随手记、定时触发与执行历史）；`code-demo.md` 可以 `:ce` 运行，`prompt-demo.md` 演示 `@input` 输入提示，`trigger-demo.md` 用 `cron="* * * * *"` 演示 `notee triggers` / `notee daemon` / `history`，`reference.md` 附自定义属性、`.notee-properties.json` 与 `notee search` 示例。
 
 **命令**（库内 markdown buffer 里可用；也可用完整命令）：
 
@@ -282,6 +282,7 @@ cd ~/notee-playground && nvim welcome.md
 | `:NoteeRun` / `:NoteeCheck` / `:NoteeClear` | 上面三个命令的完整名 |
 | `:NoteeBacklinks` | 切换反向链接浮窗 |
 | `:links` / `:NoteeLinks` | 链接统计浮窗：总数/已解析/坏链/多义/缺标题/孤儿、按合集统计、坏链列表（`<CR>` 跳到来源行） |
+| `:NoteeSearch` | 在当前笔记库全文搜索（参数同 `notee search`：`--regex`/`--collection`/`--tag`/`--property`/`--limit`，不带查询词时提示输入）；结果同时写入 quickfix 并弹出悬浮列表（`j/k` 选择、`<CR>` 跳到命中行、`q`/`<Esc>` 关闭） |
 
 运行结果显示在底部可滚动 scratch 分屏；失败时 Python traceback 里的笔记行号会进 quickfix（`:copen`）；输出区按 `q` / `<Esc>` 关闭。
 
@@ -351,6 +352,7 @@ cd ~/notee-playground && nvim welcome.md
 - **2026-12-28 `@py` Python LSP 代理（已完成）**：`notee lsp` 内部代理 basedpyright/pyright：虚拟 Python 文档 + 行号/URI/诊断映射 + `@input`/`@query` 注入类型、`basic` 模式、诊断合并且只保留 `@py` 代码行（文件头定义映射回指令行）、后台异步启动（5 秒超时）与崩溃清理、请求白名单/取消/超时、补全 resolve 与文件头 edit 丢弃、块外不转发、缺失 server 降级并提示一次；nvim 的 `lsp_active*` 扩展到 `@py` 代码行（含 BOM）并适配真实 LazyVim/blink；`NOTEE_PY_LSP` 可覆盖或禁用；`:ck` 仍是离线整篇检查。
 - **2026-12-28 自定义属性与全文搜索（已完成）**：`@property` 支持任意 `key="value"` 自定义属性；库根 `.notee-properties.json` 的 `orders` 声明枚举顺序；`@query` 支持 `= != > >= < <=` 属性条件与自定义属性排序；`inspect`/`links`/`@query` 注入结果带 `properties`，TUI 卡片显示、LSP 补全与 hover 同步；新增 `notee search`（跨登记工作区、`--regex`/`--collection`/`--tag`/`--property`/`--limit`/`--json`）与 TUI `/` 搜索（结果列表、打开阅读器自动滚到首个命中行）。
 - **2026-12-28 并发与崩溃恢复（已完成）**：合集清单读写加锁；连续 daemon 每个库独立线程 tick（慢笔记不拖慢其他库或提醒）；Python LSP 崩溃自动重启（有上限）；daemon 锁竞争测试改为确定性握手。
+- **2026-12-28 nvim `:NoteeSearch`（已完成）**：在当前库调用 `notee search --json` 并把命中显示为悬浮结果列表（`路径:行号 片段`，仅元数据命中标 `(匹配标题/文件名)`，`j/k`、`<CR>` 跳到命中行、`q` 关闭）同时写入 quickfix；支持 `--regex`/`--collection`/`--tag`/`--property`/`--limit` 与无参数输入提示；抽出 nvim 浮窗/跳转公共工具 `ui.lua` 供 links/search 共用。
 - 更后面：AI CLI 会话协议、SQLite 缓存等。
 
 ## 开发
