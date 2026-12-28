@@ -8,8 +8,10 @@ pub mod link_index;
 pub mod links;
 pub mod markdown;
 pub mod parser;
+pub mod properties;
 pub mod remind;
 pub mod schedule;
+pub mod search;
 pub mod vault;
 
 pub use ast::*;
@@ -39,6 +41,10 @@ pub use links::{
 pub use parser::{
     directive_lines, note_title, parse_note, parse_note_errors, parse_note_lenient, ParseError,
 };
+pub use properties::{
+    compare_property_values, is_reserved_property_key, is_valid_property_key, load_property_config,
+    properties_path, PropertyConfig, PropertyOrders, PROPERTIES_FILE, PROPERTIES_FORMAT_VERSION,
+};
 pub use remind::{
     due_reminders, mark_fired, parse_remind_words, schedule_label, DueReminder, NewReminder,
     Reminder, ReminderKind, ReminderStore, REMINDER_FORMAT_VERSION,
@@ -48,4 +54,5 @@ pub use schedule::{
     next_run_ms, now_ms, trigger_display, trigger_matches, Cron, FiredRecord, LocalTime,
     TriggerState,
 };
+pub use search::{search_vault, SearchHit, SearchMatch, SearchOptions};
 pub use vault::{QueryResultNote, Vault};

@@ -8,7 +8,7 @@ use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 use tempfile::tempdir;
 
 fn write(path: &Path, content: &str) {
@@ -89,6 +89,7 @@ const LINK_NOTE_KEYS: &[&str] = &[
     "stem",
     "title",
     "collection",
+    "properties",
     "headings",
     "preview",
     "links",
@@ -197,7 +198,7 @@ fn contract_links_index_overlay_and_errors() {
     let a = root.join("a.md");
     write(
         &a,
-        "@property collection=\"学习\"\n# Alpha\n## Heading\n[[b]] [[missing]]\n",
+        "@property collection=\"学习\" status=\"doing\"\n# Alpha\n## Heading\n[[b]] [[missing]]\n",
     );
     write(&root.join("b.md"), "# Beta\n## B Heading\nbody\n");
 
@@ -231,6 +232,7 @@ fn contract_links_index_overlay_and_errors() {
         assert!(note_obj["stem"].is_string());
         assert!(note_obj["title"].is_string());
         assert!(note_obj["collection"].is_string() || note_obj["collection"].is_null());
+        assert!(note_obj["properties"].is_object());
         assert!(note_obj["preview"].is_array());
         for item in note_obj["preview"].as_array().unwrap() {
             assert!(item.is_string());
@@ -329,6 +331,7 @@ fn contract_links_index_overlay_and_errors() {
         .unwrap();
     assert_eq!(live["title"], "Live Title");
     assert_eq!(live["collection"], Value::Null);
+    assert_eq!(live["properties"], json!({}));
     assert_eq!(live["links"].as_array().unwrap().len(), 1);
     assert_eq!(live["links"][0]["target"], "b");
     assert_eq!(live["links"][0]["status"], "ok");
@@ -389,6 +392,7 @@ const INSPECT_KEYS: &[&str] = &[
     "blocks",
     "collection",
     "tags",
+    "properties",
     "inputs",
     "queries",
     "triggers",
@@ -403,7 +407,7 @@ fn contract_inspect_run_check_and_error_shapes() {
     let note = root.join("note.md");
     write(
         &note,
-        "# Contract\n@property collection=\"测试\" tag=\"t\"\n@input who\n@input date=\"2026-12-23\"\n@query work = collection=\"测试\" sort=title\n@trigger every day 08:00\n@output out/report.md\n@py\nprint(f\"hello {who}\")\n@end\n",
+        "# Contract\n@property collection=\"测试\" tag=\"t\" status=\"doing\"\n@input who\n@input date=\"2026-12-23\"\n@query work = collection=\"测试\" status=\"doing\" sort=title\n@trigger every day 08:00\n@output out/report.md\n@py\nprint(f\"hello {who}\")\n@end\n",
     );
 
     let output = run_notee(root, &["--json", "inspect", note.to_str().unwrap()]);
@@ -414,6 +418,7 @@ fn contract_inspect_run_check_and_error_shapes() {
     assert_eq!(inspect_obj["command"], "inspect");
     assert!(inspect_obj["collection"].is_string());
     assert!(inspect_obj["tags"].is_array());
+    assert_eq!(inspect_obj["properties"], json!({"status": "doing"}));
     assert_array_keys(
         &inspect_obj["inputs"],
         &["name", "required", "default", "line"],
@@ -421,8 +426,19 @@ fn contract_inspect_run_check_and_error_shapes() {
     );
     assert_array_keys(
         &inspect_obj["queries"],
-        &["var", "collections", "tags", "sort", "line"],
+        &["var", "collections", "tags", "properties", "sort", "line"],
         "inspect.queries",
+    );
+    assert_array_keys(
+        &inspect_obj["queries"][0]["properties"],
+        &["key", "op", "values"],
+        "inspect.queries[].properties",
+    );
+    assert_eq!(inspect_obj["queries"][0]["properties"][0]["key"], "status");
+    assert_eq!(inspect_obj["queries"][0]["properties"][0]["op"], "=");
+    assert_eq!(
+        inspect_obj["queries"][0]["properties"][0]["values"],
+        json!(["doing"])
     );
     assert!(inspect_obj["triggers"].is_array());
     assert!(inspect_obj["output"].is_string());
@@ -807,4 +823,81 @@ fn contract_remind_shapes() {
     assert_eq!(error_obj["ok"], false);
     assert_eq!(error_obj["command"], "remind");
     assert_keys(&error_obj["error"], ERROR_KEYS, "remind error.error");
+}
+
+const SEARCH_RESULT_KEYS: &[&str] = &[
+    "path",
+    "rel_path",
+    "title",
+    "collection",
+    "tags",
+    "properties",
+    "matches",
+];
+const SEARCH_MATCH_KEYS: &[&str] = &["line", "text"];
+
+#[test]
+fn contract_search_json_shapes() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    write(&root.join(".notee"), "");
+    write(
+        &root.join("a.md"),
+        "# Alpha\n@property collection=\"工作\" tag=\"t\" status=\"doing\"\n项目计划正文\n",
+    );
+    write(&root.join("b.md"), "# Beta\n项目\n");
+
+    let output = run_notee(root, &["--json", "search", "项目"]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let json = parse_json(&output);
+    let object = assert_keys(
+        &json,
+        &[
+            "ok", "command", "root", "query", "regex", "results", "warnings",
+        ],
+        "search",
+    );
+    assert_eq!(object["ok"], true);
+    assert_eq!(object["command"], "search");
+    assert_eq!(object["query"], "项目");
+    assert_eq!(object["regex"], false);
+    assert!(object["root"].is_string());
+    assert!(object["warnings"].is_array());
+    assert_eq!(object["results"].as_array().unwrap().len(), 2);
+    assert_array_keys(&object["results"], SEARCH_RESULT_KEYS, "search.results");
+    for result in object["results"].as_array().unwrap() {
+        let result_obj = result.as_object().unwrap();
+        assert!(result_obj["path"].is_string());
+        assert!(result_obj["rel_path"].is_string());
+        assert!(result_obj["title"].is_string());
+        assert!(result_obj["collection"].is_string() || result_obj["collection"].is_null());
+        assert!(result_obj["tags"].is_array());
+        assert!(result_obj["properties"].is_object());
+        assert_array_keys(
+            &result_obj["matches"],
+            SEARCH_MATCH_KEYS,
+            "search.results[].matches",
+        );
+    }
+    let alpha = object["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|result| result["rel_path"] == "a.md")
+        .unwrap();
+    assert_eq!(alpha["properties"], json!({"status": "doing"}));
+    assert_eq!(alpha["matches"][0]["line"], 3);
+    assert_eq!(alpha["matches"][0]["text"], "项目计划正文");
+
+    let error = parse_json(&run_notee(root, &["--json", "search", "(", "--regex"]));
+    let error_obj = assert_keys(&error, &["ok", "command", "error"], "search regex error");
+    assert_eq!(error_obj["ok"], false);
+    assert_eq!(error_obj["command"], "search");
+    assert_keys(&error_obj["error"], ERROR_KEYS, "search regex error.error");
+    assert_eq!(error_obj["error"]["kind"], "invalid");
 }

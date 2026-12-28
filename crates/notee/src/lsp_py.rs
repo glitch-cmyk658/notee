@@ -57,9 +57,10 @@ pub fn build_virtual(source: &str) -> VirtualDoc {
         header.push("    text: str".to_string());
         header.push("    collection: str | None".to_string());
         header.push("    tags: list[str]".to_string());
+        header.push("    properties: dict[str, str]".to_string());
         header.push("    path: str".to_string());
         header.push(String::new());
-        for line in 2..=7u32 {
+        for line in 2..=8u32 {
             header_to_note.insert(line, query_line);
         }
     }
@@ -780,21 +781,22 @@ mod tests {
         let doc = build_virtual(source);
         assert_eq!(doc.line_count, 11);
         assert_eq!(doc.code_lines, BTreeSet::from([7]));
-        assert_eq!(doc.header_lines, 13);
+        assert_eq!(doc.header_lines, 14);
         let lines: Vec<&str> = doc.text.split('\n').collect();
         assert_eq!(
             lines.len(),
             doc.header_lines as usize + doc.line_count as usize
         );
-        assert_eq!(lines[9], "__name__: str = \"__main__\"");
-        assert_eq!(lines[10], "__file__: str = \"\"");
-        assert_eq!(lines[11], "greeting: str = str()");
-        assert_eq!(lines[12], "todos: list[_NoteeQueryNote] = []");
+        assert_eq!(lines[10], "__name__: str = \"__main__\"");
+        assert_eq!(lines[11], "__file__: str = \"\"");
+        assert_eq!(lines[12], "greeting: str = str()");
+        assert_eq!(lines[13], "todos: list[_NoteeQueryNote] = []");
         assert!(doc.text.contains("class _NoteeQueryNote(TypedDict):"));
-        assert_eq!(lines[13 + 7], "print(greeting)");
-        assert_eq!(lines[13 + 2], "");
-        assert_eq!(lines[13 + 6], "");
-        assert_eq!(lines[13 + 8], "");
+        assert!(doc.text.contains("properties: dict[str, str]"));
+        assert_eq!(lines[14 + 7], "print(greeting)");
+        assert_eq!(lines[14 + 2], "");
+        assert_eq!(lines[14 + 6], "");
+        assert_eq!(lines[14 + 8], "");
     }
 
     #[test]
@@ -901,16 +903,17 @@ mod tests {
     fn header_targets_map_to_directives_and_drop_unmapped_header() {
         let source = "@input greeting=\"hi\"\n@query todos = collection=\"学习\"\n@py\nprint(greeting, todos)\n@end\n";
         let doc = build_virtual(source);
-        assert_eq!(doc.header_lines, 13);
+        assert_eq!(doc.header_lines, 14);
         assert_eq!(doc.header_to_note.get(&2), Some(&1));
         assert_eq!(doc.header_to_note.get(&3), Some(&1));
-        assert_eq!(doc.header_to_note.get(&11), Some(&0));
-        assert_eq!(doc.header_to_note.get(&12), Some(&1));
+        assert_eq!(doc.header_to_note.get(&7), Some(&1));
+        assert_eq!(doc.header_to_note.get(&12), Some(&0));
+        assert_eq!(doc.header_to_note.get(&13), Some(&1));
         assert_eq!(doc.header_to_note.get(&0), None);
         let map = DocMap::new("file:///v/doc.md", "file:///v/doc.md.py", &doc);
         let definition = translate_definition(
             json!([
-                {"uri": "file:///v/doc.md.py", "range": {"start": {"line": 11, "character": 0}, "end": {"line": 11, "character": 8}}},
+                {"uri": "file:///v/doc.md.py", "range": {"start": {"line": 12, "character": 0}, "end": {"line": 12, "character": 8}}},
                 {"uri": "file:///v/doc.md.py", "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 5}}}
             ]),
             &map,

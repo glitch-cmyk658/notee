@@ -652,7 +652,7 @@ fn lsp_ignores_code_directives_strict_link_bounds_and_missing_headings() {
         }),
     );
     if let Some(value) = py_hover.pointer("/contents/value").and_then(Value::as_str) {
-        assert!(!value.contains("只支持 `collection`"), "{value}");
+        assert!(!value.contains("自定义属性"), "{value}");
     }
     let py_completion = client.result(
         "textDocument/completion",
@@ -1022,7 +1022,7 @@ fn lsp_python_proxy_with_basedpyright() {
         .pointer("/contents/value")
         .and_then(Value::as_str)
         .unwrap()
-        .contains("只支持 `collection`"));
+        .contains("自定义属性"));
 
     // Fixing the Python error clears Python diagnostics while NoteE updates
     // its own.
@@ -1188,7 +1188,7 @@ fn lsp_python_spawn_does_not_block_note_lsp() {
         .pointer("/contents/value")
         .and_then(Value::as_str)
         .unwrap()
-        .contains("只支持 `collection`"));
+        .contains("自定义属性"));
     assert!(
         started.elapsed() < Duration::from_secs(2),
         "NoteE LSP was blocked by a hanging Python server: {:?}",
@@ -1243,7 +1243,7 @@ fn lsp_python_proxy_degrades_without_server() {
         .pointer("/contents/value")
         .and_then(Value::as_str)
         .unwrap()
-        .contains("只支持 `collection`"));
+        .contains("自定义属性"));
     client.change(
         &uri,
         2,

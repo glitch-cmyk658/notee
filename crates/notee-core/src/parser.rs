@@ -2,6 +2,7 @@ use std::path::Path;
 
 use crate::ast::*;
 use crate::markdown::{content_lines, fence_close, fence_open};
+use crate::properties::{is_reserved_property_key, is_valid_property_key};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParseError {
@@ -426,6 +427,66 @@ fn validate_ident(name: &str, line: usize, what: &str) -> Result<(), ParseError>
     Ok(())
 }
 
+fn validate_property_key(key: &str, line: usize) -> Result<(), ParseError> {
+    if is_valid_property_key(key) && !is_reserved_property_key(key) {
+        Ok(())
+    } else if is_reserved_property_key(key) {
+        Err(ParseError::new(
+            line,
+            format!("`{key}` is reserved and cannot be used as a custom property key"),
+        ))
+    } else {
+        Err(ParseError::new(
+            line,
+            format!(
+                "invalid property key `{key}` (use an ASCII identifier: letter or _ first, then letters/digits/_/-)"
+            ),
+        ))
+    }
+}
+
+/// Split a `@query` condition token into `(key, operator, raw_value)`.
+/// Operators are matched outside quoted strings, longest first.
+pub fn split_condition_token(token: &str) -> Option<(&str, &str, &str)> {
+    let bytes = token.as_bytes();
+    let mut in_quotes = false;
+    let mut escaped = false;
+    let mut i = 0;
+    while i < token.len() {
+        let byte = bytes[i];
+        if in_quotes {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == b'"' {
+                in_quotes = false;
+            }
+            i += 1;
+            continue;
+        }
+        if byte == b'"' {
+            in_quotes = true;
+            i += 1;
+            continue;
+        }
+        if matches!(token.get(i..i + 2), Some(">=") | Some("<=") | Some("!=")) {
+            let key = token[..i].trim();
+            let op = &token[i..i + 2];
+            let rest = token[i + 2..].trim();
+            return (!key.is_empty()).then_some((key, op, rest));
+        }
+        if matches!(byte, b'=' | b'>' | b'<') {
+            let key = token[..i].trim();
+            let op = &token[i..i + 1];
+            let rest = token[i + 1..].trim();
+            return (!key.is_empty()).then_some((key, op, rest));
+        }
+        i += 1;
+    }
+    None
+}
+
 fn parse_input(doc: &mut Document, rest: &str, line: usize) -> Result<(), ParseError> {
     let tokens = tokenize_args(rest, line)?;
     let [raw] = tokens.as_slice() else {
@@ -463,7 +524,7 @@ fn parse_property(doc: &mut Document, rest: &str, line: usize) -> Result<(), Par
     if tokens.is_empty() {
         return Err(ParseError::new(
             line,
-            "`@property` expects at least one of `collection=...` or `tag=...`",
+            "`@property` expects at least one `key=value` argument (e.g. `collection=...`, `tag=...`, or a custom `key=\"value\"`)",
         ));
     }
     for token in tokens {
@@ -487,10 +548,9 @@ fn parse_property(doc: &mut Document, rest: &str, line: usize) -> Result<(), Par
                 }
             }
             other => {
-                return Err(ParseError::new(
-                    line,
-                    format!("unknown `@property` key `{other}` (supported: collection, tag)"),
-                ))
+                validate_property_key(other, line)?;
+                let value = unquote(raw, line)?;
+                doc.property.properties.insert(other.to_string(), value);
             }
         }
     }
@@ -517,8 +577,16 @@ fn parse_query(doc: &mut Document, rest: &str, line: usize) -> Result<(), ParseE
     }
     let mut filter = QueryFilter::default();
     let (mut seen_col, mut seen_tag, mut seen_sort) = (false, false, false);
+    let mut seen_properties = std::collections::BTreeSet::new();
     for token in tokenize_args(conditions.trim(), line)? {
-        let (key, raw) = parse_kv(&token, line, "@query")?;
+        let (key, op, raw) = split_condition_token(&token).ok_or_else(|| {
+            ParseError::new(
+                line,
+                format!(
+                    "`@query` condition `{token}` expects `key=value` (operators: =, !=, >, >=, <, <=)"
+                ),
+            )
+        })?;
         let duplicate = |seen: &mut bool, name: &str| -> Result<(), ParseError> {
             if std::mem::replace(seen, true) {
                 Err(ParseError::new(
@@ -531,14 +599,32 @@ fn parse_query(doc: &mut Document, rest: &str, line: usize) -> Result<(), ParseE
         };
         match key {
             "collection" => {
+                if op != "=" {
+                    return Err(ParseError::new(
+                        line,
+                        format!("`collection` only supports `=` in `@query`, got `{op}`"),
+                    ));
+                }
                 duplicate(&mut seen_col, "collection")?;
                 filter.collections = split_list(raw, line)?;
             }
             "tag" => {
+                if op != "=" {
+                    return Err(ParseError::new(
+                        line,
+                        format!("`tag` only supports `=` in `@query`, got `{op}`"),
+                    ));
+                }
                 duplicate(&mut seen_tag, "tag")?;
                 filter.tags = split_list(raw, line)?;
             }
             "sort" => {
+                if op != "=" {
+                    return Err(ParseError::new(
+                        line,
+                        format!("`sort` only supports `=` in `@query`, got `{op}`"),
+                    ));
+                }
                 duplicate(&mut seen_sort, "sort")?;
                 filter.sort = match unquote(raw, line)?.as_str() {
                     "-mtime" => SortOrder::MtimeDesc,
@@ -548,18 +634,53 @@ fn parse_query(doc: &mut Document, rest: &str, line: usize) -> Result<(), ParseE
                     "path" => SortOrder::PathAsc,
                     "-path" => SortOrder::PathDesc,
                     other => {
-                        return Err(ParseError::new(
-                            line,
-                            format!("unknown sort `{other}` (supported: -mtime, mtime, title, -title, path, -path)"),
-                        ))
+                        let (desc, key) = match other.strip_prefix('-') {
+                            Some(rest) => (true, rest),
+                            None => (false, other),
+                        };
+                        if !is_valid_property_key(key) || is_reserved_property_key(key) {
+                            return Err(ParseError::new(
+                                line,
+                                format!(
+                                    "unknown sort `{other}` (supported: -mtime, mtime, title, -title, path, -path, or a custom property like priority / -priority)"
+                                ),
+                            ));
+                        }
+                        if desc {
+                            SortOrder::PropertyDesc(key.to_string())
+                        } else {
+                            SortOrder::PropertyAsc(key.to_string())
+                        }
                     }
                 };
             }
             other => {
-                return Err(ParseError::new(
-                    line,
-                    format!("unknown `@query` key `{other}` (supported: collection, tag, sort)"),
-                ))
+                validate_property_key(other, line)?;
+                if !seen_properties.insert(other.to_string()) {
+                    return Err(ParseError::new(
+                        line,
+                        format!("duplicate `{other}` condition in `@query`"),
+                    ));
+                }
+                let op = match op {
+                    "=" => PropertyOp::Eq,
+                    "!=" => PropertyOp::Ne,
+                    ">" => PropertyOp::Gt,
+                    ">=" => PropertyOp::Ge,
+                    "<" => PropertyOp::Lt,
+                    "<=" => PropertyOp::Le,
+                    other => {
+                        return Err(ParseError::new(
+                            line,
+                            format!("unknown `@query` operator `{other}`"),
+                        ))
+                    }
+                };
+                filter.properties.push(PropertyCondition {
+                    key: other.to_string(),
+                    op,
+                    values: split_list(raw, line)?,
+                });
             }
         }
     }

@@ -1206,6 +1206,15 @@ fn note_meta(note: &NoteRecord, now: u128) -> String {
                 .join(" "),
         );
     }
+    if !note.properties.is_empty() {
+        parts.push(
+            note.properties
+                .iter()
+                .map(|(key, value)| format!("{key}={value}"))
+                .collect::<Vec<_>>()
+                .join(" "),
+        );
+    }
     parts.push(format_age(note.mtime_ms, now));
     parts.join(" · ")
 }
@@ -2659,5 +2668,28 @@ mod tests {
     fn preview_for_uses_shared_code_block_scanner() {
         let text = "    ```md\n    # Not Preview\n# Title\n````\n# Still code\n````\n@py\nprint(\"x\")\n@end\n\n正文一\n正文二\n正文三\n";
         assert_eq!(preview_for(text, "Title"), "正文一 · 正文二");
+    }
+
+    #[test]
+    fn note_meta_shows_tags_and_custom_properties() {
+        let mut properties = std::collections::BTreeMap::new();
+        properties.insert("priority".to_string(), "P1".to_string());
+        properties.insert("status".to_string(), "doing".to_string());
+        let note = NoteRecord {
+            abs_path: PathBuf::from("/v/a.md"),
+            rel_path: PathBuf::from("a.md"),
+            title: "A".to_string(),
+            text: "# A\n".to_string(),
+            collection: None,
+            tags: vec!["期末".to_string()],
+            properties,
+            mtime_ms: 0,
+            triggers: Vec::new(),
+            required_inputs: Vec::new(),
+        };
+        assert_eq!(
+            note_meta(&note, 3_600_000),
+            "#期末 · priority=P1 status=doing · 1h"
+        );
     }
 }

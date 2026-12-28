@@ -9,7 +9,7 @@ use serde::Serialize;
 use serde_json::json;
 use tempfile::NamedTempFile;
 
-use crate::ast::Document;
+use crate::ast::{Document, PropertyCondition};
 use crate::error::NoteeError;
 use crate::history::{append_history, truncate_history_output, HistoryEntry};
 use crate::parser::{note_title, parse_note};
@@ -72,6 +72,7 @@ pub struct QuerySpec {
     pub var: String,
     pub collections: Vec<String>,
     pub tags: Vec<String>,
+    pub properties: Vec<PropertyCondition>,
     pub sort: String,
     pub line: usize,
 }
@@ -85,6 +86,7 @@ pub struct NoteInfo {
     pub blocks: usize,
     pub collection: Option<String>,
     pub tags: Vec<String>,
+    pub properties: BTreeMap<String, String>,
     pub inputs: Vec<InputSpec>,
     pub queries: Vec<QuerySpec>,
     pub triggers: Vec<String>,
@@ -268,6 +270,7 @@ pub fn inspect_note(note: &Path) -> Result<NoteInfo, NoteeError> {
         blocks: doc.blocks.len(),
         collection: doc.property.collection,
         tags: doc.property.tags,
+        properties: doc.property.properties,
         inputs: doc
             .inputs
             .iter()
@@ -285,6 +288,7 @@ pub fn inspect_note(note: &Path) -> Result<NoteInfo, NoteeError> {
                 var: query.var.clone(),
                 collections: query.filter.collections.clone(),
                 tags: query.filter.tags.clone(),
+                properties: query.filter.properties.clone(),
                 sort: query.filter.sort.as_str().to_string(),
                 line: query.line,
             })

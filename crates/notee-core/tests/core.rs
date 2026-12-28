@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 use notee_core::{
     check_note, directive_lines, list_triggers, local_time, next_run_ms, now_ms, parse_note,
     parse_note_errors, parse_note_lenient, parse_wikilink, read_history, resolve_root, run_due,
-    run_due_since, run_note, CheckOptions, LinkIndex, NoteeError, QueryFilter, ResolutionStatus,
-    RunOptions, RunStatus, ScheduleOptions, SortOrder, Trigger, Vault,
+    run_due_since, run_note, CheckOptions, LinkIndex, NoteeError, PropertyOp, QueryFilter,
+    ResolutionStatus, RunOptions, RunStatus, ScheduleOptions, SortOrder, Trigger, Vault,
 };
 use tempfile::tempdir;
 
@@ -378,7 +378,175 @@ assert all(n["path"].endswith(".md") for n in work)
     assert!(report.ok, "stderr: {}", report.stderr);
     let lines: Vec<&str> = report.stdout.lines().collect();
     assert_eq!(lines[0], "Alpha work|Beta work|Gamma work");
-    assert_eq!(lines[1], "collection,path,tags,text,title");
+    assert_eq!(lines[1], "collection,path,properties,tags,text,title");
+}
+
+#[test]
+fn parser_accepts_custom_properties_and_query_conditions() {
+    let doc = parse_note(
+        "# Custom\n@property collection=\"工作\" status=\"doing\" due=\"2026-12-31\" due=\"2027-01-01\" count=10\n@query q = result!=\"done\" priority>=\"P2\" due<\"2027-01-01\" sort=-priority\n",
+    )
+    .unwrap();
+    assert_eq!(doc.property.collection.as_deref(), Some("工作"));
+    assert_eq!(
+        doc.property.properties.get("status").map(String::as_str),
+        Some("doing")
+    );
+    // Repeated custom keys: the later value wins (like collection).
+    assert_eq!(
+        doc.property.properties.get("due").map(String::as_str),
+        Some("2027-01-01")
+    );
+    assert_eq!(
+        doc.property.properties.get("count").map(String::as_str),
+        Some("10")
+    );
+    let filter = &doc.queries[0].filter;
+    assert_eq!(filter.properties.len(), 3);
+    assert_eq!(filter.properties[0].key, "result");
+    assert_eq!(filter.properties[0].op, PropertyOp::Ne);
+    assert_eq!(filter.properties[0].values, vec!["done"]);
+    assert_eq!(filter.properties[1].key, "priority");
+    assert_eq!(filter.properties[1].op, PropertyOp::Ge);
+    assert_eq!(filter.properties[2].key, "due");
+    assert_eq!(filter.properties[2].op, PropertyOp::Lt);
+    assert_eq!(filter.sort, SortOrder::PropertyDesc("priority".to_string()));
+
+    let multi = parse_note("# T\n@query q = status=\"todo\",\"doing\" sort=priority\n").unwrap();
+    assert_eq!(
+        multi.queries[0].filter.properties[0].values,
+        vec!["todo", "doing"]
+    );
+    assert_eq!(
+        multi.queries[0].filter.sort,
+        SortOrder::PropertyAsc("priority".to_string())
+    );
+
+    assert!(parse_note("# T\n@property 1bad=\"x\"\n").is_err());
+    assert!(parse_note("# T\n@property sort=\"x\"\n")
+        .unwrap_err()
+        .message
+        .contains("reserved"));
+    assert!(parse_note("# T\n@query q = collection!=\"a\"\n").is_err());
+    assert!(parse_note("# T\n@query q = tag>=\"a\"\n").is_err());
+    assert!(parse_note("# T\n@query q = sort=bad!key\n").is_err());
+    assert!(parse_note("# T\n@query q = status\n").is_err());
+    assert!(parse_note("# T\n@query q = status=\"a\" status=\"b\"\n")
+        .unwrap_err()
+        .message
+        .contains("duplicate"));
+}
+
+#[test]
+fn query_filters_and_sorts_custom_properties() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    write(&root.join(".notee"), "");
+    write(
+        &root.join(".notee-properties.json"),
+        r#"{"version": 1, "orders": {"priority": ["P3", "P2", "P1"], "status": ["todo", "doing", "done"]}}"#,
+    );
+    write(
+        &root.join("a.md"),
+        "# A\n@property priority=\"P1\" status=\"doing\" count=\"10\" due=\"2027-01-02\"\n",
+    );
+    write(
+        &root.join("b.md"),
+        "# B\n@property priority=\"P2\" status=\"todo\" count=\"2\" due=\"2026-12-31\"\n",
+    );
+    write(
+        &root.join("c.md"),
+        "# C\n@property priority=\"P3\" status=\"done\" count=\"5\"\n",
+    );
+    write(&root.join("d.md"), "# D\n");
+
+    let vault = Vault::load(root).unwrap();
+    let titles = |query: &str| -> Vec<String> {
+        let filter = parse_note(&format!("# q\n{query}\n")).unwrap().queries[0]
+            .filter
+            .clone();
+        vault
+            .query(&filter, None)
+            .into_iter()
+            .map(|note| note.title)
+            .collect()
+    };
+
+    assert_eq!(
+        titles("@query q = priority>=\"P2\" sort=-priority"),
+        vec!["A", "B"]
+    );
+    assert_eq!(
+        titles("@query q = status<=\"doing\" sort=title"),
+        vec!["A", "B"]
+    );
+    assert_eq!(
+        titles("@query q = status!=\"done\" sort=title"),
+        vec!["A", "B"]
+    );
+    assert_eq!(
+        titles("@query q = status=\"todo\",\"done\" sort=title"),
+        vec!["B", "C"]
+    );
+    // Undeclared ordering: numbers compare numerically, dates as ISO strings.
+    assert_eq!(titles("@query q = count>2 sort=-count"), vec!["A", "C"]);
+    assert_eq!(titles("@query q = due<\"2027-01-01\""), vec!["B"]);
+    // Custom sort uses the declared order; notes missing the property sort last.
+    assert_eq!(titles("@query q = sort=priority"), vec!["C", "B", "A", "D"]);
+    assert_eq!(
+        titles("@query q = sort=-priority"),
+        vec!["A", "B", "C", "D"]
+    );
+    assert_eq!(titles("@query q = priority=\"P1\""), vec!["A"]);
+
+    // Missing properties never match a property condition, including `!=`.
+    assert!(!titles("@query q = status!=\"done\"").contains(&"D".to_string()));
+
+    let results = vault.query(&QueryFilter::default(), None);
+    let a = results.iter().find(|note| note.title == "A").unwrap();
+    assert_eq!(a.properties.get("priority").map(String::as_str), Some("P1"));
+    assert_eq!(
+        a.properties.get("status").map(String::as_str),
+        Some("doing")
+    );
+}
+
+#[test]
+fn malformed_property_config_fails_vault_load() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    write(&root.join(".notee"), "");
+    write(&root.join(".notee-properties.json"), "{broken");
+    assert!(matches!(
+        Vault::load(root),
+        Err(NoteeError::Invalid(message)) if message.contains("损坏")
+    ));
+}
+
+#[test]
+fn run_query_injects_custom_properties() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    write(&root.join(".notee"), "");
+    write(
+        &root.join(".notee-properties.json"),
+        r#"{"version": 1, "orders": {"priority": ["P3", "P2", "P1"]}}"#,
+    );
+    write(
+        &root.join("a.md"),
+        "# Alpha\n@property priority=\"P1\" status=\"doing\"\n",
+    );
+    write(
+        &root.join("b.md"),
+        "# Beta\n@property priority=\"P2\" status=\"todo\"\n",
+    );
+    write(
+        &root.join("current.md"),
+        "# Current\n@query work = priority>=\"P2\" sort=-priority\n@py\nprint(work[0][\"title\"], work[0][\"properties\"][\"priority\"], work[0][\"properties\"][\"status\"])\n@end\n",
+    );
+    let report = run_note(&root.join("current.md"), &run_opts(root, 10.0, &[])).unwrap();
+    assert!(report.ok, "stderr: {}", report.stderr);
+    assert_eq!(report.stdout.trim(), "Alpha P1 doing");
 }
 
 #[test]
@@ -425,7 +593,7 @@ fn vault_cache_reuses_unchanged_notes_and_refreshes_changed_ones() {
     assert_eq!(rebuilt.notes()[0].title, "Beta");
     let repaired: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&cache_path).unwrap()).unwrap();
-    assert_eq!(repaired["version"], 2);
+    assert_eq!(repaired["version"], 3);
 
     // Deleted files disappear and stale entries are pruned.
     fs::remove_file(&note).unwrap();

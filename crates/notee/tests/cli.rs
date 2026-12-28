@@ -501,6 +501,186 @@ fn run_global(config: &Path, state: &Path, cwd: &Path, args: &[&str]) -> Output 
         .unwrap()
 }
 
+#[test]
+fn cli_search_reports_matches_filters_regex_and_limit() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    write(
+        &root.join("a.md"),
+        "# Alpha\n@property collection=\"工作\" tag=\"期末\" status=\"doing\"\n项目计划正文\n第二行 项目\n",
+    );
+    write(
+        &root.join("b.md"),
+        "# Beta\n@property collection=\"工作\" tag=\"复习\" status=\"todo\"\n项目 计划 只在行里\n",
+    );
+    write(
+        &root.join("c.md"),
+        "# Gamma\n@property collection=\"学习\"\n随便写\n",
+    );
+    write(
+        &root.join("d.md"),
+        "# Delta\n@property collection=\"学习\" status=\"todo\"\n只有计划\n",
+    );
+
+    let output = run_notee(root, &["search", "项目", "计划"]);
+    assert_eq!(output.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("a.md:3: 项目计划正文"), "{stdout}");
+    assert!(stdout.contains("a.md:4: 第二行 项目"), "{stdout}");
+    assert!(stdout.contains("b.md:3: 项目 计划 只在行里"), "{stdout}");
+    assert!(!stdout.contains("d.md"), "{stdout}");
+    assert!(!stdout.contains("c.md"), "{stdout}");
+
+    let output = run_notee(root, &["--json", "search", "项目", "计划"]);
+    assert_eq!(output.status.code(), Some(0));
+    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["query"], "项目 计划");
+    assert_eq!(json["regex"], false);
+    assert_eq!(
+        json["root"],
+        fs::canonicalize(root).unwrap().display().to_string()
+    );
+    let results = json["results"].as_array().unwrap();
+    assert_eq!(results.len(), 2);
+    assert_eq!(results[0]["title"], "Alpha");
+    assert_eq!(results[0]["matches"].as_array().unwrap().len(), 2);
+    assert_eq!(results[0]["matches"][0]["line"], 3);
+    assert_eq!(results[0]["matches"][1]["line"], 4);
+    assert_eq!(results[1]["title"], "Beta");
+    assert!(results[0].get("root").is_none());
+
+    // Filters: collection/tag are OR within one flag and AND across flags;
+    // property equality is ANDed.
+    let filtered = run_notee(
+        root,
+        &[
+            "--json",
+            "search",
+            "项目",
+            "--collection",
+            "工作",
+            "--tag",
+            "复习",
+        ],
+    );
+    let filtered_json: Value = serde_json::from_slice(&filtered.stdout).unwrap();
+    let titles: Vec<&str> = filtered_json["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(titles, vec!["Beta"]);
+    let by_prop = run_notee(
+        root,
+        &["--json", "search", "项目", "--property", "status=doing"],
+    );
+    let by_prop_json: Value = serde_json::from_slice(&by_prop.stdout).unwrap();
+    let titles: Vec<&str> = by_prop_json["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(titles, vec!["Alpha"]);
+
+    let bad_prop = run_notee(root, &["search", "项目", "--property", "bad"]);
+    assert_eq!(bad_prop.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&bad_prop.stderr);
+    assert!(stderr.contains("--property expects KEY=VALUE"), "{stderr}");
+    let reserved_prop = run_notee(root, &["--json", "search", "项目", "--property", "sort=x"]);
+    assert_eq!(reserved_prop.status.code(), Some(1));
+    let reserved_json: Value = serde_json::from_slice(&reserved_prop.stdout).unwrap();
+    assert_eq!(reserved_json["error"]["kind"], "invalid");
+
+    // Regex mode covers the whole query, case-insensitively.
+    let regex = run_notee(root, &["--json", "search", "--regex", "^# (alpha|beta)$"]);
+    assert_eq!(regex.status.code(), Some(0));
+    let regex_json: Value = serde_json::from_slice(&regex.stdout).unwrap();
+    assert_eq!(regex_json["regex"], true);
+    let titles: Vec<&str> = regex_json["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(titles, vec!["Alpha", "Beta"]);
+
+    let limited = run_notee(root, &["--json", "search", "项目", "计划", "--limit", "1"]);
+    let limited_json: Value = serde_json::from_slice(&limited.stdout).unwrap();
+    assert_eq!(limited_json["results"].as_array().unwrap().len(), 1);
+    assert_eq!(limited_json["results"][0]["title"], "Alpha");
+    let limited_human = run_notee(root, &["search", "项目", "计划", "--limit", "1"]);
+    let stdout = String::from_utf8_lossy(&limited_human.stdout);
+    assert!(stdout.contains("共 2 篇匹配，显示前 1 篇"), "{stdout}");
+
+    let none = run_notee(root, &["search", "not-here"]);
+    assert_eq!(none.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&none.stdout).contains("没有匹配的笔记"));
+}
+
+#[test]
+fn cli_search_covers_all_registered_workspaces() {
+    let dir = tempdir().unwrap();
+    let base = fs::canonicalize(dir.path()).unwrap();
+    let config = base.join("config");
+    let state = base.join("state");
+    let cwd = base.join("elsewhere");
+    fs::create_dir_all(&cwd).unwrap();
+    let a = base.join("alpha");
+    let b = base.join("beta");
+    let missing = base.join("missing");
+    make_vault(&a, "a.md", "# Alpha\n主题在改\n");
+    make_vault(&b, "b.md", "# Beta\n主题也在\n");
+    write_registry(
+        &config,
+        &state,
+        &[&a, &b, &missing],
+        &[(&a, 100), (&b, 200)],
+    );
+
+    let output = run_global(&config, &state, &cwd, &["--json", "search", "主题"]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["command"], "search");
+    assert_eq!(json["roots"].as_array().unwrap().len(), 2);
+    assert!(
+        json["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|warning| warning.as_str().unwrap().contains("missing")),
+        "warnings: {}",
+        json["warnings"]
+    );
+    let results = json["results"].as_array().unwrap();
+    assert_eq!(results.len(), 2);
+    for result in results {
+        assert!(result["root"].is_string());
+    }
+    let alpha = results.iter().find(|r| r["title"] == "Alpha").unwrap();
+    assert_eq!(alpha["root"], a.display().to_string());
+    let beta = results.iter().find(|r| r["title"] == "Beta").unwrap();
+    assert_eq!(beta["root"], b.display().to_string());
+
+    // Explicit --root narrows to one workspace and uses the single-root shape.
+    let narrow = Command::new(env!("CARGO_BIN_EXE_notee"))
+        .args(["--root", a.to_str().unwrap(), "--json", "search", "主题"])
+        .env_remove("NOTEE_ROOT")
+        .output()
+        .unwrap();
+    assert_eq!(narrow.status.code(), Some(0));
+    let narrow_json: Value = serde_json::from_slice(&narrow.stdout).unwrap();
+    assert_eq!(narrow_json["results"].as_array().unwrap().len(), 1);
+    assert!(narrow_json["root"].is_string());
+    assert!(narrow_json["results"][0].get("root").is_none());
+}
+
 fn write_registry(config: &Path, state: &Path, workspaces: &[&Path], opened: &[(&Path, u64)]) {
     let paths: Vec<String> = workspaces
         .iter()

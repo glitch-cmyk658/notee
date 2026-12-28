@@ -64,13 +64,13 @@ const DIRECTIVES: &[DirectiveInfo] = &[
     },
     DirectiveInfo {
         name: "query",
-        summary: "查询笔记库 @query var = collection=... tag=... sort=...",
-        help: "`@query 变量 = [collection=...] [tag=...] [sort=...]` 查询库里其他可解析笔记，结果注入为 `list[dict]`（`title`/`text`/`collection`/`tags`/`path`）。`sort`：`-mtime`（默认）、`mtime`、`title`、`-title`、`path`、`-path`。",
+        summary: "查询笔记库 @query var = collection=... tag=... 属性条件 sort=...",
+        help: "`@query 变量 = [collection=...] [tag=...] [属性条件...] [sort=...]` 查询库里其他可解析笔记，结果注入为 `list[dict]`（`title`/`text`/`collection`/`tags`/`properties`/`path`）。属性条件支持 `key=\"v\"`、`key!=\"v\"`、`key>\"v\"`、`key>=\"v\"`、`key<\"v\"`、`key<=\"v\"`（逗号多值为 OR；缺该属性的笔记不匹配；顺序可用库根 `.notee-properties.json` 的 `orders` 声明，否则数字优先、再按字符串）。`sort`：`-mtime`（默认）、`mtime`、`title`、`-title`、`path`、`-path`，或自定义属性 `priority` / `-priority`。",
     },
     DirectiveInfo {
         name: "property",
-        summary: "笔记元数据 @property collection=... tag=...",
-        help: "`@property collection=\"合集\" tag=\"标签1\",\"标签2\"` 设置当前笔记的合集与标签；`collection` 重复出现时后者覆盖，`tag` 累积去重；只支持 `collection`、`tag` 两个键。",
+        summary: "笔记元数据 @property collection=... tag=... 自定义 key=value",
+        help: "`@property collection=\"合集\" tag=\"标签1\",\"标签2\" status=\"doing\"` 设置当前笔记的合集、标签与任意自定义属性；`collection` 与自定义键重复出现时后者覆盖，`tag` 累积去重；自定义键名为 ASCII 标识符（字母或 `_` 开头，后接字母/数字/`_`/`-`），值一律字符串；`sort` 是保留键。属性值的比较顺序可在库根 `.notee-properties.json` 的 `orders` 里声明（从小到大）。",
     },
     DirectiveInfo {
         name: "trigger",
@@ -1105,6 +1105,43 @@ impl Server {
         )
     }
 
+    fn property_vocabulary(&mut self) -> PropertyVocabulary {
+        let Some(index) = self.current_index() else {
+            return PropertyVocabulary::default();
+        };
+        let mut keys: BTreeSet<String> = BTreeSet::new();
+        let mut observed: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for note in &index.notes {
+            for (key, value) in &note.properties {
+                keys.insert(key.clone());
+                observed
+                    .entry(key.clone())
+                    .or_default()
+                    .insert(value.clone());
+            }
+        }
+        let mut values: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let root = fs::canonicalize(&index.root).unwrap_or_else(|_| PathBuf::from(&index.root));
+        if let Ok(config) = notee_core::load_property_config(&root) {
+            for (key, order) in config.orders {
+                keys.insert(key.clone());
+                values.insert(key, order);
+            }
+        }
+        for (key, observed_values) in observed {
+            let entry = values.entry(key).or_default();
+            for value in observed_values {
+                if !entry.contains(&value) {
+                    entry.push(value);
+                }
+            }
+        }
+        PropertyVocabulary {
+            keys: keys.into_iter().collect(),
+            values,
+        }
+    }
+
     fn doc_in_root(&self, path: &Path) -> bool {
         let Some(root) = &self.root else {
             return false;
@@ -1222,12 +1259,13 @@ impl Server {
             return None;
         }
         let col = position_to_byte(&line, character);
-        let (collections, tags) = if self.doc_in_root(&path) {
-            self.vocabulary()
+        let (collections, tags, properties) = if self.doc_in_root(&path) {
+            let (collections, tags) = self.vocabulary();
+            (collections, tags, self.property_vocabulary())
         } else {
-            (Vec::new(), Vec::new())
+            (Vec::new(), Vec::new(), PropertyVocabulary::default())
         };
-        let suggestions = completions(&line, col, &collections, &tags);
+        let suggestions = completions_with(&line, col, &collections, &tags, &properties);
         if suggestions.is_empty() {
             return None;
         }
@@ -1542,8 +1580,14 @@ struct Suggestion {
     new_text: String,
 }
 
+#[derive(Debug, Clone, Default)]
+struct PropertyVocabulary {
+    keys: Vec<String>,
+    values: BTreeMap<String, Vec<String>>,
+}
+
 fn key_suggestions(
-    keys: &[&str],
+    keys: &[String],
     prefix: &str,
     edit_start: usize,
     edit_end: usize,
@@ -1553,19 +1597,19 @@ fn key_suggestions(
         .map(|key| Suggestion {
             edit_start,
             edit_end,
-            label: (*key).to_string(),
+            label: key.clone(),
             kind: KIND_PROPERTY,
             detail: Some(
-                match *key {
+                match key.as_str() {
                     "collection" => "合集名",
                     "tag" => "标签",
                     "sort" => "排序方式",
-                    _ => "",
+                    _ => "属性",
                 }
                 .to_string(),
             ),
             documentation: None,
-            new_text: (*key).to_string(),
+            new_text: key.clone(),
         })
         .collect()
 }
@@ -1574,7 +1618,52 @@ fn escape_value(value: &str) -> String {
     value.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
+#[cfg(test)]
 fn completions(line: &str, col: usize, collections: &[String], tags: &[String]) -> Vec<Suggestion> {
+    completions_with(line, col, collections, tags, &PropertyVocabulary::default())
+}
+
+fn completion_operator(token: &str) -> Option<(usize, usize)> {
+    let bytes = token.as_bytes();
+    let mut in_quotes = false;
+    let mut escaped = false;
+    let mut i = 0;
+    while i < token.len() {
+        let byte = bytes[i];
+        if in_quotes {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == b'"' {
+                in_quotes = false;
+            }
+            i += 1;
+            continue;
+        }
+        if byte == b'"' {
+            in_quotes = true;
+            i += 1;
+            continue;
+        }
+        if matches!(token.get(i..i + 2), Some(">=") | Some("<=") | Some("!=")) {
+            return Some((i, i + 2));
+        }
+        if matches!(byte, b'=' | b'>' | b'<') {
+            return Some((i, i + 1));
+        }
+        i += 1;
+    }
+    None
+}
+
+fn completions_with(
+    line: &str,
+    col: usize,
+    collections: &[String],
+    tags: &[String],
+    property_vocab: &PropertyVocabulary,
+) -> Vec<Suggestion> {
     let col = floor_char_boundary(line, col);
     let Some((keyword, kw_end)) = directive_keyword(line) else {
         return Vec::new();
@@ -1601,11 +1690,12 @@ fn completions(line: &str, col: usize, collections: &[String], tags: &[String]) 
             })
             .collect();
     }
-    let keys = match keyword {
-        "property" => PROPERTY_KEYS,
-        "query" => QUERY_KEYS,
+    let mut keys: Vec<String> = match keyword {
+        "property" => PROPERTY_KEYS.iter().map(|key| (*key).to_string()).collect(),
+        "query" => QUERY_KEYS.iter().map(|key| (*key).to_string()).collect(),
         _ => return Vec::new(),
     };
+    keys.extend(property_vocab.keys.iter().cloned());
 
     let bytes = line.as_bytes();
     let mut token_start: Option<usize> = None;
@@ -1650,46 +1740,56 @@ fn completions(line: &str, col: usize, collections: &[String], tags: &[String]) 
         let before = line[kw_end..col].trim();
         if before.is_empty() {
             return if keyword == "property" {
-                key_suggestions(keys, "", col, col)
+                key_suggestions(&keys, "", col, col)
             } else {
                 Vec::new()
             };
         }
         if before.ends_with('=') {
-            return key_suggestions(keys, "", col, col);
+            return key_suggestions(&keys, "", col, col);
         }
         return Vec::new();
     };
     let token = &line[token_start..col];
-    let Some(eq) = token.find('=') else {
+    let Some((op_start, op_end)) = completion_operator(token) else {
         if token.contains('"') {
             return Vec::new();
         }
         let mut token_end = col;
         while token_end < line.len() {
             let byte = bytes[token_end];
-            if matches!(byte, b' ' | b'\t' | b'=' | b'"') {
+            if matches!(byte, b' ' | b'\t' | b'=' | b'>' | b'<' | b'!' | b'"') {
                 break;
             }
             token_end += 1;
         }
-        return key_suggestions(keys, token, token_start, token_end);
+        return key_suggestions(&keys, token, token_start, token_end);
     };
 
-    let key = token[..eq].trim();
-    let value_offset = token_start + eq + 1;
+    let key = token[..op_start].trim();
+    let value_offset = token_start + op_end;
     let value_raw = &line[value_offset..col];
-    let values: Vec<&str> = match (keyword, key) {
-        (_, "collection") => collections.iter().map(String::as_str).collect(),
-        (_, "tag") => tags.iter().map(String::as_str).collect(),
-        ("query", "sort") => SORTS.to_vec(),
-        _ => return Vec::new(),
+    let values: Vec<String> = match (keyword, key) {
+        (_, "collection") => collections.to_vec(),
+        (_, "tag") => tags.to_vec(),
+        ("query", "sort") => {
+            let mut sorts: Vec<String> = SORTS.iter().map(|sort| (*sort).to_string()).collect();
+            for custom in &property_vocab.keys {
+                sorts.push(custom.clone());
+                sorts.push(format!("-{custom}"));
+            }
+            sorts
+        }
+        _ => property_vocab.values.get(key).cloned().unwrap_or_default(),
     };
+    if values.is_empty() {
+        return Vec::new();
+    }
     let detail = match key {
         "collection" => "合集",
         "tag" => "标签",
         "sort" => "排序",
-        _ => "",
+        _ => "属性",
     };
 
     // Find the current list item (after the last unquoted comma) and whether
@@ -1772,20 +1872,20 @@ fn completions(line: &str, col: usize, collections: &[String], tags: &[String]) 
         .filter(|value| value.to_lowercase().starts_with(&prefix_lower))
         .map(|value| {
             let new_text = if quoted_item {
-                escape_value(value)
+                escape_value(&value)
             } else if list_used_quotes
                 || value.chars().any(char::is_whitespace)
                 || value.contains('"')
                 || value.contains(',')
             {
-                format!("\"{}\"", escape_value(value))
+                format!("\"{}\"", escape_value(&value))
             } else {
-                value.to_string()
+                value.clone()
             };
             Suggestion {
                 edit_start,
                 edit_end,
-                label: value.to_string(),
+                label: value.clone(),
                 kind: KIND_VALUE,
                 detail: Some(detail.to_string()),
                 documentation: None,
@@ -2020,6 +2120,57 @@ mod tests {
     }
 
     #[test]
+    fn completions_offer_custom_property_keys_values_and_sorts() {
+        let mut values = BTreeMap::new();
+        values.insert(
+            "priority".to_string(),
+            vec!["P3".to_string(), "P2".to_string(), "P1".to_string()],
+        );
+        values.insert(
+            "status".to_string(),
+            vec!["todo".to_string(), "doing".to_string()],
+        );
+        let props = PropertyVocabulary {
+            keys: vec!["priority".to_string(), "status".to_string()],
+            values,
+        };
+        let keys = completions_with("@property ", 10, &[], &[], &props);
+        assert_eq!(
+            labels(&keys),
+            vec!["collection", "tag", "priority", "status"]
+        );
+        let partial = completions_with("@property sta", 14, &[], &[], &props);
+        assert_eq!(labels(&partial), vec!["status"]);
+        assert_eq!(partial[0].detail.as_deref(), Some("属性"));
+        let query_keys = completions_with("@query todos = ", 16, &[], &[], &props);
+        assert_eq!(
+            labels(&query_keys),
+            vec!["collection", "tag", "sort", "priority", "status"]
+        );
+
+        let line = "@query todos = priority>=\"P";
+        let values = completions_with(line, line.len(), &[], &[], &props);
+        assert_eq!(labels(&values), vec!["P3", "P2", "P1"]);
+        assert_eq!(values[0].detail.as_deref(), Some("属性"));
+        assert_eq!(values[0].edit_start, line.rfind('"').unwrap() + 1);
+        let line = "@property status=";
+        let status_values = completions_with(line, line.len(), &[], &[], &props);
+        assert_eq!(labels(&status_values), vec!["todo", "doing"]);
+        let line = "@query todos = status!=\"d";
+        let quoted = completions_with(line, line.len(), &[], &[], &props);
+        assert_eq!(labels(&quoted), vec!["doing"]);
+        assert_eq!(quoted[0].new_text, "doing");
+
+        let line = "@query todos = sort=";
+        let sorts = completions_with(line, line.len(), &[], &[], &props);
+        let labels = labels(&sorts);
+        assert!(labels.contains(&"priority"));
+        assert!(labels.contains(&"-priority"));
+        let line = "@property unknown=";
+        assert!(completions_with(line, line.len(), &[], &[], &props).is_empty());
+    }
+
+    #[test]
     fn completions_do_not_fire_in_prose_or_with_wrong_directive() {
         for line in ["hello @property ", "@trigger at 21:30", "  @property "] {
             assert!(completions(line, line.len(), &[], &[]).is_empty(), "{line}");
@@ -2029,6 +2180,8 @@ mod tests {
     #[test]
     fn directive_help_covers_known_stray_and_unknown() {
         assert!(directive_help("property").contains("@property"));
+        assert!(directive_help("property").contains(".notee-properties.json"));
+        assert!(directive_help("query").contains("properties"));
         assert!(directive_help("").contains("\\@"));
         assert!(directive_help("nope").contains("未知指令"));
     }

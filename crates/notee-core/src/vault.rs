@@ -1,20 +1,21 @@
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
 
-use crate::ast::{Document, QueryFilter, SortOrder, Trigger};
+use crate::ast::{Document, PropertyCondition, PropertyOp, QueryFilter, SortOrder, Trigger};
 use crate::error::NoteeError;
 use crate::parser::{note_title, parse_note, parse_note_lenient};
+use crate::properties::{compare_property_values, load_property_config, PropertyOrders};
 
 /// Derived, disposable cache of parsed Markdown metadata and text. Markdown is
 /// still the single source of truth; every entry is validated against size,
 /// mtime and (on Unix) ctime before reuse.
 pub const INDEX_CACHE_FILE: &str = "vault-index.json";
-const INDEX_CACHE_VERSION: u32 = 2;
+const INDEX_CACHE_VERSION: u32 = 3;
 
 /// The value injected into Python for each note matched by `@query`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -23,6 +24,7 @@ pub struct QueryResultNote {
     pub text: String,
     pub collection: Option<String>,
     pub tags: Vec<String>,
+    pub properties: BTreeMap<String, String>,
     pub path: String,
 }
 
@@ -34,6 +36,7 @@ pub struct NoteRecord {
     pub text: String,
     pub collection: Option<String>,
     pub tags: Vec<String>,
+    pub properties: BTreeMap<String, String>,
     pub mtime_ms: u128,
     pub triggers: Vec<Trigger>,
     pub required_inputs: Vec<String>,
@@ -44,6 +47,7 @@ pub struct Vault {
     pub root: PathBuf,
     notes: Vec<NoteRecord>,
     warnings: Vec<String>,
+    property_orders: PropertyOrders,
     by_stem: HashMap<String, Vec<usize>>,
     by_title: HashMap<String, Vec<usize>>,
     by_path: HashMap<PathBuf, usize>,
@@ -69,6 +73,7 @@ struct CachedNote {
     text: String,
     collection: Option<String>,
     tags: Vec<String>,
+    properties: BTreeMap<String, String>,
     triggers: Vec<Trigger>,
     required_inputs: Vec<String>,
 }
@@ -82,6 +87,7 @@ impl CachedNote {
             text: self.text.clone(),
             collection: self.collection.clone(),
             tags: self.tags.clone(),
+            properties: self.properties.clone(),
             mtime_ms: u128::from(self.mtime_ns / 1_000_000),
             triggers: self.triggers.clone(),
             required_inputs: self.required_inputs.clone(),
@@ -116,6 +122,7 @@ fn record_from_doc(
         text,
         collection: doc.property.collection,
         tags: doc.property.tags,
+        properties: doc.property.properties,
         mtime_ms,
         triggers: doc.triggers,
         required_inputs,
@@ -130,6 +137,7 @@ impl Vault {
     pub fn load(root: &Path) -> Result<Self, NoteeError> {
         let root_abs = fs::canonicalize(root)
             .map_err(|source| NoteeError::io(root.display().to_string(), source))?;
+        let property_config = load_property_config(&root_abs)?;
         let mut files = Vec::new();
         collect_markdown_files(&root_abs, &root_abs, &mut files)?;
         files.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
@@ -202,6 +210,7 @@ impl Vault {
                     text: record.text.clone(),
                     collection: record.collection.clone(),
                     tags: record.tags.clone(),
+                    properties: record.properties.clone(),
                     triggers: record.triggers.clone(),
                     required_inputs: record.required_inputs.clone(),
                 });
@@ -218,13 +227,19 @@ impl Vault {
             };
             let _ = save_index_cache(&root_abs, &cache);
         }
-        Ok(Self::from_notes_with_warnings(root_abs, notes, warnings))
+        Ok(Self::from_notes_with_warnings(
+            root_abs,
+            notes,
+            warnings,
+            property_config.orders,
+        ))
     }
 
     fn from_notes_with_warnings(
         root: PathBuf,
         notes: Vec<NoteRecord>,
         warnings: Vec<String>,
+        property_orders: PropertyOrders,
     ) -> Self {
         let mut by_stem: HashMap<String, Vec<usize>> = HashMap::new();
         let mut by_title: HashMap<String, Vec<usize>> = HashMap::new();
@@ -246,6 +261,7 @@ impl Vault {
             root,
             notes,
             warnings,
+            property_orders,
             by_stem,
             by_title,
             by_path,
@@ -276,7 +292,12 @@ impl Vault {
                 notes.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
             }
         }
-        Self::from_notes_with_warnings(self.root.clone(), notes, self.warnings.clone())
+        Self::from_notes_with_warnings(
+            self.root.clone(),
+            notes,
+            self.warnings.clone(),
+            self.property_orders.clone(),
+        )
     }
 
     pub fn root(&self) -> &Path {
@@ -318,7 +339,8 @@ impl Vault {
     }
 
     /// Apply a `@query` filter. Conditions are ANDed across fields; multiple
-    /// values inside one field are ORed.
+    /// values inside one field are ORed. Notes missing a queried custom
+    /// property never match that property condition (including `!=`).
     pub fn query(&self, filter: &QueryFilter, exclude: Option<&Path>) -> Vec<QueryResultNote> {
         let exclude =
             exclude.map(|path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()));
@@ -336,9 +358,12 @@ impl Vault {
                             .is_some_and(|c| filter.collections.contains(c)))
                     && (filter.tags.is_empty()
                         || filter.tags.iter().any(|tag| note.tags.contains(tag)))
+                    && filter.properties.iter().all(|condition| {
+                        note_matches_condition(note, condition, &self.property_orders)
+                    })
             })
             .collect();
-        matched.sort_by(|a, b| compare_notes(a, b, filter.sort));
+        matched.sort_by(|a, b| compare_notes(a, b, &filter.sort, &self.property_orders));
         matched
             .into_iter()
             .map(|note| QueryResultNote {
@@ -346,6 +371,7 @@ impl Vault {
                 text: note.text.clone(),
                 collection: note.collection.clone(),
                 tags: note.tags.clone(),
+                properties: note.properties.clone(),
                 path: note.abs_path.to_string_lossy().into_owned(),
             })
             .collect()
@@ -395,7 +421,31 @@ fn file_stamp(path: &Path) -> Option<FileStamp> {
     })
 }
 
-fn compare_notes(a: &NoteRecord, b: &NoteRecord, sort: SortOrder) -> Ordering {
+fn note_matches_condition(
+    note: &NoteRecord,
+    condition: &PropertyCondition,
+    orders: &PropertyOrders,
+) -> bool {
+    let Some(actual) = note.properties.get(&condition.key) else {
+        return false;
+    };
+    let order = orders.get(&condition.key).map(Vec::as_slice);
+    condition.values.iter().any(|expected| match condition.op {
+        PropertyOp::Eq => actual == expected,
+        PropertyOp::Ne => actual != expected,
+        PropertyOp::Gt => compare_property_values(actual, expected, order) == Ordering::Greater,
+        PropertyOp::Ge => compare_property_values(actual, expected, order) != Ordering::Less,
+        PropertyOp::Lt => compare_property_values(actual, expected, order) == Ordering::Less,
+        PropertyOp::Le => compare_property_values(actual, expected, order) != Ordering::Greater,
+    })
+}
+
+fn compare_notes(
+    a: &NoteRecord,
+    b: &NoteRecord,
+    sort: &SortOrder,
+    orders: &PropertyOrders,
+) -> Ordering {
     let primary = match sort {
         SortOrder::MtimeDesc => b.mtime_ms.cmp(&a.mtime_ms),
         SortOrder::MtimeAsc => a.mtime_ms.cmp(&b.mtime_ms),
@@ -403,6 +453,25 @@ fn compare_notes(a: &NoteRecord, b: &NoteRecord, sort: SortOrder) -> Ordering {
         SortOrder::TitleDesc => b.title.to_lowercase().cmp(&a.title.to_lowercase()),
         SortOrder::PathAsc => a.rel_path.cmp(&b.rel_path),
         SortOrder::PathDesc => b.rel_path.cmp(&a.rel_path),
+        SortOrder::PropertyAsc(key) | SortOrder::PropertyDesc(key) => {
+            let desc = matches!(sort, SortOrder::PropertyDesc(_));
+            let order = orders.get(key).map(Vec::as_slice);
+            match (a.properties.get(key), b.properties.get(key)) {
+                (Some(left), Some(right)) => {
+                    let ordering = compare_property_values(left, right, order);
+                    if desc {
+                        ordering.reverse()
+                    } else {
+                        ordering
+                    }
+                }
+                // Notes without the property always sort after notes that have
+                // it, regardless of ascending/descending direction.
+                (Some(_), None) => Ordering::Less,
+                (None, Some(_)) => Ordering::Greater,
+                (None, None) => Ordering::Equal,
+            }
+        }
     };
     primary.then_with(|| a.rel_path.cmp(&b.rel_path))
 }

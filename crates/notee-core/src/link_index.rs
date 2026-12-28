@@ -39,6 +39,8 @@ pub struct IndexedNote {
     pub stem: String,
     pub title: String,
     pub collection: Option<String>,
+    /// Custom `@property` key/value pairs from the note.
+    pub properties: BTreeMap<String, String>,
     /// Tags from `@property`; kept for editor completion only and not part of
     /// the pinned `links --json` contract.
     #[serde(skip)]
@@ -296,6 +298,7 @@ impl LinkIndex {
                 stem,
                 title: note.title.clone(),
                 collection: note.collection.clone(),
+                properties: note.properties.clone(),
                 tags: note.tags.clone(),
                 headings: headings(&note.text)
                     .into_iter()

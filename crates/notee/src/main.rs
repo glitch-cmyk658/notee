@@ -23,6 +23,7 @@ mod note_file;
 mod notify;
 mod quick;
 mod remind;
+mod search;
 mod tui;
 mod ui;
 mod workspace;
@@ -89,6 +90,27 @@ enum Command {
     Check {
         /// Path to the note (.md)
         note: PathBuf,
+    },
+    /// Full-text search across notes (defaults to every registered workspace)
+    Search {
+        /// Words to search for (all must match, case-insensitive); use --regex for a pattern
+        #[arg(value_name = "QUERY", required = true, num_args = 1..)]
+        query: Vec<String>,
+        /// Treat QUERY as one case-insensitive regular expression
+        #[arg(long)]
+        regex: bool,
+        /// Only notes in this collection (repeatable, OR; "" means 未收纳)
+        #[arg(long = "collection", value_name = "NAME")]
+        collection: Vec<String>,
+        /// Only notes with this tag (repeatable, OR)
+        #[arg(long = "tag", value_name = "TAG")]
+        tag: Vec<String>,
+        /// Only notes whose custom property equals KEY=VALUE (repeatable, AND)
+        #[arg(long = "property", value_name = "KEY=VALUE")]
+        property: Vec<String>,
+        /// Maximum number of matching notes to show
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
     },
     /// List @trigger declarations with next run time and daemon status
     Triggers,
@@ -207,6 +229,28 @@ fn main() -> ExitCode {
             Some(("history", daemon::run_history(root, *limit, cli.json)))
         }
         Command::Triggers => Some(("triggers", daemon::run_triggers(root, cli.json))),
+        Command::Search {
+            query,
+            regex,
+            collection,
+            tag,
+            property,
+            limit,
+        } => Some((
+            "search",
+            search::run_search(
+                root,
+                search::SearchArgs {
+                    query: query.clone(),
+                    regex: *regex,
+                    collection: collection.clone(),
+                    tag: tag.clone(),
+                    property: property.clone(),
+                    limit: *limit,
+                },
+                cli.json,
+            ),
+        )),
         Command::Remind { args } => Some(("remind", remind::run_remind(args, cli.json))),
         Command::Links { stdin_note } => Some((
             "links",
@@ -352,6 +396,7 @@ fn execute(cli: &Cli) -> Result<Outcome, NoteeError> {
         | Command::History { .. }
         | Command::Triggers
         | Command::Links { .. }
+        | Command::Search { .. }
         | Command::Lsp => {
             unreachable!("direct commands are handled before execute")
         }
@@ -430,6 +475,9 @@ fn print_note_info(info: &NoteInfo) {
     if !info.tags.is_empty() {
         println!("tags: {}", info.tags.join(", "));
     }
+    for (key, value) in &info.properties {
+        println!("property: {key} = {value:?}");
+    }
     for input in &info.inputs {
         match &input.default {
             Some(default) => println!("input: {} = {default:?}", input.name),
@@ -437,10 +485,23 @@ fn print_note_info(info: &NoteInfo) {
         }
     }
     for query in &info.queries {
-        println!(
-            "query: {} (collection={:?}, tag={:?}, sort={})",
-            query.var, query.collections, query.tags, query.sort
-        );
+        let mut parts = Vec::new();
+        if !query.collections.is_empty() {
+            parts.push(format!("collection={:?}", query.collections));
+        }
+        if !query.tags.is_empty() {
+            parts.push(format!("tag={:?}", query.tags));
+        }
+        for condition in &query.properties {
+            parts.push(format!(
+                "{}{}{:?}",
+                condition.key,
+                condition.op.as_str(),
+                condition.values
+            ));
+        }
+        parts.push(format!("sort={}", query.sort));
+        println!("query: {} ({})", query.var, parts.join(", "));
     }
     for trigger in &info.triggers {
         println!("trigger: {trigger}");

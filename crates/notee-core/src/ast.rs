@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -41,10 +43,50 @@ pub struct QueryFilter {
     pub collections: Vec<String>,
     /// Any of these tags matches. Empty means no tag condition.
     pub tags: Vec<String>,
+    /// Custom `@property` conditions, ANDed with each other and with
+    /// collection/tag conditions.
+    pub properties: Vec<PropertyCondition>,
     pub sort: SortOrder,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PropertyCondition {
+    pub key: String,
+    pub op: PropertyOp,
+    /// Candidate values for this condition (ORed within one condition).
+    pub values: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PropertyOp {
+    #[serde(rename = "=")]
+    Eq,
+    #[serde(rename = "!=")]
+    Ne,
+    #[serde(rename = ">")]
+    Gt,
+    #[serde(rename = ">=")]
+    Ge,
+    #[serde(rename = "<")]
+    Lt,
+    #[serde(rename = "<=")]
+    Le,
+}
+
+impl PropertyOp {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PropertyOp::Eq => "=",
+            PropertyOp::Ne => "!=",
+            PropertyOp::Gt => ">",
+            PropertyOp::Ge => ">=",
+            PropertyOp::Lt => "<",
+            PropertyOp::Le => "<=",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum SortOrder {
     #[default]
     MtimeDesc,
@@ -53,17 +95,21 @@ pub enum SortOrder {
     TitleDesc,
     PathAsc,
     PathDesc,
+    PropertyAsc(String),
+    PropertyDesc(String),
 }
 
 impl SortOrder {
-    pub fn as_str(self) -> &'static str {
+    pub fn as_str(&self) -> String {
         match self {
-            SortOrder::MtimeDesc => "-mtime",
-            SortOrder::MtimeAsc => "mtime",
-            SortOrder::TitleAsc => "title",
-            SortOrder::TitleDesc => "-title",
-            SortOrder::PathAsc => "path",
-            SortOrder::PathDesc => "-path",
+            SortOrder::MtimeDesc => "-mtime".to_string(),
+            SortOrder::MtimeAsc => "mtime".to_string(),
+            SortOrder::TitleAsc => "title".to_string(),
+            SortOrder::TitleDesc => "-title".to_string(),
+            SortOrder::PathAsc => "path".to_string(),
+            SortOrder::PathDesc => "-path".to_string(),
+            SortOrder::PropertyAsc(key) => key.clone(),
+            SortOrder::PropertyDesc(key) => format!("-{key}"),
         }
     }
 }
@@ -72,6 +118,8 @@ impl SortOrder {
 pub struct NoteProperty {
     pub collection: Option<String>,
     pub tags: Vec<String>,
+    /// Arbitrary `key="value"` properties (BTreeMap keeps output sorted).
+    pub properties: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
