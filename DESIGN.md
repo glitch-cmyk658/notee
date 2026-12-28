@@ -1,6 +1,6 @@
 # NoteE 设计文档
 
-> 状态：v0.1（core + CLI）、v0.2 nvim 插件、v0.3 ratatui TUI / 随手记、v0.4 `@trigger` 调度 daemon / 执行历史已实现（见 §7.1、§7.2、§7.3），并包含 §7.4–§7.17 的后续修补与功能演进（可靠性、JSON 契约、全局工作区、TUI、提醒、LSP、稳定性、变量校验、自定义属性与全文搜索等）。模板、SQLite 放在后续版本。
+> 状态：v0.1（core + CLI）、v0.2 nvim 插件、v0.3 ratatui TUI / 随手记、v0.4 `@trigger` 调度 daemon / 执行历史已实现（见 §7.1、§7.2、§7.3），并包含 §7.4–§7.17 的后续修补与功能演进（可靠性、JSON 契约、全局工作区、TUI、提醒、LSP、稳定性、变量校验、自定义属性与全文搜索等）。SQLite 放在后续版本。
 > 显示名 NoteE，命令与 crate 名 `notee`；本文件是开工前与需求方确认过的定稿。
 
 ## 1. 定位
@@ -239,8 +239,8 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [<command>]
 - **TUI 实现（v0.3，2026-12-23 已实现）**：见 §7.2。
 - **索引（v0.2/v0.3）**：v0.2 先用 Lua 内存索引；v0.3 起 Rust 核心 `Vault::load` 带 `.state/vault-index.json` 落盘解析缓存；2026-12-24 起 nvim 也改为消费 `notee links --json`（5 秒内存缓存、写盘/改名/删除失效，当前 buffer 用 `--stdin-note` overlay），Lua 侧不再维护第二套索引/解析器（见 §7.5）。SQLite 仍作为可丢弃缓存后置。
 - **触发器（v0.4）**：`notee daemon` 常驻调度（普通前台进程，不依赖特定 init/桌面环境；systemd user service 只是仓库提供的可选模板）；不生成 systemd timer；解析 `@trigger` 的既有三种形式；调度运行与手动运行共用执行链路与状态文件。
-- **模板系统**：留在后续版本，设计草稿见早先讨论（槽位/行范围抽取/向导/AI 分步会话）；不进入 v0.1 解析器，避免把核心语法撑大。
-- **AI 接口**：v0.1 已有 `--json` 与退出码；模板会话 JSON 协议等模板落地时再做。AI 只生成/修改文件，执行权留给用户。
+- **不做独立模板系统**：模板需求直接用「模板合集 + 普通笔记」实现——建一个放模板笔记的合集，用 `@property`/`tag`/`@query` 组织；新建时复制一篇再改 `collection` 即可，属性、标签、搜索、双链全部照常复用；需要动态填充时用 `@query` + `@py` 从模板笔记生成，不另造槽位/占位符语法，也不撑大解析器。
+- **AI 接口**：v0.1 已有 `--json` 与退出码；AI 会话 JSON 协议等有需要时再做。AI 只生成/修改文件，执行权留给用户。
 
 ### 7.1 nvim 插件（v0.2 基础版，2026-12-22 已实现）
 
@@ -459,7 +459,7 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [<command>]
 | 2026-12-28 稳定性修复（已完成） | 每库 daemon flock（并发跳过、心跳持锁写）、历史写入降级告警 + 文件锁 + 阈值裁剪、TUI/quick panic 恢复终端、vault-index 加 ctime、安全模型与 notify 文档对齐；发布/CI/版本号暂缓 |
 | 2026-12-28 变量校验与 `@output` 边界（已完成） | 解析期拒绝 Python 关键字/保留名与 `@input`/`@query` 重名（LSP 共用判定）、`@output` 父目录符号链接越界校验、README 补 at-least-once 语义并拆分长段落、DESIGN 清理仓库外私人路径与行数快照标注 |
 | 2026-12-28 自定义属性与全文搜索（已完成） | `@property` 任意 `key="value"`；`.notee-properties.json` 声明 `orders`；`@query` 属性条件与自定义排序；`inspect`/`links`/`@py` 暴露 `properties`；LSP 补全与 TUI 卡片同步；`notee search`（跨登记工作区、`--regex`/`--collection`/`--tag`/`--property`/`--limit`/`--json`）与 TUI `/` 搜索（结果页、阅读器定位命中行） |
-| 以后 | 模板系统、AI 会话协议、`@query` 函数式查询、Web/移动端、同步适配、插件安全元数据 |
+| 以后 | AI 会话协议、`@query` 函数式查询、Web/移动端、同步适配、插件安全元数据 |
 
 明确不做（至少现在）：行内计算、实时编译、单行运行、`:ce` 执行单块、内嵌 REPL、自研编辑器、云同步服务、账号体系、Notion 式块编辑器、TUI 图谱视图、一开始做插件市场。
 

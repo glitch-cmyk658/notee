@@ -350,7 +350,7 @@ cd ~/notee-playground && nvim welcome.md
 - **2026-12-27 LSP 实时语法检查（已完成）**：新增 `notee lsp`（stdio JSON-RPC，无额外依赖）：实时诊断全部 NoteE 语法错误、指令/双链 hover、`@`/`@property`/`@query` 补全、双链跳转定义；nvim 插件在库内打开笔记时自动启动并挂到 `vim.lsp`；`@py` Python 语法检查仍在 `:ck`。
 - **2026-12-28 `@py` Python LSP 代理（已完成）**：`notee lsp` 内部代理 basedpyright/pyright：虚拟 Python 文档 + 行号/URI/诊断映射 + `@input`/`@query` 注入类型、`basic` 模式、诊断合并且只保留 `@py` 代码行（文件头定义映射回指令行）、后台异步启动（5 秒超时）与崩溃清理、请求白名单/取消/超时、补全 resolve 与文件头 edit 丢弃、块外不转发、缺失 server 降级并提示一次；nvim 的 `lsp_active*` 扩展到 `@py` 代码行（含 BOM）并适配真实 LazyVim/blink；`NOTEE_PY_LSP` 可覆盖或禁用；`:ck` 仍是离线整篇检查。
 - **2026-12-28 自定义属性与全文搜索（已完成）**：`@property` 支持任意 `key="value"` 自定义属性；库根 `.notee-properties.json` 的 `orders` 声明枚举顺序；`@query` 支持 `= != > >= < <=` 属性条件与自定义属性排序；`inspect`/`links`/`@query` 注入结果带 `properties`，TUI 卡片显示、LSP 补全与 hover 同步；新增 `notee search`（跨登记工作区、`--regex`/`--collection`/`--tag`/`--property`/`--limit`/`--json`）与 TUI `/` 搜索（结果列表、打开阅读器自动滚到首个命中行）。
-- 更后面：模板、AI CLI 会话协议、SQLite 缓存等。
+- 更后面：AI CLI 会话协议、SQLite 缓存等。
 
 ## 开发
 
