@@ -35,6 +35,11 @@ use crate::lsp_rpc::{read_message, write_message, Frame};
 
 const INDEX_TTL: Duration = Duration::from_secs(2);
 const PY_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
+/// How many times a crashed Python language server is restarted before the
+/// proxy gives up and degrades.
+const PY_MAX_RESTARTS: u32 = 2;
+/// A server that stayed up this long gets a fresh restart budget.
+const PY_STABLE_UPTIME: Duration = Duration::from_secs(30);
 
 const KIND_PROPERTY: u32 = 10;
 const KIND_VALUE: u32 = 12;
@@ -171,6 +176,9 @@ struct Server {
     py: Option<PyServer>,
     py_status: PyStatus,
     py_warned: bool,
+    py_root: Option<PathBuf>,
+    py_started: Option<Instant>,
+    py_restarts: u32,
     py_docs: HashMap<String, PyDocState>,
     pending_py: HashMap<i64, PendingPy>,
     next_py_id: i64,
@@ -193,6 +201,9 @@ impl Server {
             py: None,
             py_status: PyStatus::Idle,
             py_warned: false,
+            py_root: None,
+            py_started: None,
+            py_restarts: 0,
             py_docs: HashMap::new(),
             pending_py: HashMap::new(),
             next_py_id: 1,
@@ -572,24 +583,14 @@ impl Server {
         match self.py_status {
             PyStatus::Failed => return extras,
             PyStatus::Idle => {
-                if self.shutdown_requested {
-                    return extras;
-                }
-                let Some(tx) = self.event_tx.clone() else {
-                    return extras;
-                };
-                self.py_status = PyStatus::Starting;
                 let root = self.root.clone().unwrap_or_else(|| {
                     path.parent()
                         .map(Path::to_path_buf)
                         .unwrap_or_else(|| path.to_path_buf())
                 });
-                thread::spawn(move || {
-                    let (ev_tx, ev_rx) = mpsc::channel::<PyEvent>();
-                    let result = PyServer::spawn(&root, move |event| ev_tx.send(event).is_ok());
-                    let payload = result.map(|server| (server, ev_rx));
-                    let _ = tx.send(Event::PySpawned(payload));
-                });
+                if !self.spawn_python(root) {
+                    return extras;
+                }
             }
             PyStatus::Starting | PyStatus::Ready => {}
         }
@@ -664,9 +665,32 @@ impl Server {
     fn close_py(&mut self) {
         self.pending_py.clear();
         self.py_status = PyStatus::Idle;
+        self.py_root = None;
+        self.py_started = None;
+        self.py_restarts = 0;
         if let Some(py) = self.py.take() {
             py.close();
         }
+    }
+
+    /// Start the Python language server for `root` in a background thread.
+    /// Returns false when spawning is not possible (shutdown or no event loop).
+    fn spawn_python(&mut self, root: PathBuf) -> bool {
+        if self.shutdown_requested {
+            return false;
+        }
+        let Some(tx) = self.event_tx.clone() else {
+            return false;
+        };
+        self.py_root = Some(root.clone());
+        self.py_status = PyStatus::Starting;
+        thread::spawn(move || {
+            let (ev_tx, ev_rx) = mpsc::channel::<PyEvent>();
+            let result = PyServer::spawn(&root, move |event| ev_tx.send(event).is_ok());
+            let payload = result.map(|server| (server, ev_rx));
+            let _ = tx.send(Event::PySpawned(payload));
+        });
+        true
     }
 
     fn warn_once(&mut self, make: fn() -> Value) -> Option<Value> {
@@ -924,6 +948,7 @@ impl Server {
             Ok((server, rx)) => {
                 self.py = Some(server);
                 self.py_status = PyStatus::Ready;
+                self.py_started = Some(Instant::now());
                 if let Some(tx) = self.event_tx.clone() {
                     thread::spawn(move || {
                         while let Ok(event) = rx.recv() {
@@ -1047,6 +1072,34 @@ impl Server {
         self.answer_pending_py(writer)?;
         if !was_running {
             return Ok(());
+        }
+        if self.shutdown_requested {
+            self.py_status = PyStatus::Idle;
+            return Ok(());
+        }
+        if self
+            .py_started
+            .take()
+            .is_some_and(|started| started.elapsed() >= PY_STABLE_UPTIME)
+        {
+            self.py_restarts = 0;
+        }
+        if self.py_docs.is_empty() {
+            // Nothing to serve; the next @py edit starts a fresh server.
+            self.py_status = PyStatus::Idle;
+            return Ok(());
+        }
+        if self.py_restarts < PY_MAX_RESTARTS {
+            if let Some(root) = self.py_root.clone() {
+                self.py_restarts += 1;
+                for state in self.py_docs.values_mut() {
+                    state.sent = false;
+                    state.version = 0;
+                }
+                if self.spawn_python(root) {
+                    return Ok(());
+                }
+            }
         }
         self.write_py_degrade(writer, py_exit_warning)
     }
@@ -1356,7 +1409,7 @@ fn py_exit_warning() -> Value {
         "method": "window/showMessage",
         "params": {
             "type": 2,
-            "message": "NoteE: Python 语言服务器（basedpyright）已退出或通信失败，@py 代码补全与实时诊断已降级；重新打开编辑器可重试，或用 NOTEE_PY_LSP 指定命令。"
+            "message": "NoteE: Python 语言服务器（basedpyright）已退出或多次重启失败，@py 代码补全与实时诊断已降级；重新打开编辑器可重试，或用 NOTEE_PY_LSP 指定命令。"
         }
     })
 }

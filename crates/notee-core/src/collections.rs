@@ -9,7 +9,7 @@
 //! is removed or edited).
 
 use std::collections::BTreeSet;
-use std::fs;
+use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -19,6 +19,7 @@ use crate::error::NoteeError;
 pub const COLLECTIONS_FILE: &str = ".notee-collections.json";
 pub const COLLECTIONS_FORMAT_VERSION: u32 = 1;
 const MAX_COLLECTION_NAME_CHARS: usize = 60;
+const COLLECTIONS_LOCK_FILE: &str = "collections.lock";
 
 /// Reserved tab name for notes without `@property collection`.
 pub const INBOX_COLLECTION_NAME: &str = "未收纳";
@@ -104,8 +105,39 @@ pub fn load_declared_collections(root: &Path) -> Result<Vec<String>, NoteeError>
     Ok(clean_names(list.collections))
 }
 
-/// Persist the explicit collection list (normalized, sorted, deduplicated).
-pub fn save_declared_collections(root: &Path, collections: &[String]) -> Result<(), NoteeError> {
+struct CollectionsLock {
+    _file: fs::File,
+}
+
+/// Serialize read-modify-write updates from TUI/quick instances so two
+/// concurrent creations cannot lose one another's collection name.
+fn lock_collections(root: &Path) -> Result<CollectionsLock, NoteeError> {
+    let state_dir = root.join(".state");
+    fs::create_dir_all(&state_dir)
+        .map_err(|source| NoteeError::io(state_dir.display().to_string(), source))?;
+    let lock_path = state_dir.join(COLLECTIONS_LOCK_FILE);
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&lock_path)
+        .map_err(|source| NoteeError::io(lock_path.display().to_string(), source))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::io::AsRawFd;
+        let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
+        if rc != 0 {
+            return Err(NoteeError::io(
+                lock_path.display().to_string(),
+                std::io::Error::last_os_error(),
+            ));
+        }
+    }
+    Ok(CollectionsLock { _file: file })
+}
+
+fn write_declared_collections(root: &Path, collections: &[String]) -> Result<(), NoteeError> {
     let path = collections_path(root);
     let list = CollectionList {
         version: COLLECTIONS_FORMAT_VERSION,
@@ -118,16 +150,23 @@ pub fn save_declared_collections(root: &Path, collections: &[String]) -> Result<
         .map_err(|source| NoteeError::io(COLLECTIONS_FILE, source))
 }
 
+/// Persist the explicit collection list (normalized, sorted, deduplicated).
+pub fn save_declared_collections(root: &Path, collections: &[String]) -> Result<(), NoteeError> {
+    let _lock = lock_collections(root)?;
+    write_declared_collections(root, collections)
+}
+
 /// Declare a collection explicitly, creating or updating the vault's list.
 /// Returns the normalized name. Declaring an existing name is a no-op.
 pub fn add_declared_collection(root: &Path, raw: &str) -> Result<String, NoteeError> {
     let name = normalize_collection_name(raw)?;
+    let _lock = lock_collections(root)?;
     let mut names = load_declared_collections(root)?;
     if names.iter().any(|existing| existing == &name) {
         return Ok(name);
     }
     names.push(name.clone());
-    save_declared_collections(root, &names)?;
+    write_declared_collections(root, &names)?;
     Ok(name)
 }
 
@@ -159,6 +198,57 @@ mod tests {
         let raw = fs::read_to_string(collections_path(root)).unwrap();
         assert!(raw.contains("\"version\": 1"), "{raw}");
         assert!(raw.contains("\"项目\""), "{raw}");
+    }
+
+    #[test]
+    fn concurrent_adds_keep_every_collection() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let handles: Vec<_> = (0..8)
+            .map(|index| {
+                let root = root.clone();
+                std::thread::spawn(move || {
+                    add_declared_collection(&root, &format!("合集{index}")).unwrap()
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        let names = load_declared_collections(&root).unwrap();
+        let expected: Vec<String> = {
+            let mut expected: Vec<String> = (0..8).map(|i| format!("合集{i}")).collect();
+            expected.sort();
+            expected
+        };
+        assert_eq!(names, expected);
+    }
+
+    #[test]
+    fn add_waits_for_the_collections_lock() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let lock = lock_collections(&root).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let worker_root = root.clone();
+        let handle = std::thread::spawn(move || {
+            add_declared_collection(&worker_root, "等待锁").unwrap();
+            tx.send(()).unwrap();
+        });
+        assert!(
+            rx.recv_timeout(Duration::from_millis(150)).is_err(),
+            "add should block while another process holds the collections lock"
+        );
+        drop(lock);
+        rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        handle.join().unwrap();
+        assert_eq!(
+            load_declared_collections(&root).unwrap(),
+            vec!["等待锁".to_string()]
+        );
     }
 
     #[test]

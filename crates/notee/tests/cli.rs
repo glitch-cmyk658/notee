@@ -281,9 +281,18 @@ fn cli_daemon_once_skips_vault_locked_by_another_daemon() {
     let dir = tempdir().unwrap();
     let root = dir.path();
     write(&root.join(".notee"), "");
+    // Make sure the one-shot trigger's minute does not roll over mid-test.
+    let into_minute = notee_core::now_ms() % 60_000;
+    if into_minute > 55_000 {
+        std::thread::sleep(Duration::from_millis(60_000 - into_minute + 200));
+    }
+    let local = notee_core::local_time((notee_core::now_ms() / 1000) as i64);
+    let time = format!("{:02}:{:02}", local.hour, local.minute);
     write(
         &root.join("slow.md"),
-        "# Slow\n@trigger cron=\"* * * * *\"\n@py\nfrom pathlib import Path\nimport time\nPath(\"started\").write_text(\"1\")\ntime.sleep(1.5)\nprint(\"slow ran\")\n@end\n",
+        &format!(
+            "# Slow\n@trigger at {time}\n@py\nfrom pathlib import Path\nimport time\nPath(\"started\").write_text(\"1\")\ndeadline = time.time() + 10\nwhile not Path(\"release\").exists() and time.time() < deadline:\n    time.sleep(0.02)\nprint(\"slow ran\")\n@end\n"
+        ),
     );
 
     let first = Command::new(env!("CARGO_BIN_EXE_notee"))
@@ -323,6 +332,8 @@ fn cli_daemon_once_skips_vault_locked_by_another_daemon() {
         "warnings: {warnings:?}"
     );
 
+    // Release the slow note only after the competing daemon was skipped.
+    write(&root.join("release"), "");
     let first_output = first.wait_with_output().unwrap();
     assert!(
         first_output.status.success(),
@@ -347,6 +358,88 @@ fn cli_daemon_once_skips_vault_locked_by_another_daemon() {
             .iter()
             .any(|w| w.as_str().unwrap().contains("另一个 notee daemon")),
         "lock should be free after the first tick: {third_json}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_daemon_runs_vaults_concurrently() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    let dir = tempdir().unwrap();
+    let base = fs::canonicalize(dir.path()).unwrap();
+    let config = base.join("config");
+    let state = base.join("state");
+    let cwd = base.join("cwd");
+    fs::create_dir_all(&cwd).unwrap();
+    let slow_root = base.join("a-slow");
+    let fast_root = base.join("b-fast");
+    fs::create_dir_all(&slow_root).unwrap();
+    fs::create_dir_all(&fast_root).unwrap();
+    write(&slow_root.join(".notee"), "");
+    write(&fast_root.join(".notee"), "");
+    write(
+        &slow_root.join("slow.md"),
+        "# Slow\n@trigger cron=\"* * * * *\"\n@py\nfrom pathlib import Path\nimport time\nPath(\"started\").write_text(\"1\")\ndeadline = time.time() + 10\nwhile not Path(\"release\").exists() and time.time() < deadline:\n    time.sleep(0.02)\nprint(\"slow ran\")\n@end\n",
+    );
+    write(
+        &fast_root.join("fast.md"),
+        "# Fast\n@trigger cron=\"* * * * *\"\n@py\nprint(\"fast ran\")\n@end\n",
+    );
+    write_registry(
+        &config,
+        &state,
+        &[&slow_root, &fast_root],
+        &[(&slow_root, 200), (&fast_root, 100)],
+    );
+    let bin_dir = base.join("bin");
+    fs::create_dir_all(&bin_dir).unwrap();
+    let fake = bin_dir.join("notify-send");
+    fs::write(&fake, "#!/bin/sh\nexit 0\n").unwrap();
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!(
+        "{}:{}",
+        bin_dir.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let mut child = Command::new(env!("CARGO_BIN_EXE_notee"))
+        .args(["daemon"])
+        .current_dir(&cwd)
+        .env("PATH", &path)
+        .env("XDG_CONFIG_HOME", &config)
+        .env("XDG_STATE_HOME", &state)
+        .env_remove("NOTEE_ROOT")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let started = slow_root.join("started");
+    let deadline = Instant::now() + Duration::from_secs(6);
+    let mut overlapped = false;
+    while Instant::now() < deadline {
+        let slow_started = started.exists();
+        let slow_finished = notee_core::read_history(&slow_root)
+            .map(|entries| !entries.is_empty())
+            .unwrap_or(false);
+        let fast_finished = notee_core::read_history(&fast_root)
+            .map(|entries| !entries.is_empty())
+            .unwrap_or(false);
+        if slow_started && !slow_finished && fast_finished {
+            overlapped = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    write(&slow_root.join("release"), "");
+    let _ = child.kill();
+    let output = child.wait_with_output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        overlapped,
+        "fast vault did not finish while the slow vault was still running\nstdout: {stdout}\nstderr: {stderr}"
     );
 }
 

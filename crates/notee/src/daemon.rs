@@ -3,13 +3,14 @@ use std::collections::HashMap;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::Duration;
 
 use notee_core::NoteeError;
 use notee_core::{
     format_local_minute, format_local_ms, list_triggers, minute_of_ms, now_ms, read_history,
-    run_due, run_due_since, HistoryEntry, ScheduleOptions, TriggerInfo, TriggerRun,
+    run_due, run_due_since, HistoryEntry, ScheduleOptions, TickReport, TriggerInfo, TriggerRun,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -161,6 +162,67 @@ fn emit_warning(json_mode: bool, message: &str, seen: &mut BTreeSet<String>) {
         println!("{}", json!({"event": "warning", "message": message}));
     } else {
         eprintln!("notee daemon: 警告: {message}");
+    }
+}
+
+enum VaultTick {
+    Done {
+        root: PathBuf,
+        multi: bool,
+        tick_now: u64,
+        result: Result<TickReport, NoteeError>,
+    },
+}
+
+fn handle_vault_done(
+    done: VaultTick,
+    json_mode: bool,
+    seen_warnings: &mut BTreeSet<String>,
+    last_evaluated: &mut HashMap<PathBuf, u64>,
+    in_flight: &mut BTreeSet<PathBuf>,
+) {
+    let VaultTick::Done {
+        root,
+        multi,
+        tick_now,
+        result,
+    } = done;
+    in_flight.remove(&root);
+    match result {
+        Ok(report) => {
+            last_evaluated.insert(root.clone(), tick_now);
+            for warning in report.warnings {
+                let message = prefixed_warning(&root, &warning, multi);
+                emit_warning(json_mode, &message, seen_warnings);
+            }
+            for run in &report.fired {
+                notify::notify_fired(run);
+                if json_mode {
+                    let mut payload = fired_payload(run, multi.then_some(root.as_path()));
+                    payload["event"] = json!("run");
+                    println!("{payload}");
+                } else {
+                    print_fired_human(run, &root, multi);
+                }
+            }
+        }
+        Err(error) => {
+            let message = prefixed_warning(&root, &error.to_string(), multi);
+            if json_mode {
+                println!("{}", json!({"event": "error", "message": message}));
+            } else {
+                eprintln!("notee daemon: 错误: {message}");
+            }
+        }
+    }
+    let finished = now_ms();
+    let evaluated_ms = last_evaluated.get(&root).copied().unwrap_or(0);
+    if let Err(error) = write_heartbeat_at(
+        &heartbeat_path(&root),
+        &heartbeat_for(finished, evaluated_ms),
+    ) {
+        let message = format!("写入 daemon 心跳失败（{}）：{error}", shorten_home(&root));
+        emit_warning(json_mode, &message, seen_warnings);
     }
 }
 
@@ -337,7 +399,18 @@ pub fn run_daemon(
         }
     }
     let mut last_minute: Option<i64> = None;
+    let (tick_tx, tick_rx) = mpsc::channel::<VaultTick>();
+    let mut in_flight: BTreeSet<PathBuf> = BTreeSet::new();
     loop {
+        while let Ok(done) = tick_rx.try_recv() {
+            handle_vault_done(
+                done,
+                json_mode,
+                &mut seen_warnings,
+                &mut last_evaluated,
+                &mut in_flight,
+            );
+        }
         let now = now_ms();
         let minute = minute_of_ms(now);
         if last_minute != Some(minute) {
@@ -382,8 +455,13 @@ pub fn run_daemon(
             last_evaluated.retain(|root, _| scope.roots.contains(root));
             let multi = scope.roots.len() != 1;
             for root in &scope.roots {
+                if in_flight.contains(root) {
+                    // The previous tick for this vault is still running; its
+                    // `since_ms` stays unchanged so the next tick catches up.
+                    continue;
+                }
                 let mut lock_warnings = Vec::new();
-                let Some(_lock) = try_vault_lock(root, multi, &mut lock_warnings) else {
+                let Some(lock) = try_vault_lock(root, multi, &mut lock_warnings) else {
                     for warning in lock_warnings {
                         emit_warning(json_mode, &warning, &mut seen_warnings);
                     }
@@ -402,47 +480,38 @@ pub fn run_daemon(
                     .copied()
                     .filter(|since| *since <= now)
                     .unwrap_or_else(|| now.saturating_sub(60_000));
-                match run_due_since(root, since_ms, now, &options) {
-                    Ok(report) => {
-                        last_evaluated.insert(root.clone(), now);
-                        for warning in report.warnings {
-                            let message = prefixed_warning(root, &warning, multi);
-                            emit_warning(json_mode, &message, &mut seen_warnings);
-                        }
-                        for run in &report.fired {
-                            notify::notify_fired(run);
-                            if json_mode {
-                                let mut payload = fired_payload(run, multi.then_some(root));
-                                payload["event"] = json!("run");
-                                println!("{payload}");
-                            } else {
-                                print_fired_human(run, root, multi);
-                            }
-                        }
-                    }
-                    Err(error) => {
-                        let message = prefixed_warning(root, &error.to_string(), multi);
-                        if json_mode {
-                            println!("{}", json!({"event": "error", "message": message}));
-                        } else {
-                            eprintln!("notee daemon: 错误: {message}");
-                        }
-                    }
-                }
-                let finished = now_ms();
-                let evaluated_ms = last_evaluated.get(root).copied().unwrap_or(0);
-                if let Err(error) = write_heartbeat_at(
-                    &heartbeat_path(root),
-                    &heartbeat_for(finished, evaluated_ms),
-                ) {
-                    let message =
-                        format!("写入 daemon 心跳失败（{}）：{error}", shorten_home(root));
-                    emit_warning(json_mode, &message, &mut seen_warnings);
-                }
+                let thread_root = root.clone();
+                let thread_options = options.clone();
+                let tx = tick_tx.clone();
+                in_flight.insert(root.clone());
+                // Run each vault on its own thread so a slow note in one
+                // workspace does not delay other workspaces or reminders.
+                thread::spawn(move || {
+                    let _lock = lock;
+                    let result = run_due_since(&thread_root, since_ms, now, &thread_options);
+                    let _ = tx.send(VaultTick::Done {
+                        root: thread_root,
+                        multi,
+                        tick_now: now,
+                        result,
+                    });
+                });
             }
             continue;
         }
-        sleep_until_next_minute();
+        let next_minute = (now / 60_000 + 1) * 60_000;
+        let wait = next_minute.saturating_sub(now).max(1);
+        match tick_rx.recv_timeout(Duration::from_millis(wait)) {
+            Ok(done) => handle_vault_done(
+                done,
+                json_mode,
+                &mut seen_warnings,
+                &mut last_evaluated,
+                &mut in_flight,
+            ),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break Ok(()),
+        }
     }
 }
 
@@ -504,18 +573,6 @@ fn print_fired_human(run: &TriggerRun, root: &Path, show_root: bool) {
         None => {
             let error = run.error.as_deref().unwrap_or("unknown error");
             println!("{time}  run {note} [{trigger}] → 未执行: {error}");
-        }
-    }
-}
-
-fn sleep_until_next_minute() {
-    loop {
-        let now = now_ms();
-        let next = (now / 60_000 + 1) * 60_000;
-        let wait = next.saturating_sub(now).max(1);
-        thread::sleep(Duration::from_millis(wait));
-        if now_ms() >= next {
-            break;
         }
     }
 }

@@ -1160,6 +1160,78 @@ while True:
 }
 
 #[test]
+fn lsp_python_restarts_after_crash() {
+    let vault = setup_vault();
+    let root = vault.path();
+    let script = root.join("fake_restart.py");
+    let script_text = r#"
+import json, pathlib, sys, time
+def read():
+    headers = {}
+    while True:
+        line = sys.stdin.buffer.readline()
+        if not line:
+            return None
+        line = line.decode().strip()
+        if not line:
+            break
+        key, value = line.split(":", 1)
+        headers[key.lower()] = value.strip()
+    return json.loads(sys.stdin.buffer.read(int(headers["content-length"])))
+def send(message):
+    body = json.dumps(message).encode()
+    sys.stdout.buffer.write(b"Content-Length: %d\r\n\r\n" % len(body) + body)
+    sys.stdout.buffer.flush()
+count = pathlib.Path(__file__).with_suffix(".count")
+first = not count.exists()
+if first:
+    count.write_text("1")
+while True:
+    message = read()
+    if message is None:
+        break
+    method = message.get("method")
+    msg_id = message.get("id")
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": msg_id, "result": {"capabilities": {}}})
+    elif method == "initialized":
+        pass
+    elif method == "exit":
+        break
+    elif method == "textDocument/didOpen":
+        uri = message["params"]["textDocument"]["uri"]
+        if first:
+            time.sleep(0.05)
+            sys.exit(0)
+        send({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": {
+            "uri": uri, "version": 1,
+            "diagnostics": [{"range": {"start": {"line": 3, "character": 0},
+                                       "end": {"line": 3, "character": 3}},
+                             "message": "RESTARTED-OK", "severity": 1, "source": "fake"}]
+        }})
+    elif msg_id is not None:
+        send({"jsonrpc": "2.0", "id": msg_id, "result": None})
+"#;
+    fs::write(&script, script_text).unwrap();
+    let env_value = format!("python3 {}", script.display());
+    let mut client = Client::start_with_env(Some(root), &[("NOTEE_PY_LSP", &env_value)]);
+    client.initialize(None);
+    let uri = uri_of(root, "restart.md");
+    let text = "@py\nprint(1)\n@end\n";
+    let first = client.open(&uri, 1, text);
+    assert!(diagnostics_of(&first).is_empty());
+
+    // The first fake server exits right after didOpen; the proxy restarts it
+    // and reopens the virtual document, so the second server's diagnostics
+    // still arrive without reopening the note or the editor.
+    let restarted = client.wait_diagnostics_where(&uri, |diags| {
+        diags.iter().any(|diag| diag["message"] == "RESTARTED-OK")
+    });
+    assert_eq!(diagnostics_of(&restarted).len(), 1);
+    client.shutdown();
+}
+
+#[test]
 fn lsp_python_spawn_does_not_block_note_lsp() {
     let vault = setup_vault();
     let root = vault.path();
