@@ -418,7 +418,7 @@ fn validate_ident(name: &str, line: usize, what: &str) -> Result<(), ParseError>
             format!("invalid {what} `{name}` (`{name}` is a Python keyword)"),
         ));
     }
-    if matches!(name, "__name__" | "__file__") {
+    if matches!(name, "__name__" | "__file__" | "__note__") {
         return Err(ParseError::new(
             line,
             format!("invalid {what} `{name}` (`{name}` is reserved by NoteE)"),

@@ -10,22 +10,24 @@ fn virtual_doc_flattens_blocks_and_injects_variables() {
     let doc = build_virtual(source);
     assert_eq!(doc.line_count, 11);
     assert_eq!(doc.code_lines, BTreeSet::from([7]));
-    assert_eq!(doc.header_lines, 14);
+    assert_eq!(doc.header_lines, 22);
     let lines: Vec<&str> = doc.text.split('\n').collect();
     assert_eq!(
         lines.len(),
         doc.header_lines as usize + doc.line_count as usize
     );
-    assert_eq!(lines[10], "__name__: str = \"__main__\"");
-    assert_eq!(lines[11], "__file__: str = \"\"");
-    assert_eq!(lines[12], "greeting: str = str()");
-    assert_eq!(lines[13], "todos: list[_NoteeQueryNote] = []");
+    assert_eq!(lines[17], "__name__: str = \"__main__\"");
+    assert_eq!(lines[18], "__file__: str = \"\"");
+    assert!(lines[19].starts_with("__note__: _NoteeNote = {"));
+    assert_eq!(lines[20], "greeting: str = str()");
+    assert_eq!(lines[21], "todos: list[_NoteeQueryNote] = []");
+    assert!(doc.text.contains("class _NoteeNote(TypedDict):"));
     assert!(doc.text.contains("class _NoteeQueryNote(TypedDict):"));
     assert!(doc.text.contains("properties: dict[str, str]"));
-    assert_eq!(lines[14 + 7], "print(greeting)");
-    assert_eq!(lines[14 + 2], "");
-    assert_eq!(lines[14 + 6], "");
-    assert_eq!(lines[14 + 8], "");
+    assert_eq!(lines[22 + 7], "print(greeting)");
+    assert_eq!(lines[22 + 2], "");
+    assert_eq!(lines[22 + 6], "");
+    assert_eq!(lines[22 + 8], "");
 }
 
 #[test]
@@ -38,8 +40,10 @@ fn virtual_doc_ignores_fences_and_includes_unclosed_py_block() {
     assert_eq!(lines[offset + 1], "print(greeting)");
     assert_eq!(lines[offset + 6], "");
     assert_eq!(lines[offset + 11], "unclosed = greeting");
-    // No TypedDict without @query declarations.
-    assert!(!doc.text.contains("TypedDict"));
+    // _NoteeNote is always injected for __note__; _NoteeQueryNote needs @query.
+    assert!(doc.text.contains("class _NoteeNote(TypedDict):"));
+    assert!(doc.text.contains("__note__: _NoteeNote ="));
+    assert!(!doc.text.contains("_NoteeQueryNote"));
     assert!(doc.text.contains("greeting: str = str()"));
 }
 
@@ -47,16 +51,16 @@ fn virtual_doc_ignores_fences_and_includes_unclosed_py_block() {
 fn translations_map_positions_ranges_uris_and_diagnostics() {
     let source = "@py\nprint(greeting)\n@end\n";
     let virtual_doc = build_virtual(source);
-    assert_eq!(virtual_doc.header_lines, 2);
+    assert_eq!(virtual_doc.header_lines, 12);
     let map = DocMap::new("file:///v/doc.md", "file:///v/doc.md.py", &virtual_doc);
-    assert_eq!(map.to_python_position(1, 5), Some((3, 5)));
+    assert_eq!(map.to_python_position(1, 5), Some((13, 5)));
     assert_eq!(map.to_python_position(0, 0), None);
     assert_eq!(map.to_python_position(2, 0), None);
 
     let hover = translate_hover(
         json!({
             "contents": {"kind": "markdown", "value": "str"},
-            "range": {"start": {"line": 3, "character": 1}, "end": {"line": 3, "character": 4}}
+            "range": {"start": {"line": 13, "character": 1}, "end": {"line": 13, "character": 4}}
         }),
         &map,
     );
@@ -76,7 +80,7 @@ fn translations_map_positions_ranges_uris_and_diagnostics() {
 
     let definition = translate_definition(
         json!([
-            {"uri": "file:///v/doc.md.py", "range": {"start": {"line": 3, "character": 0}, "end": {"line": 3, "character": 2}}},
+            {"uri": "file:///v/doc.md.py", "range": {"start": {"line": 13, "character": 0}, "end": {"line": 13, "character": 2}}},
             {"uri": "file:///usr/lib/python3.14/builtins.pyi", "range": {"start": {"line": 9, "character": 0}, "end": {"line": 9, "character": 3}}}
         ]),
         &map,
@@ -95,8 +99,8 @@ fn translations_map_positions_ranges_uris_and_diagnostics() {
         json!({
             "isIncomplete": true,
             "items": [
-                {"label": "upper", "textEdit": {"range": {"start": {"line": 3, "character": 6}, "end": {"line": 3, "character": 10}}, "newText": "upper"}},
-                {"label": "imported", "textEdit": {"range": {"start": {"line": 3, "character": 6}, "end": {"line": 3, "character": 10}}, "newText": "imported"}, "additionalTextEdits": [{"range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}}, "newText": "import x\n"}]}
+                {"label": "upper", "textEdit": {"range": {"start": {"line": 13, "character": 6}, "end": {"line": 13, "character": 10}}, "newText": "upper"}},
+                {"label": "imported", "textEdit": {"range": {"start": {"line": 13, "character": 6}, "end": {"line": 13, "character": 10}}, "newText": "imported"}, "additionalTextEdits": [{"range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}}, "newText": "import x\n"}]}
             ]
         }),
         &map,
@@ -118,7 +122,7 @@ fn translations_map_positions_ranges_uris_and_diagnostics() {
     let diagnostics = translate_diagnostics(
         &[
             json!({"range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 3}}, "message": "header", "severity": 1}),
-            json!({"range": {"start": {"line": 3, "character": 0}, "end": {"line": 3, "character": 5}}, "message": "bad", "severity": 1, "source": "basedpyright", "code": "reportX"}),
+            json!({"range": {"start": {"line": 13, "character": 0}, "end": {"line": 13, "character": 5}}, "message": "bad", "severity": 1, "source": "basedpyright", "code": "reportX"}),
         ],
         &map,
     );
@@ -132,17 +136,18 @@ fn translations_map_positions_ranges_uris_and_diagnostics() {
 fn header_targets_map_to_directives_and_drop_unmapped_header() {
     let source = "@input greeting=\"hi\"\n@query todos = collection=\"学习\"\n@py\nprint(greeting, todos)\n@end\n";
     let doc = build_virtual(source);
-    assert_eq!(doc.header_lines, 14);
-    assert_eq!(doc.header_to_note.get(&2), Some(&1));
-    assert_eq!(doc.header_to_note.get(&3), Some(&1));
-    assert_eq!(doc.header_to_note.get(&7), Some(&1));
-    assert_eq!(doc.header_to_note.get(&12), Some(&0));
-    assert_eq!(doc.header_to_note.get(&13), Some(&1));
+    assert_eq!(doc.header_lines, 22);
+    assert_eq!(doc.header_to_note.get(&2), None);
+    assert_eq!(doc.header_to_note.get(&9), Some(&1));
+    assert_eq!(doc.header_to_note.get(&10), Some(&1));
+    assert_eq!(doc.header_to_note.get(&15), Some(&1));
+    assert_eq!(doc.header_to_note.get(&20), Some(&0));
+    assert_eq!(doc.header_to_note.get(&21), Some(&1));
     assert_eq!(doc.header_to_note.get(&0), None);
     let map = DocMap::new("file:///v/doc.md", "file:///v/doc.md.py", &doc);
     let definition = translate_definition(
         json!([
-            {"uri": "file:///v/doc.md.py", "range": {"start": {"line": 12, "character": 0}, "end": {"line": 12, "character": 8}}},
+            {"uri": "file:///v/doc.md.py", "range": {"start": {"line": 20, "character": 0}, "end": {"line": 20, "character": 8}}},
             {"uri": "file:///v/doc.md.py", "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 5}}}
         ]),
         &map,
@@ -161,10 +166,12 @@ fn header_targets_map_to_directives_and_drop_unmapped_header() {
 
 #[test]
 fn keyword_and_reserved_names_are_not_injected() {
-    let source = "@input class\n@input __name__\n@input ok\n@py\nprint(ok)\n@end\n";
+    let source = "@input class\n@input __name__\n@input __note__\n@input _NoteeNote\n@input ok\n@py\nprint(ok)\n@end\n";
     let doc = build_virtual(source);
-    assert_eq!(doc.header_lines, 3);
+    assert_eq!(doc.header_lines, 13);
     assert!(!doc.text.contains("class: str"));
+    assert!(!doc.text.contains("__note__: str"));
+    assert!(!doc.text.contains("_NoteeNote: str"));
     assert!(doc.text.contains("ok: str = str()"));
 }
 
@@ -174,7 +181,7 @@ fn diagnostics_only_stay_on_code_lines() {
     let doc = build_virtual(source);
     assert_eq!(doc.code_lines, BTreeSet::from([1]));
     let offset = doc.header_lines;
-    assert_eq!(offset, 2);
+    assert_eq!(offset, 12);
     let map = DocMap::new("file:///v/doc.md", "file:///v/doc.md.py", &doc);
     let diagnostics = translate_diagnostics(
         &[

@@ -804,7 +804,7 @@ fn lsp_python_proxy_with_basedpyright() {
         "def helper(x: int) -> str:",
         "    return str(x)",
         "print(helper(\"bad\"))",
-        "print(todos[0][\"title\"])",
+        "print(todos[0][\"title\"], __note__[\"title\"])",
         "@end",
         "",
         "@unknown thing",
@@ -896,6 +896,21 @@ fn lsp_python_proxy_with_basedpyright() {
         .unwrap_or_else(|| panic!("python hover for todos: {hover}"));
     assert!(value.contains("todos"), "{value}");
     assert!(value.contains("_NoteeQueryNote"), "{value}");
+
+    // __note__ carries the current note's own metadata as _NoteeNote.
+    let hover = client.result(
+        "textDocument/hover",
+        json!({
+            "textDocument": {"uri": uri},
+            "position": position(11, lines[11], "__note__", 2)
+        }),
+    );
+    let value = hover
+        .pointer("/contents/value")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("python hover for __note__: {hover}"));
+    assert!(value.contains("__note__"), "{value}");
+    assert!(value.contains("_NoteeNote"), "{value}");
 
     // Completion inside @py comes from Python and maps its edit range back.
     let completion = client.result(
@@ -1121,8 +1136,8 @@ while True:
         uri = message["params"]["textDocument"]["uri"]
         send({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": {
             "uri": uri, "version": 1,
-            "diagnostics": [{"range": {"start": {"line": 3, "character": 0},
-                                       "end": {"line": 3, "character": 3}},
+            "diagnostics": [{"range": {"start": {"line": 13, "character": 0},
+                                       "end": {"line": 13, "character": 3}},
                              "message": "FAKE-STALE-ERROR", "severity": 1, "source": "fake"}]
         }})
         time.sleep(0.2)
@@ -1205,8 +1220,8 @@ while True:
             sys.exit(0)
         send({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": {
             "uri": uri, "version": 1,
-            "diagnostics": [{"range": {"start": {"line": 3, "character": 0},
-                                       "end": {"line": 3, "character": 3}},
+            "diagnostics": [{"range": {"start": {"line": 13, "character": 0},
+                                       "end": {"line": 13, "character": 3}},
                              "message": "RESTARTED-OK", "severity": 1, "source": "fake"}]
         }})
     elif msg_id is not None:

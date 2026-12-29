@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
@@ -35,7 +35,7 @@ else:
     for _b in _blocks:
         _src = "\n" * (_b["start_line"] - 1) + _b["code"]
         _compiled.append(compile(_src, _filename, "exec"))
-    _ns = {"__name__": "__main__", "__file__": _filename}
+    _ns = {"__name__": "__main__", "__file__": _filename, "__note__": _payload["note"]}
     _ns.update(_payload["inputs"])
     _ns.update(_payload["queries"])
     for _code in _compiled:
@@ -372,11 +372,19 @@ pub fn run_note(note: &Path, opts: &RunOptions) -> Result<RunReport, NoteeError>
     };
     let note_dir = note_abs.parent().unwrap_or_else(|| Path::new("."));
 
+    let note_info = json!({
+        "title": note_title(&doc, &note_abs),
+        "collection": doc.property.collection.clone(),
+        "tags": doc.property.tags.clone(),
+        "properties": doc.property.properties.clone(),
+        "path": note_abs.to_string_lossy().into_owned(),
+    });
     let payload = json!({
         "mode": "run",
         "filename": note_abs.to_string_lossy().into_owned(),
         "inputs": inputs.clone(),
         "queries": queries,
+        "note": note_info,
         "blocks": blocks_payload(&doc),
     });
     let started_at_ms = now_ms();
@@ -566,7 +574,7 @@ fn run_python(
             format_timeout(timeout)
         ))
     })?;
-    let mut child = command.spawn().map_err(|source| {
+    let child = command.spawn().map_err(|source| {
         if source.kind() == std::io::ErrorKind::NotFound {
             NoteeError::PythonNotFound {
                 python: python.to_string(),
@@ -578,31 +586,7 @@ fn run_python(
     })?;
     let pid = child.id();
 
-    let mut timed_out = false;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) => {
-                if Instant::now() >= deadline {
-                    timed_out = true;
-                    kill_process_group(pid);
-                    // On non-Unix this is the only termination path; on Unix
-                    // it is a harmless fallback if the group signal raced.
-                    let _ = child.kill();
-                    break child.wait().map_err(|source| {
-                        NoteeError::io(format!("waiting for `{python}`"), source)
-                    })?;
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            Err(source) => {
-                kill_process_group(pid);
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(NoteeError::io(format!("waiting for `{python}`"), source));
-            }
-        }
-    };
+    let (status, timed_out) = wait_with_timeout(child, python, deadline, pid)?;
 
     let stdout = fs::read(stdout_file.path()).unwrap_or_default();
     let stderr = fs::read(stderr_file.path()).unwrap_or_default();
@@ -619,6 +603,82 @@ fn run_python(
 fn reopen_temp(file: &NamedTempFile, label: &str) -> Result<fs::File, NoteeError> {
     file.reopen()
         .map_err(|source| NoteeError::io(label.to_string(), source))
+}
+
+/// Wait for `child` until `deadline`. On Unix a helper thread blocks in
+/// `Child::wait` and the main thread sleeps on a channel with the remaining
+/// timeout, instead of polling `try_wait` every 10ms. On timeout the whole
+/// process group is killed and we wait for the helper's result.
+fn wait_with_timeout(
+    child: Child,
+    python: &str,
+    deadline: Instant,
+    pid: u32,
+) -> Result<(ExitStatus, bool), NoteeError> {
+    #[cfg(unix)]
+    {
+        use std::sync::mpsc::{self, RecvTimeoutError};
+
+        let (tx, rx) = mpsc::channel();
+        let waiter = std::thread::spawn(move || {
+            let mut child = child;
+            let _ = tx.send(child.wait());
+        });
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let (status, timed_out) = match rx.recv_timeout(remaining) {
+            Ok(result) => (result, false),
+            Err(RecvTimeoutError::Timeout) => {
+                kill_process_group(pid);
+                let result = rx.recv().unwrap_or_else(|_| {
+                    Err(std::io::Error::other("waiter thread ended unexpectedly"))
+                });
+                (result, true)
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                let _ = waiter.join();
+                return Err(NoteeError::io(
+                    format!("waiting for `{python}`"),
+                    std::io::Error::other("waiter thread ended unexpectedly"),
+                ));
+            }
+        };
+        let _ = waiter.join();
+        match status {
+            Ok(status) => Ok((status, timed_out)),
+            Err(source) => {
+                if !timed_out {
+                    kill_process_group(pid);
+                }
+                Err(NoteeError::io(format!("waiting for `{python}`"), source))
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let mut child = child;
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => return Ok((status, false)),
+                Ok(None) => {
+                    if Instant::now() >= deadline {
+                        kill_process_group(pid);
+                        let _ = child.kill();
+                        let status = child.wait().map_err(|source| {
+                            NoteeError::io(format!("waiting for `{python}`"), source)
+                        })?;
+                        return Ok((status, true));
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(source) => {
+                    kill_process_group(pid);
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(NoteeError::io(format!("waiting for `{python}`"), source));
+                }
+            }
+        }
+    }
 }
 
 #[cfg(unix)]

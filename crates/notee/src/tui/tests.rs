@@ -1,4 +1,4 @@
-use super::render::{note_meta, preview_for};
+use super::render::{note_meta, preview_for, tab_line};
 use super::session::write_cwd_file;
 use super::*;
 
@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use notee_core::vault::NoteRecord;
 
-use crate::ui::TerminalAction;
+use crate::ui::{width, TerminalAction};
 use crate::workspace::{Registry, WorkspaceEntry};
 
 fn temp_vault() -> (tempfile::TempDir, PathBuf) {
@@ -34,6 +34,63 @@ fn make_app() -> (tempfile::TempDir, App) {
     let (dir, root) = temp_vault();
     let vault = Vault::load(&root).unwrap();
     (dir, App::new(root, vault))
+}
+
+#[test]
+fn long_collection_tabs_keep_selected_visible() {
+    let tabs: Vec<Tab> = [
+        "未收纳",
+        "很长很长的合集名字",
+        "概念",
+        "题型",
+        "错题本",
+        "工作",
+        "另一个很长的合集",
+    ]
+    .iter()
+    .map(|name| Tab {
+        name: (*name).to_string(),
+        collection: (*name != "未收纳").then(|| (*name).to_string()),
+    })
+    .collect();
+    let show = |line: ratatui::text::Line| {
+        line.spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect::<String>()
+    };
+
+    // Wide terminals still show every collection once.
+    let wide = show(tab_line(&tabs, 0, 200));
+    assert!(wide.contains(" 未收纳 ") && wide.contains(" 另一个很长的合集 "));
+
+    // Narrow rows keep the selected tab whole and mark hidden sides with `…`.
+    let middle = show(tab_line(&tabs, 3, 28));
+    assert!(width(&middle) <= 28, "{middle:?}");
+    assert!(middle.contains(" 题型 "), "{middle:?}");
+    assert!(
+        middle.starts_with(" …") && middle.ends_with('…'),
+        "{middle:?}"
+    );
+
+    let first = show(tab_line(&tabs, 0, 28));
+    assert!(width(&first) <= 28, "{first:?}");
+    assert!(first.contains(" 未收纳 "), "{first:?}");
+    assert!(first.ends_with('…'), "{first:?}");
+
+    let last = show(tab_line(&tabs, tabs.len() - 1, 28));
+    assert!(width(&last) <= 28, "{last:?}");
+    assert!(last.contains(" 另一个很长的合集 "), "{last:?}");
+    assert!(last.starts_with(" …"), "{last:?}");
+
+    // A single tab wider than the whole row is truncated with an ellipsis.
+    let long = Tab {
+        name: "很长很长很长很长的合集名字".to_string(),
+        collection: Some("很长很长很长很长的合集名字".to_string()),
+    };
+    let truncated = show(tab_line(std::slice::from_ref(&long), 0, 12));
+    assert!(width(&truncated) <= 12, "{truncated:?}");
+    assert!(truncated.contains('…'), "{truncated:?}");
 }
 
 #[test]

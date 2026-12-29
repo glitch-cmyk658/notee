@@ -25,29 +25,51 @@ pub fn build_virtual(source: &str) -> VirtualDoc {
     let doc = parse_note_lenient(source);
     let mut header: Vec<String> = Vec::new();
     let mut header_to_note: BTreeMap<u32, u32> = BTreeMap::new();
+    header.push("from typing import TypedDict".to_string());
+    header.push(String::new());
+    header.push("class _NoteeNote(TypedDict):".to_string());
+    for field in [
+        "    title: str",
+        "    collection: str | None",
+        "    tags: list[str]",
+        "    properties: dict[str, str]",
+        "    path: str",
+    ] {
+        header.push(field.to_string());
+    }
+    header.push(String::new());
     if !doc.queries.is_empty() {
         let query_line = doc.queries[0].line.saturating_sub(1) as u32;
-        // `from typing import TypedDict` and the blank line are not mapped;
-        // the class and its field definitions belong to the first @query.
-        header.push("from typing import TypedDict".to_string());
-        header.push(String::new());
+        // Blank lines are not mapped; the class and its field definitions
+        // belong to the first @query.
+        let class_line = header.len() as u32;
         header.push("class _NoteeQueryNote(TypedDict):".to_string());
-        header.push("    title: str".to_string());
-        header.push("    text: str".to_string());
-        header.push("    collection: str | None".to_string());
-        header.push("    tags: list[str]".to_string());
-        header.push("    properties: dict[str, str]".to_string());
-        header.push("    path: str".to_string());
+        for field in [
+            "    title: str",
+            "    text: str",
+            "    collection: str | None",
+            "    tags: list[str]",
+            "    properties: dict[str, str]",
+            "    path: str",
+        ] {
+            header.push(field.to_string());
+        }
         header.push(String::new());
-        for line in 2..=8u32 {
+        for line in class_line..class_line + 7 {
             header_to_note.insert(line, query_line);
         }
     }
     header.push("__name__: str = \"__main__\"".to_string());
     header.push("__file__: str = \"\"".to_string());
+    header.push(
+        "__note__: _NoteeNote = {\"title\": \"\", \"collection\": None, \"tags\": [], \"properties\": {}, \"path\": \"\"}"
+            .to_string(),
+    );
     let mut injected = BTreeSet::new();
     injected.insert("__name__".to_string());
     injected.insert("__file__".to_string());
+    injected.insert("__note__".to_string());
+    injected.insert("_NoteeNote".to_string());
     injected.insert("_NoteeQueryNote".to_string());
     for input in &doc.inputs {
         if is_python_keyword(&input.name) || !injected.insert(input.name.clone()) {

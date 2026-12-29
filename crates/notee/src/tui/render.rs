@@ -14,7 +14,98 @@ use crate::ui::{
     accent_bold, dim, draw_popup, edit_style, fit, relative_to, selected_bg, shorten_home, width,
 };
 
-use super::{message_style, scroll_into, App, MessageKind, CARD_HEIGHT};
+use super::{message_style, scroll_into, App, MessageKind, Tab, CARD_HEIGHT};
+
+/// Render the collection tab bar. When the collections do not fit in
+/// `max_width` columns, keep the selected tab visible, scroll the neighbouring
+/// tabs around it and mark hidden sides with `…`. A single tab name wider than
+/// the whole row is truncated with [`fit`].
+pub(super) fn tab_line(tabs: &[Tab], selected: usize, max_width: usize) -> Line<'static> {
+    if tabs.is_empty() || max_width == 0 {
+        return Line::from("");
+    }
+    let selected = selected.min(tabs.len() - 1);
+    let labels: Vec<String> = tabs.iter().map(|tab| format!(" {} ", tab.name)).collect();
+    let widths: Vec<usize> = labels.iter().map(|label| width(label)).collect();
+    let style_for = |index: usize| {
+        if index == selected {
+            accent_bold(Color::Cyan).add_modifier(Modifier::UNDERLINED)
+        } else {
+            dim().add_modifier(Modifier::UNDERLINED)
+        }
+    };
+
+    // Leading space + ` name ` labels separated by two spaces.
+    let total = 1 + widths.iter().sum::<usize>() + 2 * (tabs.len() - 1);
+    if total <= max_width {
+        let mut spans = vec![Span::raw(" ")];
+        for (index, label) in labels.iter().enumerate() {
+            if index > 0 {
+                spans.push(Span::raw("  "));
+            }
+            spans.push(Span::styled(label.clone(), style_for(index)));
+        }
+        return Line::from(spans);
+    }
+
+    // Keep the selected tab whole if it fits; otherwise truncate just that tab.
+    if widths[selected] + 1 > max_width {
+        return Line::from(Span::styled(
+            fit(&labels[selected], max_width),
+            style_for(selected),
+        ));
+    }
+
+    let row_width =
+        |left: usize, right: usize, left_ellipsis: bool, right_ellipsis: bool| -> usize {
+            let count =
+                (right - left + 1) + usize::from(left_ellipsis) + usize::from(right_ellipsis);
+            let content = widths[left..=right].iter().sum::<usize>()
+                + usize::from(left_ellipsis)
+                + usize::from(right_ellipsis);
+            1 + content + 2 * count.saturating_sub(1)
+        };
+
+    let mut left = selected;
+    let mut right = selected;
+    loop {
+        let mut progressed = false;
+        if right + 1 < tabs.len() {
+            let next_right = right + 1;
+            if row_width(left, next_right, left > 0, next_right + 1 < tabs.len()) <= max_width {
+                right = next_right;
+                progressed = true;
+            }
+        }
+        if left > 0 {
+            let next_left = left - 1;
+            if row_width(next_left, right, next_left > 0, right + 1 < tabs.len()) <= max_width {
+                left = next_left;
+                progressed = true;
+            }
+        }
+        if !progressed {
+            break;
+        }
+    }
+
+    let mut spans = vec![Span::raw(" ")];
+    if left > 0 {
+        spans.push(Span::raw("…"));
+        spans.push(Span::raw("  "));
+    }
+    for (offset, index) in (left..=right).enumerate() {
+        if offset > 0 {
+            spans.push(Span::raw("  "));
+        }
+        spans.push(Span::styled(labels[index].clone(), style_for(index)));
+    }
+    if right + 1 < tabs.len() {
+        spans.push(Span::raw("  "));
+        spans.push(Span::raw("…"));
+    }
+    Line::from(spans)
+}
 
 impl App {
     pub(super) fn render(&mut self, frame: &mut Frame) {
@@ -210,19 +301,8 @@ impl App {
         status_area: Rect,
         footer: Rect,
     ) {
-        let mut tabs = vec![Span::raw(" ")];
-        for (index, tab) in self.tabs.iter().enumerate() {
-            let style = if index == self.tab {
-                accent_bold(Color::Cyan).add_modifier(Modifier::UNDERLINED)
-            } else {
-                dim().add_modifier(Modifier::UNDERLINED)
-            };
-            tabs.extend([
-                Span::styled(format!(" {} ", tab.name), style),
-                Span::raw("  "),
-            ]);
-        }
-        frame.render_widget(Paragraph::new(Line::from(tabs)), header);
+        let header_line = tab_line(&self.tabs, self.tab, header.width as usize);
+        frame.render_widget(Paragraph::new(header_line), header);
 
         let width_px = body.width as usize;
         let visible_count = (self.body_height / CARD_HEIGHT).max(1);

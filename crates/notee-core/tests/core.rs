@@ -153,6 +153,9 @@ fn parser_rejects_keywords_reserved_names_and_input_query_conflicts() {
     let err = parse_note("@query __file__ = collection=\"a\"\n").unwrap_err();
     assert!(err.message.contains("reserved"), "{}", err.message);
 
+    let err = parse_note("@input __note__\n").unwrap_err();
+    assert!(err.message.contains("reserved"), "{}", err.message);
+
     let err = parse_note("@input x\n@query x = collection=\"a\"\n").unwrap_err();
     assert_eq!(err.line, 2);
     assert!(
@@ -547,6 +550,25 @@ fn run_query_injects_custom_properties() {
     let report = run_note(&root.join("current.md"), &run_opts(root, 10.0, &[])).unwrap();
     assert!(report.ok, "stderr: {}", report.stderr);
     assert_eq!(report.stdout.trim(), "Alpha P1 doing");
+}
+
+#[test]
+fn run_injects_current_note_metadata() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    write(&root.join(".notee"), "");
+    let note = root.join("current.md");
+    write(
+        &note,
+        "# Current\n@property collection=\"工作\" tag=\"a\",\"b\" priority=\"P1\"\n@py\nprint(__note__[\"title\"], __note__[\"collection\"], \",\".join(__note__[\"tags\"]), __note__[\"properties\"][\"priority\"], __note__[\"path\"])\n@end\n",
+    );
+    let report = run_note(&note, &run_opts(root, 10.0, &[])).unwrap();
+    assert!(report.ok, "stderr: {}", report.stderr);
+    let expected = format!(
+        "Current 工作 a,b P1 {}",
+        fs::canonicalize(&note).unwrap().display()
+    );
+    assert_eq!(report.stdout.trim(), expected);
 }
 
 #[test]
