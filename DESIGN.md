@@ -503,7 +503,9 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [<command>]
 | 2026-12-28 nvim 浮窗高亮与 `:ns` 简写（已完成） | `open_float` 支持分段高亮并在浮窗内用 `Visual` 显示选中行；搜索/链接统计/反链浮窗与 `:ce` 输出面板着色；`:NoteeSearch` 增加 `:ns` 缩写（支持带参数） |
 | 2026-12-29 大文件拆分与 nvim 解耦（已完成） | Rust `tui`/`lsp`/`workspace`/`lsp_py`/`daemon`/`highlight` 拆成子模块；nvim 第三方 API 收敛到 `notee/adapters/`，新增 `notee.integration` 宿主 API，blink 键位/自动弹菜单默认保守关闭；Lua `links`/`syntax`/`complete` 拆成子模块；全部测试通过 |
 | 2026-12-29 暂缓项清理（已完成） | `@py` 注入 `__note__`（`_NoteeNote`）及保留名校验；TUI 长合集 tab 滚动/截断；`exec.rs` 去 10ms `try_wait` 轮询（Unix 线程等待 + 超时通道，超时杀进程组）；文档与测试同步 |
-| 以后 | AI 会话协议、`@query` 函数式查询、Web/移动端、同步适配、插件安全元数据 |
+| 下一步 | 安装脚本（真实 KDE/GNOME 环境实测）；用户配置文件 v1（TUI 键位/配色/默认编辑器/超时/daemon/LSP 开关，与工作区登记表分开）；其他编辑器兼容（以 `notee lsp` 为唯一兼容层） |
+| 以后（候选，未排期） | 重命名/移动自动改双链；TUI 阅读器运行当前笔记；阅读视图内联渲染 `@query`/`@py` 结果；AI 接入（`notee mcp` 或 `--json`+`AGENTS.md`）；`notee export --html` |
+| 更后面 | AI 会话协议、`@query` 函数式查询、Web/移动端、同步适配、插件安全元数据；SQLite 缓存（数据量变大后再考虑） |
 
 明确不做（至少现在）：行内计算、实时编译、单行运行、`:ce` 执行单块、内嵌 REPL、自研编辑器、云同步服务、账号体系、Notion 式块编辑器、TUI 图谱视图、一开始做插件市场。
 

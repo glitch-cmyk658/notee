@@ -393,7 +393,12 @@ require("notee").setup({
 - **2026-12-29 nvim/TUI 语法高亮一致性（已完成）**：nvim 新增 NoteE 感知高亮（`@` 指令名/双引号字符串/数字 + `@py` 块 Python treesitter 捕获，按去重区间覆盖 markdown_inline 误判，`conceal=false` 还原被隐藏字符，优先级压在诊断之下）；render-markdown 渲染视图 `conceallevel` 改为 2，并新增 `notee.markdown` 的 `custom_handlers.markdown` 跳过 `@py` 块内 heading 渲染；TUI 对齐扫描规则与配色角色（指令行、统一标题、引用、Python 关键字/常量/内建与类型/函数调用/跨行三引号字符串/注释）；新增 `nvim/tests/syntax_headless.lua` 并接入 `scripts/check.sh`。
 - **2026-12-29 大文件拆分与 nvim 解耦（已完成）**：Rust 巨型文件拆成 `tui/`、`lsp/`、`workspace/`、`lsp_py/`、`daemon/`、`highlight/` 子模块；nvim 第三方集成收敛到 `notee/adapters/` 并新增 `notee.integration` 公开宿主 API，blink 补全键位/自动弹菜单改为可选（默认关闭），个人 nvim 配置切到新 API；Lua 大文件 `links.lua`/`syntax.lua`/`complete/init.lua` 拆成子模块；`./scripts/check.sh` 全绿。
 - **2026-12-29 暂缓项清理（已完成）**：`@py` 运行注入 `__note__`（当前笔记 `title`/`collection`/`tags`/`properties`/`path`，LSP 虚拟文档注入 `_NoteeNote` 类型）；TUI 合集 tab 栏超出宽度时围绕当前合集滚动并截断；笔记运行等待改用后台线程 + 超时通道，去掉 10ms 轮询。
-- 更后面：AI CLI 会话协议、SQLite 缓存等。
+- **下一步**：
+  - **安装脚本**：把安装流程封装成脚本（用户级/系统级、nvim 插件、systemd 用户服务、桌面菜单项与图标），并在真实桌面环境（KDE/GNOME）实测；不写或覆盖用户自己的 nvim 配置。
+  - **用户配置文件 v1**：声明式用户配置（TUI 键位、配色/主题、默认编辑器、超时、daemon 行为、LSP 开关），与 `~/.config/notee/config.json` 工作区登记表分开；不做内嵌脚本语言、插件系统或事件钩子。
+  - **其他编辑器兼容**：以 `notee lsp`（标准 stdio JSON-RPC）作为唯一兼容层，补「其他编辑器」文档与实测（语法高亮、断链高亮、`[[` 补全、`:ce`/`:ck` 等插件侧能力不提供）。
+- **以后（候选，未排期）**：重命名/移动时自动更新双链；TUI 阅读器直接运行当前笔记；阅读视图内联渲染 `@query`/`@py` 结果；AI 接入（`notee mcp` 薄层或 `--json` 接口 + `AGENTS.md` 模板）；`notee export --html` 静态导出。
+- **更后面**：AI CLI 会话协议、SQLite 缓存（数据量变大后再考虑）、`@query` 函数式查询、Web/移动端、同步适配、插件安全元数据等。
 
 ## 开发
 
