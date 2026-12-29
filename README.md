@@ -2,7 +2,7 @@
 
 > 本地 Markdown 笔记工作台：收集、整理、查询、执行、提醒和定时任务都围绕同一个纯文本笔记库展开。
 >
-> 设计取向仍是“小而可控”：专注于 Markdown，正文就是正文，只有显式标出的 `@py ... @end` 块是程序；索引、状态和历史都是可删除重建的派生数据。
+> 设计取向是“轻量化”：专注于 Markdown，正文就是正文，只有显式标出的 `@py ... @end` 块是程序；索引、状态和历史都是可删除重建的派生数据。
 >
 > 当前状态：**v0.1（core + CLI）+ v0.2 nvim 插件 + v0.3 ratatui TUI / 随手记 + v0.4 `@trigger` 调度 daemon / 桌面通知 / 执行历史 + 一行提醒 `notee remind` + LSP 实时语法检查 + `@py` Python 补全（basedpyright 代理）+ 自定义属性 / `@query` 条件排序 / 全文搜索**。显示名 **NoteE**，命令与包名 `notee`。个人项目，Linux 是主要目标平台，功能与接口仍在演进。
 
@@ -10,7 +10,7 @@
 
 NoteE 是一个以本地 Markdown 库为中心的轻量工作台：
 
-- **一个库，多种入口**：CLI、TUI、nvim 插件、`notee lsp`、`notee daemon` 和 `notee remind` 共用同一套 Rust 解析/索引/执行核心和同一份笔记数据，不是几个互不相干的小工具拼在一起。
+- **一个库，多种入口**：CLI、TUI、nvim 插件、`notee lsp`、`notee daemon` 和 `notee remind` 共用同一套 Rust 解析/索引/执行核心和同一份笔记数据，不是几个互不相干的工具拼在一起。
 - **收集与整理**：TUI 里按合集浏览、阅读、新建、编辑笔记和合集，按 `/` 全文搜索；`notee search` 跨所有登记工作区全文搜索（支持正则与合集/标签/属性过滤），nvim 里 `:NoteeSearch` 在当前库搜索并弹出结果浮窗/quickfix；`notee quick` 随手记；`[[双链]]` 支持高亮、跳转、反向链接和输入补全。合集默认由笔记里的 `@property collection` 决定，从 TUI 创建的空合集单独记在库根 `.notee-collections.json`。
 - **查询与执行**：`@query` 按合集/标签/自定义属性筛选并排序笔记，再注入 Python；`@py ... @end` 块整篇先编译、再在同一 Python 命名空间里按顺序执行一次。正文默认不参与执行，结果不写回正文，stdout/stderr 和状态记录在 `.state/`，`@output` 可选把 stdout 导出到文件。
 - **调度与提醒**：`@trigger` 交给 `notee daemon` 按本地时间执行并发出桌面通知，睡眠/停机错过会补发；`notee remind` 提供不依赖笔记库的一行提醒。
