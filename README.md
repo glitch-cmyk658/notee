@@ -1,43 +1,107 @@
 # NoteE
 
-> 本地 Markdown 笔记工作台：收集、整理、查询、执行、提醒和定时任务都围绕同一个纯文本笔记库展开。
->
-> 设计取向是“轻量化”：专注于 Markdown，正文就是正文，只有显式标出的 `@py ... @end` 块是程序；索引、状态和历史都是可删除重建的派生数据。
->
-> 当前状态：**v0.1（core + CLI）+ v0.2 nvim 插件 + v0.3 ratatui TUI / 随手记 + v0.4 `@trigger` 调度 daemon / 桌面通知 / 执行历史 + 一行提醒 `notee remind` + LSP 实时语法检查 + `@py` Python 补全（basedpyright 代理）+ 自定义属性 / `@query` 条件排序 / 全文搜索**。显示名 **NoteE**，命令与包名 `notee`。个人项目，Linux 是主要目标平台，功能与接口仍在演进。
+**让你的 Markdown 笔记自己干活。**
 
-## 它是什么
+![NoteE 桌面演示：浏览任务，在 Neovim 中标记完成，再运行看板查看剩余待办。](docs/assets/desktop.gif)
 
-NoteE 是一个以本地 Markdown 库为中心的轻量工作台：
+*在 niri + Ghostty 中实录。用 Neovim 的 `:ce` 运行看板，最后的桌面通知由 `notee run board.md --notify` 单独触发。*
 
-- **一个库，多种入口**：CLI、TUI、nvim 插件、`notee lsp`、`notee daemon` 和 `notee remind` 共用同一套 Rust 解析/索引/执行核心和同一份笔记数据，不是几个互不相干的工具拼在一起。
-- **收集与整理**：TUI 里按合集浏览、阅读、新建、编辑笔记和合集，按 `/` 全文搜索；`notee search` 跨所有登记工作区全文搜索（支持正则与合集/标签/属性过滤），nvim 里 `:NoteeSearch` 在当前库搜索并弹出结果浮窗/quickfix；`notee quick` 随手记；`[[双链]]` 支持高亮、跳转、反向链接和输入补全。合集默认由笔记里的 `@property collection` 决定，从 TUI 创建的空合集单独记在库根 `.notee-collections.json`。
-- **查询与执行**：`@query` 按合集/标签/自定义属性筛选并排序笔记，再注入 Python；`@py ... @end` 块整篇先编译、再在同一 Python 命名空间里按顺序执行一次。正文默认不参与执行，结果不写回正文，stdout/stderr 和状态记录在 `.state/`，`@output` 可选把 stdout 导出到文件。
-- **调度与提醒**：`@trigger` 交给 `notee daemon` 按本地时间执行并发出桌面通知，睡眠/停机错过会补发；`notee remind` 提供不依赖笔记库的一行提醒。
-- **编辑器与语言支持**：nvim 插件提供 `:ce`/`:ck`/`:co`、双链跳转/反链/统计、`:NoteeSearch` 全文搜索、NoteE 感知的语法高亮（指令/字符串/数字 + `@py` 内 Python treesitter 高亮）；`notee lsp` 提供实时 NoteE 语法诊断、指令补全、hover 和双链跳转，并代理 basedpyright/pyright 为 `@py` 块提供补全、hover、跳转和实时诊断。
-- **纯文本与派生数据**：笔记是普通 Markdown 文件，合集、标签、自定义属性、查询、输入、输出、触发都写在笔记里；索引、运行状态、历史、锁和心跳都在 `.state/`，属于可重建的派生数据。
+你在几篇笔记里分别记了要做的事。每天早上，打开哪一篇才能知道今天先做什么？
 
-完整设计见 [DESIGN.md](DESIGN.md)，全部文档见下方[文档导航](#文档导航)。
+在 NoteE 里，你可以写一篇[汇总笔记](examples/tasks/board.md)，让它找出所有未完成的任务，按优先级排好。以后只改各自的任务笔记，重新运行就能得到最新清单。
 
-## 文档导航
+```markdown
+# 今天先做什么？
 
-| 文档 | 内容 |
-|---|---|
-| [DESIGN.md](DESIGN.md) | 架构、核心模型、语法、执行链路、状态模型与安全边界 |
-| [docs/cli.md](docs/cli.md) | 完整 CLI 参考、退出码、JSON 契约与内部机器接口 |
-| [docs/tui.md](docs/tui.md) | TUI、阅读器、全文搜索与 `notee quick` |
-| [docs/nvim.md](docs/nvim.md) | nvim 插件、宿主配置 API 与 `notee lsp` |
-| [docs/daemon.md](docs/daemon.md) | `@trigger`、daemon、执行历史与 `notee remind` |
-| [docs/roadmap.md](docs/roadmap.md) | 已完成版本、下一步、候选方向与明确不做 |
-| [docs/history.md](docs/history.md) | 逐次迭代与实现细节记录（原 DESIGN §7.1–§7.20） |
-| [docs/testing.md](docs/testing.md) | 测试矩阵与一键检查 |
-| [docs/analysis/reactive-links.md](docs/analysis/reactive-links.md) | 响应式上下游 + 双链绑定依赖的候选设计（未排期） |
-| [docs/analysis/candidates.md](docs/analysis/candidates.md) | 其他候选方向与实现/运行成本（未排期） |
-| [docs/analysis/performance.md](docs/analysis/performance.md) | 二进制、内存与 `.state` 磁盘占用的实测基线和估算 |
+@query tasks = collection="任务" status!="done" sort=-priority
+
+@py
+print(f"还有 {len(tasks)} 项待办")
+for task in tasks:
+    print(f"- {task['title']}")
+@end
+```
+
+用仓库里的[三篇任务笔记](examples/tasks/)运行，结果是：
+
+```text
+还有 2 项待办
+- 录制演示
+- 发布新版本
+```
+
+NoteE 是一个面向 Linux 的本地 Markdown 笔记工具。你可以用任何编辑器写笔记，在终端里搜索、浏览和运行，也可以直接在 Neovim 里操作。普通正文照常写，只有 `@py` 和 `@end` 之间的代码会交给 Python。
+
+[快速开始](#快速开始) · [安装与卸载](#linux-安装与卸载) · [语法速查](#语法速查) · [常用命令](#常用命令) · [文档导航](#文档导航)
 
 ## 快速开始
 
-需要 Rust stable 和 `python3`（`--python` 可换解释器）。平台与依赖说明：
+![在终端写下任务，运行 NoteE 汇总两项待办，将其中一项标为完成后再次运行，清单只剩一项。](docs/assets/tasks.gif)
+
+在 Linux 上准备好 Git、Bash、Rust stable 和 Python 3.9+。下面的命令会从源码构建并安装到 `~/.local`，无需 sudo，也不会启动后台服务。
+
+> **只运行你信任的笔记。** Python 以当前用户权限执行，没有沙箱。`check` 只检查语法，无法判断代码是否安全。启用定时任务前请阅读[安全模型](#安全模型)。
+
+```bash
+git clone https://github.com/glitch-cmyk658/notee.git
+cd notee
+./install.sh
+export PATH="$HOME/.local/bin:$PATH"
+notee check examples/tasks/board.md
+notee run examples/tasks/board.md
+```
+
+只想试跑？在仓库根目录执行 `cargo run --locked -p notee -- run examples/tasks/board.md` 即可，无需安装。
+
+### 完成一项任务
+
+打开 [`examples/tasks/demo.md`](examples/tasks/demo.md)，你会看到：
+
+```markdown
+# 录制演示
+
+@property collection="任务" status="todo" priority="3"
+```
+
+把 `status="todo"` 改成 `status="done"`，保存后再运行 `notee run examples/tasks/board.md`。
+
+```text
+还有 1 项待办
+- 发布新版本
+```
+
+`@property` 记录这篇笔记的属性，`@query` 把匹配的笔记交给 Python。这里的数字越大，优先级越高。运行结果显示在终端，原笔记保持不变。
+
+### 换成你自己的工作流
+
+- **每天早上看待办**。在汇总笔记里单独写一行 `@trigger every day 08:00`，按[调度指南](docs/daemon.md)配置工作区和 daemon。桌面通知会显示输出的第一条非空行，比如“还有 2 项待办”。
+- **接着上次的工作做**。让 AI 把交接记录写成 Markdown，标上 `@property collection="交接"`。用 `@query notes = collection="交接" sort=-mtime` 取出最近修改的记录，再用 Python 打印标题。下次运行时，新记录就会出现在列表里。
+- **随手记下想法**。用 [`notee quick`](docs/tui.md) 在 Neovim 里写，退出时再选合集。之后用 `notee` 打开终端界面，按 `/` 全文搜索，或在 [Neovim](docs/nvim.md) 里用 `:NoteeSearch` 搜索、用 `[[双链]]` 跳转。
+
+## Linux 安装与卸载
+
+在可信的源码目录中以普通用户运行，需要 Bash、Python 3.9+ 和 Rust stable。默认安装到 `~/.local`，包含 `bin/notee`、桌面菜单入口（在终端打开 TUI）和图标。请确保 `~/.local/bin` 在 PATH 中。以下示例按需选择。
+
+```bash
+./install.sh --dry-run           # 预览并检查冲突，不构建、不写文件
+./install.sh                     # 用户级安装或升级
+./install.sh --nvim              # 另装 Neovim 原生包
+./install.sh --daemon            # 另装 systemd 用户服务文件
+./install.sh --all               # 同时包含上述两个可选组件
+./install.sh --system --all      # /usr/local，构建后使用 sudo 写入
+./install.sh --uninstall         # 卸载用户级安装
+./install.sh --system --uninstall
+```
+
+- 已有构建可加 `--binary ./target/release/notee`。打包时可指定绝对路径 `DESTDIR` 暂存文件，此时不调用 sudo。安装路径采用 Linux 默认目录，自定义 XDG 数据目录时需确保相应的 `share` 在搜索路径中。
+- 再次安装会保留之前选装的组件。脚本依据安装前缀下的 `share/notee/install.json` 校验文件。遇到同名外部文件、软链接或本地修改会停止，请先检查并移走冲突项。卸载保留笔记、配置、运行数据和空目录。
+- `--nvim` 安装到 `share/nvim/site/pack/notee/start/notee`。在自己的 nvim 配置里调用 `require("notee").setup()`，脚本不修改配置。已通过插件管理器加载时跳过该选项。
+- `--daemon` 只放置用户单元。确认所有登记库都可信后，才考虑执行 `systemctl --user daemon-reload` 和 `systemctl --user enable --now notee-daemon.service`。已启用的服务升级后可手动重启，卸载前请先 `systemctl --user disable --now notee-daemon.service`，卸载后再 reload。详见 [daemon 文档](docs/daemon.md)。
+
+<details>
+<summary>平台差异、可选依赖与索引缓存</summary>
+
+运行 Python 时可用 `--python` 指定解释器。
 
 - **Linux 是主要目标平台**：`run`/`check` 超时会杀掉整个子进程组；其他 Unix 同样走进程组；非 Unix（例如 Windows）超时只杀直接子进程，它派生的孙进程可能继续存活。
 - **不依赖桌面环境或终端模拟器**：NoteE 不调用窗口管理器/桌面环境的接口，也不硬编码某个终端模拟器；`tui`、`quick`、`daemon` 只要求普通 Linux 终端。`quick` 使用 `nvim`（`NOTEE_NVIM` 可覆盖）。桌面快捷键和浮窗规则由用户在自己的桌面环境里用惯用的终端包一层，属于可选集成，不是运行依赖。
@@ -46,40 +110,13 @@ NoteE 是一个以本地 Markdown 库为中心的轻量工作台：
 - **nvim 插件**需要 Neovim 0.10+（使用 `vim.system`），并且 `notee` 在 PATH 中；双链补全依赖 blink.cmp，没装时插件不会接管插入模式键位；blink 相关键位和自动弹菜单默认关闭（`complete_keymaps = false`、`complete_auto_show = false`），需要时在 `setup()` 里显式打开（见 [docs/nvim.md](docs/nvim.md)）。marksman、render-markdown.nvim 都是可选的：相关私有 API 调用集中在 `notee/adapters/`，没装或内部接口变化时自动降级；marksman 误报过滤兼容层可用 `setup({ marksman_filter = false })` 关闭。库内笔记的实时语法检查由插件自动启动的 `notee lsp`（同一个二进制，无额外依赖）提供，可用 `setup({ lsp = false })` 关闭。**`@py` 的 Python 补全、hover、跳转和实时诊断**由 `notee lsp` 内部代理 basedpyright（优先探测 `basedpyright-langserver`，其次 `pyright-langserver`；`uv tool install basedpyright` 一条命令装好）；没装时保持原有 NoteE 功能并提示一次，可用 `NOTEE_PY_LSP` 覆盖命令或设为空串禁用。`@py` 语法高亮用 Python treesitter（缺 parser/query 时自动降级只高亮指令）；如果用了 render-markdown 一类的渲染插件，请把它渲染视图的 `conceallevel` 设为 2（`win_options = { conceallevel = { rendered = 2 } }`），`conceallevel=3` 会隐藏被还原的括号/下划线等字符，并挂上 `custom_handlers = require("notee.integration").markdown_handlers()` 避免 `@py` 块内顶格 `#` 被当成标题。
 - **笔记库索引缓存**在 `.state/vault-index.json`，由 Rust 核心统一解析；按文件大小 + mtime + ctime（Unix）校验，删除、损坏或版本过旧会自动重建，缓存写入失败不影响笔记库读取。万一在保留 mtime 的备份/恢复或粗粒度时间戳介质上遇到陈旧结果，删掉该文件即可重建。
 
-```bash
-cargo build --release
+</details>
 
-./target/release/notee check examples/hello.md
-./target/release/notee run examples/hello.md
-```
-
-## 安全模型（受信任代码）
+## 安全模型
 
 NoteE 里的 Python 以你当前用户权限运行，没有沙箱；`@output` 路径限制和 `--timeout` 只是防误操作与可靠性保护，不是安全边界。手动 `notee run` / nvim `:ce` 是显式触发，但**启用 `notee daemon` 就等于把已登记工作区里带 `@trigger` 且所有 `@input` 都有默认值的笔记交给它定时自动执行**（网络、文件、子进程都不受限）。
 
 所以只把你完全信任的目录登记成工作区：`notee workspace add`、`notee tui --root DIR`、TUI 工作区选择页的 `a` 和 `quick` 收纳都会自动登记。别人发来的、网上下载的或同步盘里来源不明的笔记，不要放进已登记库，也不要用 `notee tui --root DIR` 打开（会自动登记）；目前没有按工作区或按笔记的“信任标记/武装”机制。
-
-一个笔记长这样：
-
-````markdown
-# 待办汇总
-
-这段普通正文不会参与编译。从工作合集里拉出代办笔记：
-
-@property collection="笔记" tag="示例" status="doing"
-@input who="world"
-@query todos = collection="工作" tag="代办","其他" status!="done" sort=-priority
-@output out/todos.md
-
-@py
-for todo in todos:
-    print(f"- {todo['title']}")
-@end
-
-@py
-print(f"generated by {who}")
-@end
-````
 
 ## 语法速查
 
@@ -123,10 +160,26 @@ notee lsp                     # stdio 语言服务器（nvim 插件自动启动�
 
 完整参数、退出码、JSON 契约和内部机器接口见 [docs/cli.md](docs/cli.md)。
 
+## 文档导航
+
+| 文档 | 内容 |
+|---|---|
+| [DESIGN.md](DESIGN.md) | 架构、核心模型、语法、执行链路、状态模型与安全边界 |
+| [docs/cli.md](docs/cli.md) | 完整 CLI 参考、退出码、JSON 契约与内部机器接口 |
+| [docs/tui.md](docs/tui.md) | TUI、阅读器、全文搜索与 `notee quick` |
+| [docs/nvim.md](docs/nvim.md) | nvim 插件、宿主配置 API 与 `notee lsp` |
+| [docs/daemon.md](docs/daemon.md) | `@trigger`、daemon、执行历史与 `notee remind` |
+| [docs/roadmap.md](docs/roadmap.md) | 已完成版本、下一步、候选方向与明确不做 |
+| [docs/history.md](docs/history.md) | 逐次迭代与实现细节记录（原 DESIGN §7.1–§7.20） |
+| [docs/testing.md](docs/testing.md) | 测试矩阵与一键检查 |
+| [docs/analysis/reactive-links.md](docs/analysis/reactive-links.md) | 响应式上下游 + 双链绑定依赖的候选设计（未排期） |
+| [docs/analysis/candidates.md](docs/analysis/candidates.md) | 其他候选方向与实现/运行成本（未排期） |
+| [docs/analysis/performance.md](docs/analysis/performance.md) | 二进制、内存与 `.state` 磁盘占用的实测基线和估算 |
+
 ## 开发
 
 ```bash
-# 一键检查：fmt + clippy + cargo test（含 JSON 契约测试）+ 构建 + 五套 nvim headless
+# 一键检查：fmt + clippy + cargo test（含 JSON 契约测试）+ 构建 + 五套 nvim headless + 安装脚本测试
 ./scripts/check.sh
 ```
 
@@ -141,6 +194,8 @@ nvim --headless -u NONE --cmd 'set rtp+=./nvim' -l nvim/tests/headless.lua
 nvim --headless -u NONE --cmd 'set rtp+=./nvim' -l nvim/tests/run_headless.lua
 nvim --headless -u NONE --cmd 'set rtp+=./nvim' -l nvim/tests/complete_headless.lua
 nvim --headless -u NONE --cmd 'set rtp+=./nvim' -l nvim/tests/lsp_headless.lua
+nvim --headless -u NONE --cmd 'set rtp+=./nvim' -l nvim/tests/syntax_headless.lua
+./scripts/test-install.sh
 ```
 
 ## License

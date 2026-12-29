@@ -35,4 +35,7 @@ else
   done
 fi
 
+echo "==> scripts/test-install.sh"
+./scripts/test-install.sh "${CARGO_TARGET_DIR:-target}/debug/notee"
+
 echo "check: all passed"
