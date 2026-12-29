@@ -584,9 +584,7 @@ fn run_python(
             NoteeError::io(format!("spawn `{python}`"), source)
         }
     })?;
-    let pid = child.id();
-
-    let (status, timed_out) = wait_with_timeout(child, python, deadline, pid)?;
+    let (status, timed_out) = wait_with_timeout(child, python, deadline)?;
 
     let stdout = fs::read(stdout_file.path()).unwrap_or_default();
     let stderr = fs::read(stderr_file.path()).unwrap_or_default();
@@ -605,16 +603,35 @@ fn reopen_temp(file: &NamedTempFile, label: &str) -> Result<fs::File, NoteeError
         .map_err(|source| NoteeError::io(label.to_string(), source))
 }
 
+/// Run a command in its own Unix process group and return None on timeout.
+/// The caller must arrange non-blocking stdio (no undrained pipes).
+pub fn status_until(
+    command: &mut Command,
+    deadline: Instant,
+) -> Result<Option<ExitStatus>, NoteeError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    let program = command.get_program().to_string_lossy().into_owned();
+    let child = command
+        .spawn()
+        .map_err(|source| NoteeError::io(format!("spawn `{program}`"), source))?;
+    let (status, timed_out) = wait_with_timeout(child, &program, deadline)?;
+    Ok((!timed_out).then_some(status))
+}
+
 /// Wait for `child` until `deadline`. On Unix a helper thread blocks in
 /// `Child::wait` and the main thread sleeps on a channel with the remaining
 /// timeout, instead of polling `try_wait` every 10ms. On timeout the whole
 /// process group is killed and we wait for the helper's result.
 fn wait_with_timeout(
     child: Child,
-    python: &str,
+    program: &str,
     deadline: Instant,
-    pid: u32,
 ) -> Result<(ExitStatus, bool), NoteeError> {
+    let pid = child.id();
     #[cfg(unix)]
     {
         use std::sync::mpsc::{self, RecvTimeoutError};
@@ -637,7 +654,7 @@ fn wait_with_timeout(
             Err(RecvTimeoutError::Disconnected) => {
                 let _ = waiter.join();
                 return Err(NoteeError::io(
-                    format!("waiting for `{python}`"),
+                    format!("waiting for `{program}`"),
                     std::io::Error::other("waiter thread ended unexpectedly"),
                 ));
             }
@@ -649,7 +666,7 @@ fn wait_with_timeout(
                 if !timed_out {
                     kill_process_group(pid);
                 }
-                Err(NoteeError::io(format!("waiting for `{python}`"), source))
+                Err(NoteeError::io(format!("waiting for `{program}`"), source))
             }
         }
     }
@@ -664,7 +681,7 @@ fn wait_with_timeout(
                         kill_process_group(pid);
                         let _ = child.kill();
                         let status = child.wait().map_err(|source| {
-                            NoteeError::io(format!("waiting for `{python}`"), source)
+                            NoteeError::io(format!("waiting for `{program}`"), source)
                         })?;
                         return Ok((status, true));
                     }
@@ -674,7 +691,7 @@ fn wait_with_timeout(
                     kill_process_group(pid);
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Err(NoteeError::io(format!("waiting for `{python}`"), source));
+                    return Err(NoteeError::io(format!("waiting for `{program}`"), source));
                 }
             }
         }

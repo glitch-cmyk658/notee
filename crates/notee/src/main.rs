@@ -432,7 +432,7 @@ fn send_manual_notification(
         late_minutes: 0,
     };
     if !notify::notify_fired(&run) {
-        eprintln!("notee: 警告: 桌面通知发送失败（notify-send 不可用或返回非零）");
+        eprintln!("notee: 警告: 桌面通知发送失败（notify-send 不可用、超时或返回非零）");
     }
 }
 

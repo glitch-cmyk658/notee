@@ -1628,6 +1628,35 @@ fn cli_triggers_reports_daemon_heartbeat_and_last_run() {
 
 #[cfg(unix)]
 #[test]
+fn cli_run_notify_times_out_without_failing_the_note() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::{Duration, Instant};
+
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    write(&root.join(".notee"), "");
+    write(&root.join("hello.md"), "# Hello\n");
+    let fake = root.join("notify-send");
+    write(
+        &fake,
+        "#!/bin/sh\necho started > state\nsleep 10\necho finished > state\n",
+    );
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+    let start = Instant::now();
+    let output = Command::new(env!("CARGO_BIN_EXE_notee"))
+        .current_dir(root)
+        .args(["run", "hello.md", "--notify"])
+        .env("PATH", format!("{}:/usr/bin:/bin", root.display()))
+        .output()
+        .unwrap();
+    assert!(start.elapsed() < Duration::from_secs(8));
+    assert!(output.status.success(), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("桌面通知发送失败"));
+    assert_eq!(fs::read_to_string(root.join("state")).unwrap(), "started\n");
+}
+
+#[cfg(unix)]
+#[test]
 fn cli_run_notify_uses_desktop_notification_without_consuming_triggers() {
     use std::os::unix::fs::PermissionsExt;
 

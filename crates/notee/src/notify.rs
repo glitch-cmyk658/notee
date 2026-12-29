@@ -1,6 +1,10 @@
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
-use notee_core::TriggerRun;
+use notee_core::{exec::status_until, TriggerRun};
+
+// Bound the sender even when D-Bus activation hangs. Popup lifetime is independent.
+const NOTIFY_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Send a desktop notification for every fired trigger.
 ///
@@ -29,17 +33,18 @@ fn reminder_notification(text: &str, schedule: &str, late_minutes: u64) -> (Stri
 }
 
 fn notify_raw(summary: &str, body: &str) -> bool {
-    Command::new("notify-send")
+    let mut command = Command::new("notify-send");
+    command
         .arg("--app-name=NoteE")
         .arg("--icon=dialog-information")
         .arg("--")
         .arg(summary)
         .arg(body)
+        .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|status| status.success())
-        .unwrap_or(false)
+        .stderr(Stdio::null());
+    matches!(status_until(&mut command, Instant::now() + NOTIFY_TIMEOUT),
+        Ok(Some(status)) if status.success())
 }
 
 fn notification_for(run: &TriggerRun) -> (String, String) {

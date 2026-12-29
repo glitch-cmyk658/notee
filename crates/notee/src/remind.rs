@@ -337,7 +337,7 @@ fn try_daemon_tick(
             changed = true;
         } else {
             warn(format!(
-                "桌面通知发送失败（notify-send 不可用或返回非零），下一分钟重试：{}",
+                "桌面通知发送失败（notify-send 不可用、超时或返回非零），下一分钟重试：{}",
                 item.text
             ));
         }
