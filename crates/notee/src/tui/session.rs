@@ -22,12 +22,13 @@ fn initial_tui_root(explicit: Option<&Path>) -> Result<Option<PathBuf>, NoteeErr
 
 impl Session {
     pub(super) fn new(
+        prefs: super::Preferences,
         mut registry: Registry,
         initial_root: Option<PathBuf>,
     ) -> Result<Self, NoteeError> {
         if let Some(root) = initial_root {
             registry.add_workspace(&root);
-            let mut app = App::new(root.clone(), Vault::load(&root)?);
+            let mut app = App::new(prefs.clone(), root.clone(), Vault::load(&root)?);
             app.restore_collection(registry.last_collection(&root).as_deref());
             registry.touch_open(
                 &root,
@@ -39,6 +40,7 @@ impl Session {
                 app.set_status(format!("保存工作区状态失败：{error}"), MessageKind::Warn);
             }
             return Ok(Self {
+                prefs,
                 registry,
                 vault: Some(app),
                 picker: None,
@@ -50,11 +52,12 @@ impl Session {
         if let Err(error) = registry.save() {
             initial_status = Some((format!("保存工作区状态失败：{error}"), MessageKind::Warn));
         }
-        let mut picker = PickerState::new(registry.entries(), false);
+        let mut picker = PickerState::new(prefs.clone(), registry.entries(), false);
         if let Some((message, kind)) = initial_status {
             picker.set_status(message, kind);
         }
         Ok(Self {
+            prefs,
             registry,
             vault: None,
             picker: Some(picker),
@@ -109,7 +112,11 @@ impl Session {
         }
         self.sync_current_vault_state();
         let save_error = self.registry.save().err();
-        self.picker = Some(PickerState::new(self.registry.entries(), true));
+        self.picker = Some(PickerState::new(
+            self.prefs.clone(),
+            self.registry.entries(),
+            true,
+        ));
         self.active = Active::Picker;
         if let Some(error) = save_error {
             self.set_status(format!("保存工作区状态失败：{error}"), MessageKind::Warn);
@@ -170,7 +177,7 @@ impl Session {
             return Ok(());
         }
         let vault = Vault::load(&root)?;
-        let mut app = App::new(root.clone(), vault);
+        let mut app = App::new(self.prefs.clone(), root.clone(), vault);
         app.restore_collection(self.registry.last_collection(&root).as_deref());
         self.registry.add_workspace(&root);
         self.registry.touch_open(
@@ -259,11 +266,14 @@ pub fn run(root: Option<&Path>, cwd_file: Option<&Path>) -> Result<(), NoteeErro
             "tui 需要在交互式终端里运行".to_string(),
         ));
     }
+    let settings = crate::settings::global()?;
     let initial_root = initial_tui_root(root)?;
     let registry = Registry::load_default()?;
-    let mut session = Session::new(registry, initial_root)?;
+    let prefs = std::rc::Rc::new(settings.tui);
+    let mut session = Session::new(prefs.clone(), registry, initial_root)?;
     let result = crate::ui::run_terminal(
         &mut session,
+        prefs.editor.as_deref(),
         |session, frame| session.render(frame),
         |session, key| session.handle_key(key),
         |session, result| session.after_edit(result),

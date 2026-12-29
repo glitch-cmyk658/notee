@@ -111,10 +111,6 @@ pub fn centered(area: Rect, width: u16, height: u16) -> Rect {
     )
 }
 
-pub fn selected_bg() -> Style {
-    Style::default().bg(SELECTED_BG)
-}
-
 pub fn edit_style() -> Style {
     Style::default()
         .fg(Color::Yellow)
@@ -129,12 +125,19 @@ pub fn dim() -> Style {
     Style::default().fg(Color::DarkGray)
 }
 
-pub fn draw_popup(frame: &mut Frame, width: u16, height: u16, title: &str, lines: Vec<Line>) {
+pub fn draw_popup(
+    frame: &mut Frame,
+    background: Color,
+    width: u16,
+    height: u16,
+    title: &str,
+    lines: Vec<Line>,
+) {
     let popup = centered(frame.area(), width, height);
     frame.render_widget(Clear, popup);
     let block = Block::bordered()
         .title(title)
-        .style(Style::default().bg(POPUP_BG));
+        .style(Style::default().bg(background));
     frame.render_widget(Paragraph::new(lines).block(block), popup);
 }
 
@@ -226,6 +229,7 @@ fn drain_pending_input() {
 fn run_editor(
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
     path: &Path,
+    editor: Option<&[String]>,
 ) -> io::Result<Result<(), String>> {
     disable_raw_mode()?;
     if let Err(error) = execute!(terminal.backend_mut(), LeaveAlternateScreen, Show) {
@@ -234,13 +238,20 @@ fn run_editor(
     }
     #[cfg(unix)]
     let _sigint = sigint::Guard::ignore();
-    let status = Command::new("sh")
-        .arg("-c")
-        .arg("exec $NOTEE_EDITOR \"$1\"")
-        .env("NOTEE_EDITOR", editor_command())
-        .arg("notee-editor")
-        .arg(path)
-        .status();
+    let mut command = if let Some((program, args)) = editor.and_then(|argv| argv.split_first()) {
+        let mut command = Command::new(program);
+        command.args(args);
+        command
+    } else {
+        let mut command = Command::new("sh");
+        command
+            .arg("-c")
+            .arg(r#"exec $NOTEE_EDITOR "$1""#)
+            .env("NOTEE_EDITOR", editor_command())
+            .arg("notee-editor");
+        command
+    };
+    let status = command.arg(path).status();
     restore_terminal(terminal)?;
     drain_pending_input();
     Ok(match status {
@@ -277,6 +288,7 @@ fn run_with_terminal_cleanup<T>(cleanup: TerminalCleanup, f: impl FnOnce() -> T)
 /// Run the interactive alternate-screen loop shared by the TUI and quick picker.
 pub fn run_terminal<S>(
     state: &mut S,
+    editor: Option<&[String]>,
     mut draw: impl FnMut(&mut S, &mut Frame),
     mut key: impl FnMut(&mut S, KeyEvent) -> TerminalAction,
     mut on_edited: impl FnMut(&mut S, Result<(), String>),
@@ -305,7 +317,7 @@ pub fn run_terminal<S>(
                 TerminalAction::Continue => {}
                 TerminalAction::Quit => break,
                 TerminalAction::Edit(path) => {
-                    let outcome = run_editor(&mut terminal, &path)?;
+                    let outcome = run_editor(&mut terminal, &path, editor)?;
                     on_edited(state, outcome);
                 }
             }

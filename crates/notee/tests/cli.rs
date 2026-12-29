@@ -1792,6 +1792,24 @@ fn cli_run_notify_uses_desktop_notification_without_consuming_triggers() {
     assert!(logged.contains("运行失败："), "log: {logged}");
     assert!(logged.contains("去看一下电路实验吧"), "log: {logged}");
 
+    write(&log, "");
+    write(&root.join(".notee.toml"), "[execution]\ntimeout_secs = 0");
+    let output = Command::new(env!("CARGO_BIN_EXE_notee"))
+        .arg("--root")
+        .arg(root)
+        .args(["run", note.to_str().unwrap(), "--notify"])
+        .env("PATH", &path)
+        .env("NOTEE_TEST_NOTIFY_LOG", &log)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let logged = fs::read_to_string(&log).unwrap();
+    assert!(
+        logged.contains("运行失败：") && logged.contains(".notee.toml"),
+        "log: {logged}"
+    );
+    fs::remove_file(root.join(".notee.toml")).unwrap();
+
     // notify-send failure is surfaced as a warning.
     fs::write(&fake, "#!/bin/sh\nexit 1\n").unwrap();
     fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
@@ -2580,6 +2598,7 @@ fn cli_remind_daemon_retries_failed_notifications_and_survives_bad_registry() {
     fs::create_dir_all(&cwd).unwrap();
     // A corrupt workspace registry must not stop standalone reminders.
     write(&config.join("notee/config.json"), "{broken");
+    write(&config.join("notee/settings.toml"), "[tui]\neditor = []");
     let bin_dir = base.join("bin");
     fs::create_dir_all(&bin_dir).unwrap();
     let fake = bin_dir.join("notify-send");

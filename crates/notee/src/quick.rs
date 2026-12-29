@@ -400,7 +400,7 @@ fn render_picker(frame: &mut Frame, picker: &Picker) {
         }
     }
     let height = (lines.len() as u16 + 2).min(frame.area().height);
-    draw_popup(frame, width, height, " 随手记 ", lines);
+    draw_popup(frame, crate::ui::POPUP_BG, width, height, " 随手记 ", lines);
 }
 
 fn handle_picker_key(key: KeyEvent, picker: &mut Picker) -> PickResult {
@@ -508,6 +508,7 @@ fn finish_pick(collection: Option<&str>, picker: &mut Picker) -> PickResult {
 fn run_picker_loop(picker: &mut Picker) -> Result<(), NoteeError> {
     crate::ui::run_terminal(
         picker,
+        None,
         |picker, frame| render_picker(frame, picker),
         |picker, key| match handle_picker_key(key, picker) {
             PickResult::Filed | PickResult::Skipped => crate::ui::TerminalAction::Quit,

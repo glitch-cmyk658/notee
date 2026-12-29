@@ -33,7 +33,7 @@ fn key(code: KeyCode) -> KeyEvent {
 fn make_app() -> (tempfile::TempDir, App) {
     let (dir, root) = temp_vault();
     let vault = Vault::load(&root).unwrap();
-    (dir, App::new(root, vault))
+    (dir, App::new(Default::default(), root, vault))
 }
 
 #[test]
@@ -61,11 +61,11 @@ fn long_collection_tabs_keep_selected_visible() {
     };
 
     // Wide terminals still show every collection once.
-    let wide = show(tab_line(&tabs, 0, 200));
+    let wide = show(tab_line(Default::default(), &tabs, 0, 200));
     assert!(wide.contains(" 未收纳 ") && wide.contains(" 另一个很长的合集 "));
 
     // Narrow rows keep the selected tab whole and mark hidden sides with `…`.
-    let middle = show(tab_line(&tabs, 3, 28));
+    let middle = show(tab_line(Default::default(), &tabs, 3, 28));
     assert!(width(&middle) <= 28, "{middle:?}");
     assert!(middle.contains(" 题型 "), "{middle:?}");
     assert!(
@@ -73,12 +73,12 @@ fn long_collection_tabs_keep_selected_visible() {
         "{middle:?}"
     );
 
-    let first = show(tab_line(&tabs, 0, 28));
+    let first = show(tab_line(Default::default(), &tabs, 0, 28));
     assert!(width(&first) <= 28, "{first:?}");
     assert!(first.contains(" 未收纳 "), "{first:?}");
     assert!(first.ends_with('…'), "{first:?}");
 
-    let last = show(tab_line(&tabs, tabs.len() - 1, 28));
+    let last = show(tab_line(Default::default(), &tabs, tabs.len() - 1, 28));
     assert!(width(&last) <= 28, "{last:?}");
     assert!(last.contains(" 另一个很长的合集 "), "{last:?}");
     assert!(last.starts_with(" …"), "{last:?}");
@@ -88,7 +88,12 @@ fn long_collection_tabs_keep_selected_visible() {
         name: "很长很长很长很长的合集名字".to_string(),
         collection: Some("很长很长很长很长的合集名字".to_string()),
     };
-    let truncated = show(tab_line(std::slice::from_ref(&long), 0, 12));
+    let truncated = show(tab_line(
+        Default::default(),
+        std::slice::from_ref(&long),
+        0,
+        12,
+    ));
     assert!(width(&truncated) <= 12, "{truncated:?}");
     assert!(truncated.contains('…'), "{truncated:?}");
 }
@@ -246,7 +251,7 @@ fn session_after_edit_reloads_or_reports_editor_failure() {
     let state = dir.path().join("state/notee/state.json");
     let mut registry = Registry::load_at(config, state).unwrap();
     registry.add_workspace(&root);
-    let mut session = Session::new(registry, Some(root.clone())).unwrap();
+    let mut session = Session::new(Default::default(), registry, Some(root.clone())).unwrap();
 
     let selected = session
         .vault
@@ -289,7 +294,7 @@ fn trigger_picker_lists_and_opens_notes() {
     )
     .unwrap();
     let vault = Vault::load(&root).unwrap();
-    let mut app = App::new(root.clone(), vault);
+    let mut app = App::new(Default::default(), root.clone(), vault);
     app.handle_key(key(KeyCode::Char('t')));
     let entries = &app.trigger_picker.as_ref().unwrap().entries;
     assert_eq!(entries.len(), 2);
@@ -322,7 +327,7 @@ fn workspace_picker_navigation_and_quit_behavior() {
         picker_entry("/home/u/notee-promo", true),
         picker_entry("/home/u/gone", false),
     ];
-    let mut picker = PickerState::new(entries.clone(), false);
+    let mut picker = PickerState::new(Default::default(), entries.clone(), false);
     picker.handle_key(key(KeyCode::Char('j')));
     assert_eq!(picker.selected, 1);
     match picker.handle_key(key(KeyCode::Enter)) {
@@ -331,12 +336,12 @@ fn workspace_picker_navigation_and_quit_behavior() {
     }
     picker.handle_key(key(KeyCode::Char('g')));
     assert_eq!(picker.selected, 0);
-    let mut top = PickerState::new(entries.clone(), false);
+    let mut top = PickerState::new(Default::default(), entries.clone(), false);
     assert!(matches!(
         top.handle_key(key(KeyCode::Char('q'))),
         PickerAction::Quit
     ));
-    let mut back = PickerState::new(entries, true);
+    let mut back = PickerState::new(Default::default(), entries, true);
     assert!(matches!(
         back.handle_key(key(KeyCode::Char('q'))),
         PickerAction::Back
@@ -349,7 +354,7 @@ fn workspace_picker_navigation_and_quit_behavior() {
 
 #[test]
 fn workspace_picker_add_input_validates_and_cancels() {
-    let mut picker = PickerState::new(Vec::new(), false);
+    let mut picker = PickerState::new(Default::default(), Vec::new(), false);
     assert!(matches!(
         picker.handle_key(key(KeyCode::Char('a'))),
         PickerAction::None
@@ -372,7 +377,7 @@ fn workspace_picker_add_input_validates_and_cancels() {
         PickerAction::AddWorkspace(path) if path == "/t"
     ));
 
-    let mut cancelled = PickerState::new(Vec::new(), false);
+    let mut cancelled = PickerState::new(Default::default(), Vec::new(), false);
     cancelled.handle_key(key(KeyCode::Char('a')));
     cancelled.handle_key(key(KeyCode::Esc));
     assert!(cancelled.adding.is_none());
@@ -449,7 +454,7 @@ fn collection_input_creates_persistent_empty_collection() {
     // An empty declared collection survives a fresh TUI session.
     let root = app.root.clone();
     let vault = Vault::load(&root).unwrap();
-    let mut reopened = App::new(root.clone(), vault);
+    let mut reopened = App::new(Default::default(), root.clone(), vault);
     let index = reopened
         .tabs
         .iter()
@@ -531,7 +536,7 @@ fn collection_input_validates_names_and_reports_corrupt_list() {
     .unwrap();
     fs::write(root.join(".notee-collections.json"), "{broken").unwrap();
     let vault = Vault::load(&root).unwrap();
-    let mut app = App::new(root, vault);
+    let mut app = App::new(Default::default(), root, vault);
     assert!(
         app.default_list_status().contains("合集清单读取失败"),
         "{}",
@@ -572,7 +577,7 @@ fn collection_input_switches_existing_long_name_but_rejects_new_overlong() {
     )
     .unwrap();
     let vault = Vault::load(&root).unwrap();
-    let mut app = App::new(root, vault);
+    let mut app = App::new(Default::default(), root, vault);
     assert_eq!(app.current_collection_key(), long);
     app.handle_key(key(KeyCode::Char('c')));
     for ch in long.chars() {
@@ -611,6 +616,7 @@ fn session_persists_empty_collection_tab() {
     registry.save().unwrap();
 
     let mut session = Session::new(
+        Default::default(),
         Registry::load_at(config.clone(), state.clone()).unwrap(),
         Some(root.clone()),
     )
@@ -639,7 +645,7 @@ fn session_persists_empty_collection_tab() {
         Some(3)
     );
 
-    let reopened = Session::new(saved, Some(root)).unwrap();
+    let reopened = Session::new(Default::default(), saved, Some(root)).unwrap();
     let app = reopened.vault.as_ref().unwrap();
     assert_eq!(app.current_collection_key(), "空合集");
     assert!(app.visible.is_empty());
@@ -667,7 +673,7 @@ fn collection_names_with_quotes_roundtrip_into_notes() {
     );
 
     let vault = Vault::load(&app.root).unwrap();
-    let mut reopened = App::new(app.root.clone(), vault);
+    let mut reopened = App::new(Default::default(), app.root.clone(), vault);
     let names: Vec<String> = reopened
         .tabs
         .iter()
@@ -688,7 +694,7 @@ fn workspace_picker_creates_and_registers_workspace() {
     let config = dir.path().join("config/notee/config.json");
     let state = dir.path().join("state/notee/state.json");
     let registry = Registry::load_at(config.clone(), state.clone()).unwrap();
-    let mut session = Session::new(registry, None).unwrap();
+    let mut session = Session::new(Default::default(), registry, None).unwrap();
     assert!(matches!(session.active, Active::Picker));
 
     assert!(matches!(
@@ -764,7 +770,7 @@ fn session_persists_collection_and_switches_workspaces() {
     registry.add_workspace(&root);
     registry.save().unwrap();
     let registry = Registry::load_at(config.clone(), state.clone()).unwrap();
-    let mut session = Session::new(registry, None).unwrap();
+    let mut session = Session::new(Default::default(), registry, None).unwrap();
     assert!(matches!(session.active, Active::Picker));
     session.picker_open(0).unwrap();
     let app = session.vault.as_mut().unwrap();
@@ -810,7 +816,7 @@ fn app_surfaces_parse_warnings_in_status_bar() {
     .unwrap();
 
     let vault = Vault::load(&root).unwrap();
-    let mut app = App::new(root, vault);
+    let mut app = App::new(Default::default(), root, vault);
     assert!(app.status.contains("解析警告"), "{}", app.status);
     assert!(app.status.contains("legacy.md"), "{}", app.status);
     assert!(app.default_list_status().contains("解析警告"));
@@ -838,7 +844,7 @@ fn session_exit_merges_external_workspace_changes() {
     seed.save().unwrap();
 
     let registry = Registry::load_at(config.clone(), state.clone()).unwrap();
-    let mut session = Session::new(registry, Some(a.clone())).unwrap();
+    let mut session = Session::new(Default::default(), registry, Some(a.clone())).unwrap();
 
     // External `notee workspace add C` + state update while the TUI is open.
     let mut external = Registry::load_at(config.clone(), state.clone()).unwrap();
@@ -870,7 +876,7 @@ fn session_exit_does_not_resurrect_externally_removed_workspace() {
     let state = base.join("state/notee/state.json");
 
     let registry = Registry::load_at(config.clone(), state.clone()).unwrap();
-    let mut session = Session::new(registry, Some(a.clone())).unwrap();
+    let mut session = Session::new(Default::default(), registry, Some(a.clone())).unwrap();
 
     // External `notee workspace remove A` while the TUI is open.
     let mut external = Registry::load_at(config.clone(), state.clone()).unwrap();
@@ -993,7 +999,7 @@ fn search_results_navigate_edit_and_reopen_query() {
     fs::write(root.join("x.md"), "# X\n关键词 一\n").unwrap();
     fs::write(root.join("y.md"), "# Y\n关键词 二\n").unwrap();
     let vault = Vault::load(&root).unwrap();
-    let mut app = App::new(root.clone(), vault);
+    let mut app = App::new(Default::default(), root.clone(), vault);
 
     app.handle_key(key(KeyCode::Char('/')));
     type_chars(&mut app, "关键词");
@@ -1033,4 +1039,96 @@ fn reader_scrolls_to_pending_hit_line() {
     let first_visible = &layout.rows[reader.scroll];
     assert!(first_visible.line <= 15);
     assert!(first_visible.line >= 14);
+}
+
+#[test]
+fn remapped_actions_follow_views_but_leave_text_alone() {
+    let (_dir, mut app) = make_app();
+    app.prefs = std::rc::Rc::new(
+        toml::from_str("[keys]\nedit='o'\nsearch='s'\nquit='x'\nnew_note='b'").unwrap(),
+    );
+    let press = |app: &mut App, c| app.handle_key(key(KeyCode::Char(c)));
+    assert!(matches!(press(&mut app, 'e'), Action::None));
+    assert!(matches!(press(&mut app, 'o'), Action::Edit(_)));
+    press(&mut app, 'b');
+    for c in "osxb".chars() {
+        press(&mut app, c);
+    }
+    assert_eq!(app.note_input.as_ref().unwrap().title, "osxb");
+    app.handle_key(key(KeyCode::Esc));
+    press(&mut app, 's');
+    press(&mut app, 'A');
+    app.handle_key(key(KeyCode::Enter));
+    assert!(app.search.is_some());
+    assert!(matches!(press(&mut app, 'o'), Action::Edit(_)));
+    app.handle_key(key(KeyCode::Enter));
+    assert!(app.reader.is_some());
+    assert!(matches!(press(&mut app, 'o'), Action::Edit(_)));
+    press(&mut app, 'x');
+    assert!(app.reader.is_none());
+    press(&mut app, 'x');
+    assert!(app.search.is_none());
+    assert!(matches!(press(&mut app, 'q'), Action::None));
+    assert!(matches!(press(&mut app, 'x'), Action::Quit));
+}
+
+#[test]
+fn customized_picker_renders_help_and_theme_and_accepts_swapped_keys() {
+    use ratatui::{backend::TestBackend, style::Color, Terminal};
+    let prefs = toml::from_str(
+        "[keys]\nquit='a'\nadd_workspace='q'\n[theme]\naccent='#123AbC'\npopup_bg='#112233'",
+    )
+    .unwrap();
+    let mut picker = PickerState::new(std::rc::Rc::new(prefs), vec![], false);
+    let mut term = Terminal::new(TestBackend::new(100, 20)).unwrap();
+    term.draw(|f| picker.render(f)).unwrap();
+    let buf = term.backend().buffer();
+    let mut text = String::new();
+    for row in buf.content().chunks(100) {
+        let mut x = 0;
+        while x < row.len() {
+            let symbol = row[x].symbol();
+            text.push_str(symbol);
+            x += width(symbol).max(1);
+        }
+    }
+    assert!(text.contains("q 新建/添加工作区") && text.contains("a 退出"));
+    assert!(buf
+        .content()
+        .iter()
+        .any(|c| c.fg == Color::Rgb(0x12, 0x3a, 0xbc)));
+    picker.handle_key(key(KeyCode::Char('q')));
+    picker.handle_key(key(KeyCode::Char('a')));
+    assert_eq!(picker.adding.as_ref().unwrap().path, "a");
+    term.draw(|f| picker.render(f)).unwrap();
+    assert!(term
+        .backend()
+        .buffer()
+        .content()
+        .iter()
+        .any(|c| c.bg == Color::Rgb(17, 34, 51)));
+    picker.handle_key(key(KeyCode::Esc));
+    assert!(matches!(
+        picker.handle_key(key(KeyCode::Char('a'))),
+        PickerAction::Quit
+    ));
+}
+
+#[test]
+fn reject_invalid_key_and_theme_overrides() {
+    for bad in [
+        "keys.edit='j'",
+        "keys.edit='ab'",
+        "keys.edit=' '",
+        "keys.edit='\u{200b}'",
+        "keys.typo='z'",
+        "theme.accent='#１２'",
+        "theme.accent='#+12345'",
+        "theme.bogus='#000000'",
+    ] {
+        assert!(
+            toml::from_str::<crate::settings::Tui>(bad).is_err(),
+            "{bad}"
+        );
+    }
 }

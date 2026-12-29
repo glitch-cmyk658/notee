@@ -1,13 +1,11 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::{Constraint, Direction, Layout};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 
-use crate::ui::{
-    accent_bold, dim, draw_popup, edit_style, edit_text, fit, selected_bg, shorten_home,
-};
+use crate::ui::{accent_bold, draw_popup, edit_text, fit, shorten_home};
 use crate::workspace::WorkspaceEntry;
 
 use super::render::{format_age, now_ms};
@@ -25,8 +23,13 @@ impl AddWorkspaceInput {
 }
 
 impl PickerState {
-    pub(super) fn new(entries: Vec<WorkspaceEntry>, from_vault: bool) -> Self {
+    pub(super) fn new(
+        prefs: super::Preferences,
+        entries: Vec<WorkspaceEntry>,
+        from_vault: bool,
+    ) -> Self {
         Self {
+            prefs,
             entries,
             selected: 0,
             scroll: 0,
@@ -71,6 +74,9 @@ impl PickerState {
         if self.adding.is_some() {
             return self.handle_add_key(key);
         }
+        let Some(key) = self.prefs.keys.translate(key) else {
+            return PickerAction::None;
+        };
         match key.code {
             KeyCode::Char('q') => {
                 if self.from_vault {
@@ -157,14 +163,17 @@ impl PickerState {
         frame.render_widget(
             Paragraph::new(Line::from(vec![
                 Span::raw(" "),
-                Span::styled("NoteE · 工作区", accent_bold(Color::Cyan)),
+                Span::styled("NoteE · 工作区", accent_bold(self.prefs.theme.accent)),
                 Span::raw(
                     " ".repeat(
                         (chunks[0].width as usize)
                             .saturating_sub(17 + self.entries.len().to_string().len() + 5),
                     ),
                 ),
-                Span::styled(format!("{} 个工作区 ", self.entries.len()), dim()),
+                Span::styled(
+                    format!("{} 个工作区 ", self.entries.len()),
+                    Style::default().fg(self.prefs.theme.muted),
+                ),
             ])),
             chunks[0],
         );
@@ -179,8 +188,14 @@ impl PickerState {
         let mut lines = Vec::new();
         if self.entries.is_empty() {
             lines.push(Line::from(""));
-            lines.push(Line::from(Span::styled("  还没有登记工作区", dim())));
-            lines.push(Line::from(Span::styled("  按 a 新建/添加工作区", dim())));
+            lines.push(Line::from(Span::styled(
+                "  还没有登记工作区",
+                Style::default().fg(self.prefs.theme.muted),
+            )));
+            lines.push(Line::from(Span::styled(
+                format!("  按 {} 新建/添加工作区", self.prefs.keys.get('a')),
+                Style::default().fg(self.prefs.theme.muted),
+            )));
         } else {
             let now = now_ms();
             for (offset, entry) in self
@@ -192,7 +207,7 @@ impl PickerState {
             {
                 let selected = self.scroll + offset == self.selected;
                 let bg = if selected {
-                    selected_bg()
+                    Style::default().bg(self.prefs.theme.selected_bg)
                 } else {
                     Style::default()
                 };
@@ -208,9 +223,9 @@ impl PickerState {
                     meta
                 );
                 let style = if !entry.valid {
-                    bg.fg(Color::Red)
+                    bg.fg(self.prefs.theme.error)
                 } else if selected {
-                    accent_bold(Color::Cyan).bg(crate::ui::SELECTED_BG)
+                    accent_bold(self.prefs.theme.accent).bg(self.prefs.theme.selected_bg)
                 } else {
                     Style::default().add_modifier(Modifier::BOLD)
                 };
@@ -235,9 +250,9 @@ impl PickerState {
                 lines.push(Line::from(Span::styled(
                     fit(&detail, width_px),
                     if entry.valid {
-                        bg.fg(Color::Gray)
+                        bg.fg(self.prefs.theme.secondary)
                     } else {
-                        bg.fg(Color::Red)
+                        bg.fg(self.prefs.theme.error)
                     },
                 )));
             }
@@ -247,10 +262,13 @@ impl PickerState {
         let (text, style) = if self.status.is_empty() {
             (
                 format!(" NoteE · 工作区 · {} 个", self.entries.len()),
-                dim(),
+                Style::default().fg(self.prefs.theme.muted),
             )
         } else {
-            (self.status.clone(), message_style(self.status_kind))
+            (
+                self.status.clone(),
+                message_style(self.prefs.theme, self.status_kind),
+            )
         };
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(fit(&text, width_px), style))),
@@ -259,13 +277,18 @@ impl PickerState {
         let extra = if self.from_vault {
             "  Esc 返回"
         } else {
-            "  q 退出"
+            &format!("  {} 退出", self.prefs.keys.get('q'))
         };
-        let help = format!("j/k 选择  Enter 打开  a 新建/添加工作区{extra}");
+        let help = format!(
+            "{}/{} 选择  Enter 打开  {} 新建/添加工作区{extra}",
+            self.prefs.keys.get('j'),
+            self.prefs.keys.get('k'),
+            self.prefs.keys.get('a')
+        );
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 fit(&format!(" {help}"), width_px),
-                dim(),
+                Style::default().fg(self.prefs.theme.muted),
             ))),
             chunks[3],
         );
@@ -277,22 +300,32 @@ impl PickerState {
             let mut lines = vec![
                 Line::from(Span::styled(
                     fit(" 目录路径（支持 ~；不存在会自动创建并加 .notee）：", inner),
-                    dim(),
+                    Style::default().fg(self.prefs.theme.muted),
                 )),
                 Line::from(Span::styled(
                     fit(&format!("  {}▏", input.path), inner),
-                    edit_style(),
+                    accent_bold(self.prefs.theme.warning),
                 )),
             ];
             if !input.message.is_empty() {
                 lines.push(Line::from(Span::styled(
                     fit(&format!(" {}", input.message), inner),
-                    Style::default().fg(Color::Red),
+                    Style::default().fg(self.prefs.theme.error),
                 )));
             }
-            lines.push(Line::from(Span::styled(" Enter 确认 · Esc 取消", dim())));
+            lines.push(Line::from(Span::styled(
+                " Enter 确认 · Esc 取消",
+                Style::default().fg(self.prefs.theme.muted),
+            )));
             let height = (lines.len() as u16 + 2).min(area.height);
-            draw_popup(frame, width, height, " 新建 / 添加工作区 ", lines);
+            draw_popup(
+                frame,
+                self.prefs.theme.popup_bg,
+                width,
+                height,
+                " 新建 / 添加工作区 ",
+                lines,
+            );
         }
     }
 }

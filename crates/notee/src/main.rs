@@ -3,7 +3,6 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::Duration;
 
 use clap::{Parser, Subcommand};
 use notee_core::{
@@ -24,6 +23,7 @@ mod notify;
 mod quick;
 mod remind;
 mod search;
+mod settings;
 mod tui;
 mod ui;
 mod workspace;
@@ -44,9 +44,9 @@ struct Cli {
     #[arg(long, global = true, value_name = "CMD", default_value = "python3")]
     python: String,
 
-    /// Execution timeout in seconds
-    #[arg(long, global = true, value_name = "SECS", default_value_t = 30.0)]
-    timeout: f64,
+    /// Execution timeout in seconds (overrides settings, default 30)
+    #[arg(long, global = true, value_name = "SECS")]
+    timeout: Option<f64>,
 
     /// Emit one JSON object on stdout (machine interface)
     #[arg(long, global = true, hide = true)]
@@ -220,9 +220,7 @@ fn main() -> ExitCode {
         }
         Command::Daemon { once } => Some((
             "daemon",
-            timeout_duration(&cli).and_then(|timeout| {
-                daemon::run_daemon(root, *once, cli.json, &cli.python, timeout)
-            }),
+            daemon::run_daemon(root, *once, cli.json, &cli.python, cli.timeout),
         )),
         Command::Inspect { note } => Some(("inspect", run_inspect(root, note, cli.json))),
         Command::History { limit } => {
@@ -291,14 +289,15 @@ fn main() -> ExitCode {
 }
 
 fn execute(cli: &Cli) -> Result<Outcome, NoteeError> {
-    let timeout = timeout_duration(cli)?;
+    let timeouts = settings::Timeouts::load(cli.timeout)?;
 
     let Some(command) = cli.command.as_ref() else {
         unreachable!("bare `notee` is handled in main");
     };
     match command {
         Command::Check { note } => {
-            let (_root, note_abs) = resolve_root(note, cli.root.as_deref())?;
+            let (root, note_abs) = resolve_root(note, cli.root.as_deref())?;
+            let timeout = timeouts.for_root(&root)?;
             let report = check_note(
                 &note_abs,
                 &CheckOptions {
@@ -350,6 +349,11 @@ fn execute(cli: &Cli) -> Result<Outcome, NoteeError> {
                     return Err(error);
                 }
             };
+            let timeout = timeouts.for_root(&root).inspect_err(|error| {
+                if let Some(meta) = &notify_meta {
+                    send_manual_notification(&note_abs, meta, None, Some(error.to_string()));
+                }
+            })?;
             let report = match run_note(
                 &note_abs,
                 &RunOptions {
@@ -509,27 +513,6 @@ fn print_note_info(info: &NoteInfo) {
     if let Some(output) = &info.output {
         println!("output: {output}");
     }
-}
-
-fn timeout_duration(cli: &Cli) -> Result<Duration, NoteeError> {
-    if !cli.timeout.is_finite() || cli.timeout <= 0.0 {
-        return Err(NoteeError::Invalid(
-            "--timeout must be a positive number of seconds".to_string(),
-        ));
-    }
-    let timeout = Duration::try_from_secs_f64(cli.timeout).map_err(|_| {
-        NoteeError::Invalid(format!(
-            "--timeout {} is too large for this platform",
-            cli.timeout
-        ))
-    })?;
-    if std::time::Instant::now().checked_add(timeout).is_none() {
-        return Err(NoteeError::Invalid(format!(
-            "--timeout {} is too large for this platform",
-            cli.timeout
-        )));
-    }
-    Ok(timeout)
 }
 
 fn parse_inputs(raw: &[String]) -> Result<BTreeMap<String, String>, NoteeError> {

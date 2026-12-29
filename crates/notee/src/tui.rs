@@ -2,7 +2,8 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use notee_core::{parse_links, LinkOccurrence, SearchHit, TriggerInfo, Vault};
-use ratatui::style::{Color, Style};
+use ratatui::style::Style;
+type Preferences = std::rc::Rc<crate::settings::Tui>;
 
 use crate::highlight::{build_reader_layout, ReaderLayout};
 use crate::workspace::{Registry, WorkspaceEntry};
@@ -32,11 +33,11 @@ enum MessageKind {
     Error,
 }
 
-fn message_style(kind: MessageKind) -> Style {
+fn message_style(theme: crate::settings::Theme, kind: MessageKind) -> Style {
     match kind {
-        MessageKind::Info => Style::default().fg(Color::Gray),
-        MessageKind::Warn => Style::default().fg(Color::Yellow),
-        MessageKind::Error => Style::default().fg(Color::Red),
+        MessageKind::Info => Style::default().fg(theme.secondary),
+        MessageKind::Warn => Style::default().fg(theme.warning),
+        MessageKind::Error => Style::default().fg(theme.error),
     }
 }
 
@@ -159,6 +160,7 @@ fn scroll_into(selected: usize, scroll: &mut usize, visible: usize, len: usize) 
 }
 
 struct App {
+    prefs: Preferences,
     root: PathBuf,
     vault: Vault,
     parse_warnings: Vec<String>,
@@ -194,6 +196,7 @@ struct AddWorkspaceInput {
 }
 
 struct PickerState {
+    prefs: Preferences,
     entries: Vec<WorkspaceEntry>,
     selected: usize,
     scroll: usize,
@@ -211,6 +214,7 @@ enum Active {
 }
 
 struct Session {
+    prefs: Preferences,
     registry: Registry,
     vault: Option<App>,
     picker: Option<PickerState>,

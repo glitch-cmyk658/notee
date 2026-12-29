@@ -112,6 +112,10 @@ notee run examples/tasks/board.md
 
 </details>
 
+## 用户配置
+
+用 `~/.config/notee/settings.toml` 设置 TUI 编辑器、快捷键、界面颜色和默认执行超时。耗时较长的报表库可以在库根的 `.notee.toml` 单独加长超时。两份文件均可省略，详见[配置示例与优先级](docs/settings.md)。
+
 ## 安全模型
 
 NoteE 里的 Python 以你当前用户权限运行，没有沙箱；`@output` 路径限制和 `--timeout` 只是防误操作与可靠性保护，不是安全边界。手动 `notee run` / nvim `:ce` 是显式触发，但**启用 `notee daemon` 就等于把已登记工作区里带 `@trigger` 且所有 `@input` 都有默认值的笔记交给它定时自动执行**（网络、文件、子进程都不受限）。

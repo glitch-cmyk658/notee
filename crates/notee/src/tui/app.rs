@@ -15,9 +15,10 @@ use super::{
 };
 
 impl App {
-    pub(super) fn new(root: PathBuf, vault: Vault) -> Self {
+    pub(super) fn new(prefs: super::Preferences, root: PathBuf, vault: Vault) -> Self {
         let parse_warnings = vault.warnings().to_vec();
         let mut app = Self {
+            prefs,
             root,
             vault,
             parse_warnings,
@@ -236,6 +237,9 @@ impl App {
         if self.search_input.is_some() {
             return self.handle_search_input_key(key);
         }
+        let Some(key) = self.prefs.keys.translate(key) else {
+            return Action::None;
+        };
         if self.trigger_picker.is_some() {
             return self.handle_trigger_picker_key(key);
         }
@@ -516,7 +520,10 @@ impl App {
         let message = if existed {
             format!("合集已存在，已切换到：{name}")
         } else {
-            format!("已创建合集：{name}（按 n 新建笔记）")
+            format!(
+                "已创建合集：{name}（按 {} 新建笔记）",
+                self.prefs.keys.get('n')
+            )
         };
         self.set_status(message, MessageKind::Info);
         Ok(())

@@ -32,7 +32,7 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [<command>]
 - 笔记读取/解析失败（包括仍使用已移除 `@notify` 的旧笔记）会被跳过而不是静默吞掉：`links`/`triggers`/`daemon` 的 JSON 与 stderr、TUI 状态栏、触发器浮层都会带 `warnings`/警告。Markdown 围栏代码块、`@py...@end` 和缩进代码块里的 `[[...]]`/`#` 不算链接或标题。
 - 触发器和提醒的投递语义是 at-least-once：先执行/发送成功，才记录已触发（`.state/triggers.json` 或提醒状态）；如果保存状态失败只告警、不记已触发，下一次 tick 可能把同一分钟/同一条提醒再执行或再通知一次。宁可重复，也不静默漏发。
 - `tui` 优先取 `--root` → `NOTEE_ROOT` → cwd 祖先里的 `.notee` 直接进库；三者都没有时打开**工作区选择页**。`quick` 显式给出 `--root`/`NOTEE_ROOT` 时直接写进指定库并跳过工作区选择；否则写完先选工作区再选合集。
-- 超时默认 30 秒；超出平台可表示范围（如 `--timeout 1e300`）会返回 `invalid` 错误而不是 panic。Unix 上超时会杀掉整个子进程组，非 Unix 只杀直接子进程。`@py` 输出通过临时文件捕获，不会因孙进程持有 stdout/stderr 而挂起。
+- 执行超时按 `--timeout` → 库根 `.notee.toml` → 全局 `settings.toml` → 30 秒取值，见[用户配置](settings.md)；超出平台可表示范围（如 `--timeout 1e300`）会返回 `invalid` 错误而不是 panic。Unix 上超时会杀掉整个子进程组，非 Unix 只杀直接子进程。`@py` 输出通过临时文件捕获，不会因孙进程持有 stdout/stderr 而挂起。
 - 退出码：0 成功；1 解析/输入/编译/运行失败，以及直接命令（`remind`/`workspace`/`triggers` 等）校验出的参数错误（如 `remind cancel` 缺编号、取消不存在的编号）；2 clap 层面的命令行用法错误（未知子命令、缺必填位置参数等）。
 - `--json` 输出单行 JSON（内部机器接口，仍保留）。各命令的 JSON 键集合由 `crates/notee/tests/contract.rs` 契约测试固定；主要形状：
   - `run`/`check`：`ok`、`command`、`note`、`blocks`、`stdout`、`stderr`、`exit_code`、`duration_ms`、`state_path`、`output_path`、`output_written`、`inputs`、`error`。

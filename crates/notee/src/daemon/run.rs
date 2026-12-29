@@ -11,6 +11,7 @@ use notee_core::{
 use serde_json::{json, Value};
 
 use crate::notify;
+use crate::settings::Timeouts;
 use crate::ui::shorten_home;
 use crate::workspace::Scope;
 
@@ -87,15 +88,12 @@ pub fn run_daemon(
     once: bool,
     json_mode: bool,
     python: &str,
-    timeout: Duration,
+    timeout: Option<f64>,
 ) -> Result<(), NoteeError> {
     let fixed = fixed_root(root)?;
-    let options = ScheduleOptions {
-        python: python.to_string(),
-        timeout,
-    };
 
     if once {
+        let timeouts = Timeouts::load(timeout)?;
         let scope = scope_for_fixed(fixed.as_ref())?;
         let multi = scope.roots.len() != 1;
         let mut warnings = scope.warnings.clone();
@@ -107,7 +105,16 @@ pub fn run_daemon(
                 warnings.extend(lock_warnings);
                 continue;
             };
-            match run_due(workspace_root, now, &options) {
+            match timeouts.for_root(workspace_root).and_then(|timeout| {
+                run_due(
+                    workspace_root,
+                    now,
+                    &ScheduleOptions {
+                        python: python.to_string(),
+                        timeout,
+                    },
+                )
+            }) {
                 Ok(report) => {
                     for warning in report.warnings {
                         warnings.push(prefixed_warning(workspace_root, &warning, multi));
@@ -174,6 +181,8 @@ pub fn run_daemon(
         return Ok(());
     }
 
+    // CLI errors are fatal. File errors must not prevent global reminders.
+    let pinned = timeout.map(|secs| Timeouts::load(Some(secs))).transpose()?;
     let (initial, initial_error) = match scope_for_fixed(fixed.as_ref()) {
         Ok(scope) => (scope, None),
         // Reminders are global and must keep working even if the workspace
@@ -309,6 +318,13 @@ pub fn run_daemon(
                 }
             }
             last_evaluated.retain(|root, _| scope.roots.contains(root));
+            let timeouts = match pinned.map_or_else(|| Timeouts::load(None), Ok) {
+                Ok(value) => value,
+                Err(error) => {
+                    emit_warning(json_mode, &error.to_string(), &mut seen_warnings);
+                    continue;
+                }
+            };
             let multi = scope.roots.len() != 1;
             for root in &scope.roots {
                 if in_flight.contains(root) {
@@ -337,14 +353,21 @@ pub fn run_daemon(
                     .filter(|since| *since <= now)
                     .unwrap_or_else(|| now.saturating_sub(60_000));
                 let thread_root = root.clone();
-                let thread_options = options.clone();
+                let python = python.to_string();
                 let tx = tick_tx.clone();
                 in_flight.insert(root.clone());
                 // Run each vault on its own thread so a slow note in one
                 // workspace does not delay other workspaces or reminders.
                 thread::spawn(move || {
                     let _lock = lock;
-                    let result = run_due_since(&thread_root, since_ms, now, &thread_options);
+                    let result = timeouts.for_root(&thread_root).and_then(|timeout| {
+                        run_due_since(
+                            &thread_root,
+                            since_ms,
+                            now,
+                            &ScheduleOptions { python, timeout },
+                        )
+                    });
                     let _ = tx.send(VaultTick::Done {
                         root: thread_root,
                         multi,

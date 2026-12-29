@@ -10,9 +10,7 @@ use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 
 use crate::highlight::RowPiece;
-use crate::ui::{
-    accent_bold, dim, draw_popup, edit_style, fit, relative_to, selected_bg, shorten_home, width,
-};
+use crate::ui::{accent_bold, draw_popup, fit, relative_to, shorten_home, width};
 
 use super::{message_style, scroll_into, App, MessageKind, Tab, CARD_HEIGHT};
 
@@ -20,7 +18,12 @@ use super::{message_style, scroll_into, App, MessageKind, Tab, CARD_HEIGHT};
 /// `max_width` columns, keep the selected tab visible, scroll the neighbouring
 /// tabs around it and mark hidden sides with `…`. A single tab name wider than
 /// the whole row is truncated with [`fit`].
-pub(super) fn tab_line(tabs: &[Tab], selected: usize, max_width: usize) -> Line<'static> {
+pub(super) fn tab_line(
+    theme: crate::settings::Theme,
+    tabs: &[Tab],
+    selected: usize,
+    max_width: usize,
+) -> Line<'static> {
     if tabs.is_empty() || max_width == 0 {
         return Line::from("");
     }
@@ -29,9 +32,11 @@ pub(super) fn tab_line(tabs: &[Tab], selected: usize, max_width: usize) -> Line<
     let widths: Vec<usize> = labels.iter().map(|label| width(label)).collect();
     let style_for = |index: usize| {
         if index == selected {
-            accent_bold(Color::Cyan).add_modifier(Modifier::UNDERLINED)
+            accent_bold(theme.accent).add_modifier(Modifier::UNDERLINED)
         } else {
-            dim().add_modifier(Modifier::UNDERLINED)
+            Style::default()
+                .fg(theme.muted)
+                .add_modifier(Modifier::UNDERLINED)
         }
     };
 
@@ -148,25 +153,38 @@ impl App {
         let width = area.width.saturating_sub(6).clamp(40, 72).min(area.width);
         let inner = width.saturating_sub(2) as usize;
         let mut lines = vec![
-            Line::from(Span::styled(" 搜索词：", Style::default().fg(Color::Gray))),
+            Line::from(Span::styled(
+                " 搜索词：",
+                Style::default().fg(self.prefs.theme.secondary),
+            )),
             Line::from(Span::styled(
                 fit(&format!("  {}▏", input.query), inner),
-                edit_style(),
+                accent_bold(self.prefs.theme.warning),
             )),
             Line::from(Span::styled(
                 fit(" 空格分隔多个词，需全部匹配；不区分大小写", inner),
-                dim(),
+                Style::default().fg(self.prefs.theme.muted),
             )),
         ];
         if !input.message.is_empty() {
             lines.push(Line::from(Span::styled(
                 fit(&format!(" {}", input.message), inner),
-                Style::default().fg(Color::Red),
+                Style::default().fg(self.prefs.theme.error),
             )));
         }
-        lines.push(Line::from(Span::styled(" Enter 搜索 · Esc 取消", dim())));
+        lines.push(Line::from(Span::styled(
+            " Enter 搜索 · Esc 取消",
+            Style::default().fg(self.prefs.theme.muted),
+        )));
         let height = (lines.len() as u16 + 2).min(area.height);
-        draw_popup(frame, width, height, " 全文搜索 ", lines);
+        draw_popup(
+            frame,
+            self.prefs.theme.popup_bg,
+            width,
+            height,
+            " 全文搜索 ",
+            lines,
+        );
     }
 
     fn render_note_input(&self, frame: &mut Frame) {
@@ -185,22 +203,38 @@ impl App {
             None => "将放入未收纳".to_string(),
         };
         let mut lines = vec![
-            Line::from(Span::styled(" 标题：", Style::default().fg(Color::Gray))),
+            Line::from(Span::styled(
+                " 标题：",
+                Style::default().fg(self.prefs.theme.secondary),
+            )),
             Line::from(Span::styled(
                 fit(&format!("  {}▏", input.title), inner),
-                edit_style(),
+                accent_bold(self.prefs.theme.warning),
             )),
-            Line::from(Span::styled(fit(&format!(" {target}"), inner), dim())),
+            Line::from(Span::styled(
+                fit(&format!(" {target}"), inner),
+                Style::default().fg(self.prefs.theme.muted),
+            )),
         ];
         if !input.message.is_empty() {
             lines.push(Line::from(Span::styled(
                 fit(&format!(" {}", input.message), inner),
-                Style::default().fg(Color::Red),
+                Style::default().fg(self.prefs.theme.error),
             )));
         }
-        lines.push(Line::from(Span::styled(" Enter 创建 · Esc 取消", dim())));
+        lines.push(Line::from(Span::styled(
+            " Enter 创建 · Esc 取消",
+            Style::default().fg(self.prefs.theme.muted),
+        )));
         let height = (lines.len() as u16 + 2).min(area.height);
-        draw_popup(frame, width, height, " 新建笔记 ", lines);
+        draw_popup(
+            frame,
+            self.prefs.theme.popup_bg,
+            width,
+            height,
+            " 新建笔记 ",
+            lines,
+        );
     }
 
     fn render_collection_input(&self, frame: &mut Frame) {
@@ -211,25 +245,44 @@ impl App {
         let width = area.width.saturating_sub(6).clamp(40, 72).min(area.width);
         let inner = width.saturating_sub(2) as usize;
         let mut lines = vec![
-            Line::from(Span::styled(" 合集名：", Style::default().fg(Color::Gray))),
             Line::from(Span::styled(
-                fit(&format!("  {}▏", input.name), inner),
-                edit_style(),
+                " 合集名：",
+                Style::default().fg(self.prefs.theme.secondary),
             )),
             Line::from(Span::styled(
-                fit(" 空合集也会保留，创建后按 n 新建笔记", inner),
-                dim(),
+                fit(&format!("  {}▏", input.name), inner),
+                accent_bold(self.prefs.theme.warning),
+            )),
+            Line::from(Span::styled(
+                fit(
+                    &format!(
+                        " 空合集也会保留，创建后按 {} 新建笔记",
+                        self.prefs.keys.get('n')
+                    ),
+                    inner,
+                ),
+                Style::default().fg(self.prefs.theme.muted),
             )),
         ];
         if !input.message.is_empty() {
             lines.push(Line::from(Span::styled(
                 fit(&format!(" {}", input.message), inner),
-                Style::default().fg(Color::Red),
+                Style::default().fg(self.prefs.theme.error),
             )));
         }
-        lines.push(Line::from(Span::styled(" Enter 创建 · Esc 取消", dim())));
+        lines.push(Line::from(Span::styled(
+            " Enter 创建 · Esc 取消",
+            Style::default().fg(self.prefs.theme.muted),
+        )));
         let height = (lines.len() as u16 + 2).min(area.height);
-        draw_popup(frame, width, height, " 新建合集 ", lines);
+        draw_popup(
+            frame,
+            self.prefs.theme.popup_bg,
+            width,
+            height,
+            " 新建合集 ",
+            lines,
+        );
     }
 
     fn render_trigger_picker(&self, frame: &mut Frame) {
@@ -247,7 +300,10 @@ impl App {
         let inner = width.saturating_sub(2) as usize;
         let mut lines = Vec::new();
         if picker.entries.is_empty() {
-            lines.push(Line::from(Span::styled("  （暂无 @trigger）", dim())));
+            lines.push(Line::from(Span::styled(
+                "  （暂无 @trigger）",
+                Style::default().fg(self.prefs.theme.muted),
+            )));
         }
         for (pos, info) in picker.entries.iter().enumerate().skip(start).take(max_rows) {
             let active = pos == selected;
@@ -265,7 +321,7 @@ impl App {
                 info.trigger
             );
             let style = if active {
-                accent_bold(Color::Cyan).bg(crate::ui::SELECTED_BG)
+                accent_bold(self.prefs.theme.accent).bg(self.prefs.theme.selected_bg)
             } else {
                 Style::default()
             };
@@ -278,17 +334,23 @@ impl App {
                 detail.push_str(message);
             }
             let style = if info.message.is_some() {
-                Style::default().fg(Color::Yellow)
+                Style::default().fg(self.prefs.theme.warning)
             } else {
-                dim()
+                Style::default().fg(self.prefs.theme.muted)
             };
             lines.push(Line::from(Span::styled(fit(&detail, inner), style)));
         }
         draw_popup(
             frame,
+            self.prefs.theme.popup_bg,
             width,
             height,
-            " 触发器 · j/k 选择 · Enter 打开 · r 刷新 · Esc 关闭 ",
+            &format!(
+                " 触发器 · {}/{} 选择 · Enter 打开 · {} 刷新 · Esc 关闭 ",
+                self.prefs.keys.get('j'),
+                self.prefs.keys.get('k'),
+                self.prefs.keys.get('r')
+            ),
             lines,
         );
     }
@@ -301,7 +363,12 @@ impl App {
         status_area: Rect,
         footer: Rect,
     ) {
-        let header_line = tab_line(&self.tabs, self.tab, header.width as usize);
+        let header_line = tab_line(
+            self.prefs.theme,
+            &self.tabs,
+            self.tab,
+            header.width as usize,
+        );
         frame.render_widget(Paragraph::new(header_line), header);
 
         let width_px = body.width as usize;
@@ -320,11 +387,20 @@ impl App {
                 .get(self.tab)
                 .is_some_and(|tab| tab.collection.is_some())
             {
-                "  这个合集里还没有笔记（按 n 新建）"
+                format!(
+                    "  这个合集里还没有笔记（按 {} 新建）",
+                    self.prefs.keys.get('n')
+                )
             } else {
-                "  未收纳里还没有笔记（按 n 新建）"
+                format!(
+                    "  未收纳里还没有笔记（按 {} 新建）",
+                    self.prefs.keys.get('n')
+                )
             };
-            lines.push(Line::from(Span::styled(hint, dim())));
+            lines.push(Line::from(Span::styled(
+                hint,
+                Style::default().fg(self.prefs.theme.muted),
+            )));
         } else {
             let now = now_ms();
             for (offset, &index) in self
@@ -337,7 +413,7 @@ impl App {
                 let selected = self.list_scroll + offset == self.selected;
                 let note = &self.vault.notes()[index];
                 let bg = if selected {
-                    selected_bg()
+                    Style::default().bg(self.prefs.theme.selected_bg)
                 } else {
                     Style::default()
                 };
@@ -345,7 +421,7 @@ impl App {
                 let title = fit(&note.title, width_px.saturating_sub(2 + width(&meta) + 1));
                 let head = format!("{}{}  {}", if selected { "▶ " } else { "  " }, title, meta);
                 let head_style = if selected {
-                    bg.fg(Color::Cyan)
+                    bg.fg(self.prefs.theme.accent)
                 } else {
                     Style::default().add_modifier(Modifier::BOLD)
                 };
@@ -353,7 +429,7 @@ impl App {
                 let preview = format!("  {}", preview_for(&note.text, &note.title));
                 lines.push(Line::from(Span::styled(
                     fit(&preview, width_px),
-                    bg.fg(Color::Gray),
+                    bg.fg(self.prefs.theme.secondary),
                 )));
                 lines.push(Line::from(Span::styled(" ".repeat(width_px), bg)));
             }
@@ -361,20 +437,26 @@ impl App {
         frame.render_widget(Paragraph::new(lines), body);
 
         let (text, style) = if !self.status.is_empty() {
-            (self.status.clone(), message_style(self.status_kind))
+            (
+                self.status.clone(),
+                message_style(self.prefs.theme, self.status_kind),
+            )
         } else {
-            (self.default_list_status(), dim())
+            (
+                self.default_list_status(),
+                Style::default().fg(self.prefs.theme.muted),
+            )
         };
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(fit(&text, width_px), style))),
             status_area,
         );
         let help =
-            "/ 搜索 ←/→ 合集 j/k 选择 Enter 阅读 e 编辑 n 新建 c 新合集 t 触发器 w 工作区 q 退出";
+            format!("{} 搜索 ←/→ 合集 {}/{} 选择 Enter 阅读 {} 编辑 {} 新建 {} 新合集 {} 触发器 {} 工作区 {} 退出", self.prefs.keys.get('/'), self.prefs.keys.get('j'), self.prefs.keys.get('k'), self.prefs.keys.get('e'), self.prefs.keys.get('n'), self.prefs.keys.get('c'), self.prefs.keys.get('t'), self.prefs.keys.get('w'), self.prefs.keys.get('q'));
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 fit(&format!(" {help}"), width_px),
-                dim(),
+                Style::default().fg(self.prefs.theme.muted),
             ))),
             footer,
         );
@@ -396,7 +478,7 @@ impl App {
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 fit(&header_line, header.width as usize),
-                accent_bold(Color::Cyan),
+                accent_bold(self.prefs.theme.accent),
             ))),
             header,
         );
@@ -411,8 +493,11 @@ impl App {
         if search.hits.is_empty() {
             lines.push(Line::from(""));
             lines.push(Line::from(Span::styled(
-                "  没有匹配的笔记（按 / 改搜索词，Esc 返回列表）",
-                dim(),
+                format!(
+                    "  没有匹配的笔记（按 {} 改搜索词，Esc 返回列表）",
+                    self.prefs.keys.get('/')
+                ),
+                Style::default().fg(self.prefs.theme.muted),
             )));
         } else {
             for (offset, hit) in search
@@ -424,7 +509,7 @@ impl App {
             {
                 let selected = search.scroll + offset == search.selected;
                 let bg = if selected {
-                    selected_bg()
+                    Style::default().bg(self.prefs.theme.selected_bg)
                 } else {
                     Style::default()
                 };
@@ -435,7 +520,7 @@ impl App {
                     hit.rel_path
                 );
                 let head_style = if selected {
-                    bg.fg(Color::Cyan)
+                    bg.fg(self.prefs.theme.accent)
                 } else {
                     Style::default().add_modifier(Modifier::BOLD)
                 };
@@ -452,7 +537,7 @@ impl App {
                 };
                 lines.push(Line::from(Span::styled(
                     fit(&snippet, width_px),
-                    bg.fg(Color::Gray),
+                    bg.fg(self.prefs.theme.secondary),
                 )));
                 lines.push(Line::from(Span::styled(" ".repeat(width_px), bg)));
             }
@@ -460,7 +545,10 @@ impl App {
         frame.render_widget(Paragraph::new(lines), body);
 
         let (text, style) = if !self.status.is_empty() {
-            (self.status.clone(), message_style(self.status_kind))
+            (
+                self.status.clone(),
+                message_style(self.prefs.theme, self.status_kind),
+            )
         } else if let Some(hit) = search.hits.get(search.selected) {
             (
                 format!(
@@ -470,20 +558,30 @@ impl App {
                     search.hits.len(),
                     hit.rel_path
                 ),
-                dim(),
+                Style::default().fg(self.prefs.theme.muted),
             )
         } else {
-            (format!(" 搜索「{}」· 0 篇匹配", search.query), dim())
+            (
+                format!(" 搜索「{}」· 0 篇匹配", search.query),
+                Style::default().fg(self.prefs.theme.muted),
+            )
         };
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(fit(&text, width_px), style))),
             status_area,
         );
-        let help = "j/k 选择 Enter 阅读 e 编辑 / 改搜索词 Esc 返回列表 q 退出";
+        let help = format!(
+            "{}/{} 选择 Enter 阅读 {} 编辑 {} 改搜索词 Esc 返回列表 {} 返回",
+            self.prefs.keys.get('j'),
+            self.prefs.keys.get('k'),
+            self.prefs.keys.get('e'),
+            self.prefs.keys.get('/'),
+            self.prefs.keys.get('q')
+        );
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 fit(&format!(" {help}"), width_px),
-                dim(),
+                Style::default().fg(self.prefs.theme.muted),
             ))),
             footer,
         );
@@ -565,9 +663,9 @@ impl App {
         let gap = header_width.saturating_sub(width(&left) + width(&right));
         frame.render_widget(
             Paragraph::new(Line::from(vec![
-                Span::styled(left, accent_bold(Color::Cyan)),
+                Span::styled(left, accent_bold(self.prefs.theme.accent)),
                 Span::raw(" ".repeat(gap)),
-                Span::styled(right, dim()),
+                Span::styled(right, Style::default().fg(self.prefs.theme.muted)),
             ])),
             header,
         );
@@ -579,7 +677,7 @@ impl App {
                     pieces
                         .into_iter()
                         .map(|piece| {
-                            let style = piece_style(&piece, None);
+                            let style = piece_style(self.prefs.theme, &piece, None);
                             Span::styled(piece.text, style)
                         })
                         .collect::<Vec<_>>(),
@@ -589,21 +687,35 @@ impl App {
         frame.render_widget(Paragraph::new(lines), body);
 
         let (status, style) = if !self.status.is_empty() {
-            (format!(" {}", self.status), message_style(self.status_kind))
+            (
+                format!(" {}", self.status),
+                message_style(self.prefs.theme, self.status_kind),
+            )
         } else if let Some(warning) = self.warning_status() {
-            (format!(" {warning}"), message_style(MessageKind::Warn))
+            (
+                format!(" {warning}"),
+                message_style(self.prefs.theme, MessageKind::Warn),
+            )
         } else {
-            (String::new(), dim())
+            (String::new(), Style::default().fg(self.prefs.theme.muted))
         };
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(fit(&status, width_px), style))),
             status_area,
         );
-        let help = "j/k 滚动 PgUp/PgDn 翻页 e 编辑 t 触发器 w 工作区 q 列表";
+        let help = format!(
+            "{}/{} 滚动 PgUp/PgDn 翻页 {} 编辑 {} 触发器 {} 工作区 {} 列表",
+            self.prefs.keys.get('j'),
+            self.prefs.keys.get('k'),
+            self.prefs.keys.get('e'),
+            self.prefs.keys.get('t'),
+            self.prefs.keys.get('w'),
+            self.prefs.keys.get('q')
+        );
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 fit(&format!(" {help}"), width_px),
-                dim(),
+                Style::default().fg(self.prefs.theme.muted),
             ))),
             footer,
         );
@@ -684,14 +796,14 @@ pub(super) fn preview_for(text: &str, title: &str) -> String {
     }
 }
 
-fn piece_style(piece: &RowPiece, selected: Option<usize>) -> Style {
+fn piece_style(theme: crate::settings::Theme, piece: &RowPiece, selected: Option<usize>) -> Style {
     match piece.link {
         Some(index) if Some(index) == selected => Style::default()
-            .bg(Color::Yellow)
+            .bg(theme.warning)
             .fg(Color::Black)
             .add_modifier(Modifier::BOLD),
         Some(_) => Style::default()
-            .fg(Color::Cyan)
+            .fg(theme.accent)
             .add_modifier(Modifier::UNDERLINED),
         None => piece.style,
     }
