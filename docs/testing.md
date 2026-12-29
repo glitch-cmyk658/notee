@@ -28,3 +28,17 @@ nvim --headless -u NONE --cmd 'set rtp+=./nvim' -l nvim/tests/run_headless.lua
 nvim --headless -u NONE --cmd 'set rtp+=./nvim' -l nvim/tests/complete_headless.lua
 nvim --headless -u NONE --cmd 'set rtp+=./nvim' -l nvim/tests/lsp_headless.lua
 ```
+
+## KDE 与 GNOME 桌面实测
+
+2026-12-29 在 Arch Linux 系环境用提交 `12b60d4` 的 release 构建执行用户级 `./install.sh --all --binary target/release/notee`。两个桌面分别使用独立 HOME、D-Bus、虚拟 Wayland 显示器和临时工作区。用桌面自身的应用接口激活安装生成的 `notee.desktop`，再核对终端进程和伪终端上的 `notee tui`。
+
+| 环境 | 入口与终端 | 结果 |
+|---|---|---|
+| Plasma / KWin 6.8.4 | `kwin_wayland --virtual` + `plasmashell`，用 `kbuildsycoca6 --noincremental` 刷新应用缓存后执行 `kstart --application notee` | KServiceGroup 的 Office 菜单中有可见的 NoteE，Konsole 26.12.0 启动 TUI，`kiconfinder6 notee` 找到用户目录中的 SVG |
+| GNOME Shell / Mutter 51.2 | `gnome-shell --headless --virtual-monitor=1280x800`，通过 Shell.AppSystem 查询并激活 `notee.desktop` | `visible=true icon=notee`，Ghostty 和 GNOME Console 51.0 均能启动 TUI |
+
+- **终端选择**。桌面项使用 `Terminal=true`。GNOME 在多终端环境中选了 Ghostty。通过 `xdg-terminal-exec` 指定 Console，以及移除该选择器并隐藏 Ghostty、Konsole、Kitty 后，都观察到 `kgx -e …/notee tui`。
+- **服务**。用临时委派的控制组运行独立的 `systemd --user`，确认加载路径为 `~/.local/share/systemd/user/notee-daemon.service`，初始为 `disabled`。在两个环境分别启动、重启，均为 `active`，临时库的 `.state/daemon.json` 更新了 PID 和心跳。验证启用与禁用后停止服务，状态为 `inactive`。
+- **通知**。运行 `notee run hello.md --notify`，用 `dbus-monitor` 核对两个桌面通知服务收到的标题 `Hello NoteE` 和正文 `hello from NoteE`。Plasma 的通知服务尚未取得总线名称时，测试曾达到外层 `timeout 8` 的时限。在全新的 Plasma 面板配置下，用 `busctl --user list` 确认 plasmashell 已持有 `org.freedesktop.Notifications` 后复测，退出码为 0。复用面板配置的隔离会话曾等待 35 秒仍未就绪，完整登录环境下是否出现同样现象有待确认。
+- **范围**。这些检查独立于 `scripts/check.sh`。未覆盖显示管理器登录、鼠标点击、图标和横幅的实际渲染、重登录自启动或系统级安装。
