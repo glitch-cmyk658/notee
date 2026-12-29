@@ -29,7 +29,7 @@ tag:示例 status:todo 关键词
 **为什么值得做**
 
 - CLI 的 `notee search` 已支持 `--collection`、`--tag`、`--property`，后端能力完整；
-- TUI 搜索目前只能全库搜关键词，`中型库` 那种 87 篇的库需要频繁过滤；
+- TUI 搜索目前只能全库搜关键词，一个约 87 篇的中型库就需要频繁过滤；
 - 改动集中在输入解析和结果提示，几乎不碰核心索引。
 
 **待定边界**
@@ -54,11 +54,11 @@ tag:示例 status:todo 关键词
 普通笔记仍然只是普通 Markdown，不需要新语法：
 
 ```markdown
-@property collection="待办事项" tag="作业" status="todo" due="2026-12-30" priority="P1"
+@property collection="示例合集" tag="示例" status="todo" due="2027-01-15" priority="P1"
 # 示例任务
 
 ## 截止时间
-2026-12-30 17:00
+2027-01-15 17:00
 ```
 
 **为什么值得做**

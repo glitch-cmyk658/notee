@@ -15,8 +15,8 @@ text 4,777,533 B   data 278,504 B   bss 1,280 B
 
 | 进程 | 场景 | VmRSS | RssAnon | RssFile |
 |---|---|---:|---:|---:|
-| `notee tui` | `~/notes`：32 篇 / 126 KB Markdown | 6.2 MB | 1.2 MB | 5.0 MB |
-| `notee tui` | `中型库`：87 篇 / 2.05 MB Markdown | 12.0 MB | 6.5 MB | 5.5 MB |
+| `notee tui` | 小库：32 篇 / 126 KB Markdown | 6.2 MB | 1.2 MB | 5.0 MB |
+| `notee tui` | 中型库：87 篇 / 2.05 MB Markdown | 12.0 MB | 6.5 MB | 5.5 MB |
 | `notee daemon` | 同时监听上述两个库（约 2.2 MB Markdown） | 16.8 MB | 11.0 MB | 5.7 MB |
 | `notee lsp` | 空载（未加载库） | 5.1 MB | 0.6 MB | 4.5 MB |
 | `basedpyright-langserver`（可选） | Python 包装进程 | 16.9 MB | 5.9 MB | 11.1 MB |
@@ -52,8 +52,8 @@ text 4,777,533 B   data 278,504 B   bss 1,280 B
 
 | 库 | Markdown 大小 | `.state/vault-index.json` | 比例 |
 |---|---:|---:|---:|
-| `~/notes` | 126 KB | 135 KB | 约 1.07× |
-| `中型库` | 2.05 MB | 2.1 MB | 约 1.07× |
+| 小库 | 126 KB | 135 KB | 约 1.07× |
+| 中型库 | 2.05 MB | 2.1 MB | 约 1.07× |
 
 `history.jsonl` 有 500 条上限（每条约最多 16 KiB stdout/stderr），当前主库只有几 KB；触发器状态和心跳都是小文件。
 
@@ -67,7 +67,7 @@ size target/release/notee
 grep -E 'VmRSS|VmSize|RssAnon|RssFile' /proc/<pid>/status
 
 # daemon / LSP 同理；基于进程号读取 status
-ls -lh ~/notes/.state/ ~/notes/.state/rendered/ 2>/dev/null
+ls -lh ~/your-vault/.state/ ~/your-vault/.state/rendered/ 2>/dev/null
 ```
 
 ## 2. 全部候选功能做完后的估算
