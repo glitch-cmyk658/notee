@@ -357,8 +357,12 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    // Both tests temporarily replace the process-wide panic hook.
+    static PANIC_HOOK_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn terminal_cleanup_runs_on_normal_return() {
+        let _guard = PANIC_HOOK_LOCK.lock().unwrap();
         let calls = Arc::new(AtomicUsize::new(0));
         let count = Arc::clone(&calls);
         let cleanup: TerminalCleanup = Arc::new(move || {
@@ -371,6 +375,7 @@ mod tests {
 
     #[test]
     fn terminal_cleanup_runs_before_panic_unwinds() {
+        let _guard = PANIC_HOOK_LOCK.lock().unwrap();
         let calls = Arc::new(AtomicUsize::new(0));
         let count = Arc::clone(&calls);
         let cleanup: TerminalCleanup = Arc::new(move || {
