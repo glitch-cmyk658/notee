@@ -383,9 +383,10 @@ impl App {
         status_area: Rect,
         footer: Rect,
     ) {
-        let header_line = if self.agenda.is_some() {
+        if self.agenda.is_some() {
             self.update_agenda_date(super::agenda::today());
-            let view = self.agenda.as_ref().unwrap();
+        }
+        let header_line = if let Some(view) = &self.agenda {
             let tabs = if view.all {
                 "今日   [全部待办]"
             } else {
