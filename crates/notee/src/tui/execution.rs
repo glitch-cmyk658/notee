@@ -1,0 +1,323 @@
+use std::thread::{self, JoinHandle};
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use notee_core::{parse_note, run_reviewed_note, RunOptions, RunReport};
+use ratatui::{text::Line, Frame};
+use unicode_width::UnicodeWidthChar;
+
+use super::{render::search_line, Action, App, MessageKind};
+use crate::ui::{draw_popup, edit_text, plain_char};
+
+pub(super) enum Dialog {
+    Prepare {
+        fields: Vec<(String, String, bool)>,
+        index: usize,
+        output: Option<String>,
+        visible: bool,
+    },
+    Running(JoinHandle<String>),
+    Result {
+        text: String,
+        layout: Option<(usize, Vec<String>)>,
+        scroll: usize,
+        page: usize,
+        end: usize,
+    },
+}
+
+impl Dialog {
+    fn result(text: String) -> Self {
+        Self::Result {
+            text,
+            layout: None,
+            scroll: 0,
+            page: 1,
+            end: 0,
+        }
+    }
+}
+
+impl App {
+    pub(super) fn awaiting_run_prompt(&self) -> bool {
+        matches!(self.reader.as_ref().and_then(|r| r.run.as_ref()),
+            Some(Dialog::Prepare { fields, index, visible: false, .. }) if *index == fields.len())
+    }
+
+    pub(super) fn paste_target(&mut self) -> Option<&mut String> {
+        if let Some(input) = &mut self.search_input {
+            input.message.clear();
+            return Some(&mut input.query);
+        }
+        if let Some(input) = &mut self.note_input {
+            input.message.clear();
+            return Some(&mut input.title);
+        }
+        if let Some(input) = &mut self.collection_input {
+            input.message.clear();
+            return Some(&mut input.name);
+        }
+        match self.reader.as_mut()?.run.as_mut()? {
+            Dialog::Prepare { fields, index, .. } => Some(&mut fields.get_mut(*index)?.1),
+            _ => None,
+        }
+    }
+
+    pub(super) fn start_run(&mut self) {
+        let Some(reader) = &mut self.reader else {
+            return;
+        };
+        match parse_note(&reader.text) {
+            Err(e) => self.set_status(format!("L{}: {}", e.line, e.message), MessageKind::Error),
+            Ok(doc) if doc.blocks.is_empty() => {
+                self.set_status("当前笔记没有 @py 代码块", MessageKind::Info)
+            }
+            Ok(doc) => {
+                reader.run = Some(Dialog::Prepare {
+                    fields: doc
+                        .inputs
+                        .into_iter()
+                        .map(|v| {
+                            let required = v.default.is_none();
+                            (v.name, v.default.unwrap_or_default(), required)
+                        })
+                        .collect(),
+                    index: 0,
+                    output: doc.output,
+                    visible: false,
+                });
+            }
+        }
+    }
+
+    pub(super) fn handle_run(&mut self, key: KeyEvent) -> Action {
+        let reader = self.reader.as_mut().unwrap();
+        let dialog = reader.run.as_mut().unwrap();
+        // The worker owns a child process. Do not exit and orphan it.
+        if matches!(dialog, Dialog::Running(_)) {
+            return Action::None;
+        }
+        if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
+            return Action::Quit;
+        }
+        match dialog {
+            Dialog::Prepare {
+                fields,
+                index,
+                visible,
+                ..
+            } => {
+                if key.code == KeyCode::Esc {
+                    reader.run = None;
+                } else if let Some((_, value, required)) = fields.get_mut(*index) {
+                    if key.code == KeyCode::Enter {
+                        if !*required || !value.is_empty() {
+                            *index += 1;
+                        }
+                    } else {
+                        edit_text(&key, value);
+                    }
+                } else if *visible && plain_char(&key) == Some('y') {
+                    let path = reader.path.clone();
+                    let source = reader.text.clone();
+                    let root = self.root.clone();
+                    let python = self
+                        .prefs
+                        .python
+                        .clone()
+                        .unwrap_or_else(|| "python3".into());
+                    let timeout = self.prefs.timeout;
+                    let inputs = fields
+                        .drain(..)
+                        .map(|(name, value, _)| (name, value))
+                        .collect();
+                    *dialog = match thread::Builder::new().spawn(move || {
+                        let result = crate::settings::Timeouts::load(timeout)
+                            .and_then(|t| t.for_root(&root))
+                            .and_then(|timeout| {
+                                run_reviewed_note(
+                                    &path,
+                                    &source,
+                                    &RunOptions {
+                                        root,
+                                        python,
+                                        timeout,
+                                        inputs,
+                                        trigger: None,
+                                    },
+                                )
+                            });
+                        match result {
+                            Ok(report) => format_report(report),
+                            Err(e) => format!("运行失败：{e}"),
+                        }
+                    }) {
+                        Ok(worker) => Dialog::Running(worker),
+                        Err(e) => Dialog::result(format!("无法启动：{e}")),
+                    };
+                }
+            }
+            Dialog::Result {
+                scroll, page, end, ..
+            } => {
+                let Some(key) = self.prefs.keys.translate(key) else {
+                    return Action::None;
+                };
+                match key.code {
+                    KeyCode::Esc | KeyCode::Char('q') => {
+                        reader.run = None;
+                        self.reload_after_edit();
+                    }
+                    KeyCode::Up | KeyCode::Char('k') => *scroll = scroll.saturating_sub(1),
+                    KeyCode::Down | KeyCode::Char('j') => *scroll = (*scroll + 1).min(*end),
+                    KeyCode::PageUp | KeyCode::Char('u') => *scroll = scroll.saturating_sub(*page),
+                    KeyCode::PageDown | KeyCode::Char('d') => *scroll = (*scroll + *page).min(*end),
+                    KeyCode::Char('g') => *scroll = 0,
+                    KeyCode::Char('G') => *scroll = *end,
+                    _ => {}
+                }
+            }
+            Dialog::Running(_) => unreachable!(),
+        }
+        Action::None
+    }
+
+    pub(super) fn render_run(&mut self, frame: &mut Frame) {
+        let Some(reader) = self.reader.as_mut() else {
+            return;
+        };
+        if matches!(&reader.run, Some(Dialog::Running(worker)) if worker.is_finished()) {
+            let Some(Dialog::Running(worker)) = reader.run.take() else {
+                unreachable!()
+            };
+            reader.run = Some(Dialog::result(
+                worker.join().unwrap_or_else(|_| "运行线程异常退出".into()),
+            ));
+        }
+        let Some(dialog) = reader.run.as_mut() else {
+            return;
+        };
+        let width = frame.area().width.min(100);
+        let inner = width.saturating_sub(2) as usize;
+        let height = frame.area().height.min(30);
+        let (title, lines) = match dialog {
+            Dialog::Prepare {
+                fields,
+                index,
+                output,
+                visible,
+            } => {
+                if let Some((name, value, required)) = fields.get(*index) {
+                    let hint = if *required {
+                        "必填"
+                    } else {
+                        "已填默认值，可修改"
+                    };
+                    (
+                        format!(" @input {}/{} ", *index + 1, fields.len()),
+                        vec![
+                            format!("{name} · {hint}"),
+                            search_line(value, inner),
+                            "输入会记录到 .state，请勿填写密码".into(),
+                            "Enter 下一步 · Ctrl+U 清空 · Esc 取消".into(),
+                        ],
+                    )
+                } else {
+                    let mut lines = wrap(&format!("笔记：{:?}", reader.path), inner);
+                    if let Some(target) = output {
+                        lines.extend(wrap(
+                            &format!("@output 成功时写入或覆盖：{target:?}（相对笔记目录）"),
+                            inner,
+                        ));
+                    }
+                    lines.extend(wrap(
+                        "Python 将以当前用户权限执行，无沙箱。仅运行可信笔记。",
+                        inner,
+                    ));
+                    lines.push("y 确认运行 · Esc 取消".into());
+                    *visible = inner >= 24 && lines.len() + 2 <= height as usize;
+                    if !*visible {
+                        lines = vec!["请放大终端或 Esc 取消".into()];
+                    }
+                    (" 确认运行 ".into(), lines)
+                }
+            }
+            Dialog::Running(_) => (" 运行中 ".into(), vec!["等待执行结束或超时…".into()]),
+            Dialog::Result {
+                text,
+                layout,
+                scroll,
+                page,
+                end,
+            } => {
+                if layout.as_ref().map(|(w, _)| *w) != Some(inner) {
+                    *layout = Some((inner, wrap(text, inner)));
+                }
+                let rows = &layout.as_ref().unwrap().1;
+                *page = height.saturating_sub(2).max(1) as usize;
+                *end = rows.len().saturating_sub(*page);
+                *scroll = (*scroll).min(*end);
+                (
+                    format!(
+                        " 运行结果 {}/{} · ↑↓ 滚动 · Esc 返回 ",
+                        *scroll + 1,
+                        *end + 1
+                    ),
+                    rows.iter().skip(*scroll).take(*page).cloned().collect(),
+                )
+            }
+        };
+        draw_popup(
+            frame,
+            self.prefs.theme.popup_bg,
+            width,
+            (lines.len() + 2) as u16,
+            &title,
+            lines.into_iter().map(Line::from).collect(),
+        );
+    }
+}
+
+fn format_report(report: RunReport) -> String {
+    let mut text = format!("{} · {} ms", report.status.as_str(), report.duration_ms);
+    if let Some(error) = report.error {
+        text.push_str(&format!("\n{error}"));
+    }
+    if let Some(path) = report.output_path {
+        let status = if report.output_written {
+            "已写入"
+        } else {
+            "未写入"
+        };
+        text.push_str(&format!("\n@output {status} {}", path.display()));
+    }
+    for (name, output) in [("stdout", report.stdout), ("stderr", report.stderr)] {
+        if !output.is_empty() {
+            text.push_str(&format!(
+                "\n── {name} ──\n{}",
+                output.trim_end_matches('\n')
+            ));
+        }
+    }
+    text
+}
+
+// Split long lines by display columns and keep terminal control bytes out of the frame.
+fn wrap(text: &str, width: usize) -> Vec<String> {
+    let mut rows = Vec::new();
+    for line in text.lines() {
+        let mut row = String::new();
+        let mut used = 0;
+        for ch in line.chars() {
+            let ch = if ch.is_control() { ' ' } else { ch };
+            let size = ch.width().unwrap_or(0);
+            if used + size > width && used > 0 {
+                rows.push(std::mem::take(&mut row));
+                used = 0;
+            }
+            row.push(ch);
+            used += size;
+        }
+        rows.push(row);
+    }
+    rows
+}

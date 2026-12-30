@@ -514,6 +514,7 @@ fn run_picker_loop(picker: &mut Picker) -> Result<(), NoteeError> {
             PickResult::Filed | PickResult::Skipped => crate::ui::TerminalAction::Quit,
             PickResult::StillRunning => crate::ui::TerminalAction::Continue,
         },
+        |picker| matches!(picker.mode, PickMode::Input).then_some(&mut picker.input),
         |_, _| {},
     )
 }

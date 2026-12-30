@@ -1083,15 +1083,7 @@ fn customized_picker_renders_help_and_theme_and_accepts_swapped_keys() {
     let mut term = Terminal::new(TestBackend::new(100, 20)).unwrap();
     term.draw(|f| picker.render(f)).unwrap();
     let buf = term.backend().buffer();
-    let mut text = String::new();
-    for row in buf.content().chunks(100) {
-        let mut x = 0;
-        while x < row.len() {
-            let symbol = row[x].symbol();
-            text.push_str(symbol);
-            x += width(symbol).max(1);
-        }
-    }
+    let text = screen_text(buf);
     assert!(text.contains("q 新建/添加工作区") && text.contains("a 退出"));
     assert!(buf
         .content()
@@ -1180,4 +1172,141 @@ fn search_empty_property_is_distinct_from_missing_property() {
     let hits = &app.search.as_ref().unwrap().hits;
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].rel_path, "a.md");
+}
+
+fn reader_app(text: &str) -> (tempfile::TempDir, App) {
+    let (dir, mut app) = make_app();
+    let path = app.root.join("c.md");
+    fs::write(&path, text).unwrap();
+    app.reader = Some(ReaderState::new(path, "C".into(), text.into()));
+    (dir, app)
+}
+
+fn run_frame(app: &mut App, cols: u16) -> String {
+    use ratatui::{backend::TestBackend, Terminal};
+    let mut term = Terminal::new(TestBackend::new(cols, 16)).unwrap();
+    term.draw(|f| app.render(f)).unwrap();
+    screen_text(term.backend().buffer())
+}
+
+fn screen_text(buf: &ratatui::buffer::Buffer) -> String {
+    let mut text = String::new();
+    for row in buf.content().chunks(buf.area.width as usize) {
+        let mut x = 0;
+        while x < row.len() {
+            let symbol = row[x].symbol();
+            text.push_str(symbol);
+            x += width(symbol).max(1);
+        }
+    }
+    text
+}
+
+fn wait_result(app: &mut App) -> String {
+    for _ in 0..200 {
+        let frame = run_frame(app, 95);
+        if frame.contains("运行结果") {
+            return frame;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("missing result");
+}
+
+#[test]
+fn reader_run_requires_visible_confirmation_and_checks_source() {
+    let (_dir, mut app) = reader_app("@py\nprint(1)\n@end\n");
+    let press = |app: &mut App, c| app.handle_key(key(KeyCode::Char(c)));
+    press(&mut app, 'R');
+    run_frame(&mut app, 16);
+    press(&mut app, 'y');
+    assert!(run_frame(&mut app, 95).contains("y 确认运行"));
+    app.handle_key(key(KeyCode::Esc));
+    assert!(app.reader.as_ref().unwrap().run.is_none());
+    press(&mut app, 'R');
+    run_frame(&mut app, 95);
+    fs::write(app.root.join("c.md"), "@py\nprint(2)\n@end\n").unwrap();
+    press(&mut app, 'y');
+    assert!(wait_result(&mut app).contains("笔记已变化"));
+    assert!(!app.root.join(".state/history.jsonl").exists());
+    app.handle_key(key(KeyCode::Esc));
+    assert!(app.reader.unwrap().text.contains("print(2)"));
+}
+
+#[test]
+fn reader_run_inputs_output_and_single_execution() {
+    let (_dir, mut app) = reader_app("@input name\n@input suffix=\"ok\"\n@output result.md\n@py\nprint(name, suffix)\nfor i in range(40): print(i)\n@end\n");
+    std::rc::Rc::get_mut(&mut app.prefs).unwrap().timeout = Some(2.);
+    app.handle_key(key(KeyCode::Char('R')));
+    app.handle_key(key(KeyCode::Enter));
+    assert!(run_frame(&mut app, 95).contains("必填"));
+    for c in "qy王".chars() {
+        app.handle_key(key(KeyCode::Char(c)));
+    }
+    app.handle_key(key(KeyCode::Enter));
+    app.handle_key(key(KeyCode::Char('!')));
+    app.handle_key(key(KeyCode::Enter));
+    assert!(run_frame(&mut app, 95).contains("写入或覆盖"));
+    for c in "yyRq".chars() {
+        app.handle_key(key(KeyCode::Char(c)));
+    }
+    assert!(wait_result(&mut app).contains("qy王 ok!"));
+    app.handle_key(key(KeyCode::Char('G')));
+    assert!(run_frame(&mut app, 95).contains("39"));
+    assert!(fs::read_to_string(app.root.join("result.md"))
+        .unwrap()
+        .starts_with("qy王 ok!"));
+    assert_eq!(
+        fs::read_to_string(app.root.join(".state/history.jsonl"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn reader_run_key_preserves_existing_bindings() {
+    let (_dir, mut app) = reader_app("@py\npass\n@end\n");
+    app.prefs = std::rc::Rc::new(toml::from_str("[keys]\nedit='R'").unwrap());
+    assert!(app.prefs.keys.run_key().is_none());
+    assert!(matches!(
+        app.handle_key(key(KeyCode::Char('R'))),
+        Action::Edit(_)
+    ));
+    app.prefs = std::rc::Rc::new(toml::from_str("[keys]\nedit='R'\nrun='o'").unwrap());
+    app.handle_key(key(KeyCode::Char('o')));
+    assert!(run_frame(&mut app, 95).contains("确认运行"));
+}
+
+#[test]
+fn reader_paste_never_targets_confirmation() {
+    let (_dir, mut app) = reader_app("@input who\n@py\nprint(who)\n@end\n");
+    assert!(app.paste_target().is_none());
+    app.handle_key(key(KeyCode::Char('R')));
+    app.paste_target().unwrap().push_str("abc yes");
+    assert!(!app.awaiting_run_prompt());
+    app.handle_key(key(KeyCode::Enter));
+    assert!(app.awaiting_run_prompt());
+    assert!(app.paste_target().is_none());
+    run_frame(&mut app, 95);
+    assert!(!app.awaiting_run_prompt());
+    assert!(app.paste_target().is_none());
+}
+
+#[test]
+fn paste_clears_stale_validation_errors() {
+    for action in ['/', 'c', 'n'] {
+        let (_dir, mut app) = make_app();
+        app.handle_key(key(KeyCode::Char(action)));
+        app.handle_key(key(KeyCode::Enter));
+        let message = |app: &App| match action {
+            '/' => app.search_input.as_ref().unwrap().message.clone(),
+            'c' => app.collection_input.as_ref().unwrap().message.clone(),
+            _ => app.note_input.as_ref().unwrap().message.clone(),
+        };
+        assert!(!message(&app).is_empty());
+        app.paste_target().unwrap().push_str("Alpha");
+        assert!(message(&app).is_empty());
+    }
 }

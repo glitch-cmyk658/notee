@@ -1,6 +1,6 @@
 //! Scheduled `@trigger` daemon, execution history and trigger listing.
 
-mod heartbeat;
+pub(crate) mod heartbeat;
 mod history;
 mod run;
 mod status;

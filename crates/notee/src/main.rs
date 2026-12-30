@@ -13,6 +13,7 @@ use serde::Serialize;
 use serde_json::json;
 
 mod daemon;
+mod doctor;
 mod highlight;
 mod links;
 mod lsp;
@@ -58,6 +59,8 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Command {
+    /// Diagnose the environment and workspaces without changing notes or caches
+    Doctor,
     /// Write a quick note in the current terminal, then file it into a collection
     Quick,
     /// Set a reminder in one line, list reminders, or cancel one
@@ -207,13 +210,17 @@ fn main() -> ExitCode {
                 true,
             );
         }
-        return match tui::run(root, None) {
+        return match tui::run(root, None, &cli.python, cli.timeout) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => fail("tui", &error, false),
         };
     };
     let direct = match command {
-        Command::Tui { cwd_file } => Some(("tui", tui::run(root, cwd_file.as_deref()))),
+        Command::Doctor => return doctor::run(root, &cli.python, cli.json),
+        Command::Tui { cwd_file } => Some((
+            "tui",
+            tui::run(root, cwd_file.as_deref(), &cli.python, cli.timeout),
+        )),
         Command::Quick => Some(("quick", quick::run_quick(root))),
         Command::Workspace { action } => {
             Some(("workspace", run_workspace(action.as_ref(), cli.json)))
@@ -392,6 +399,7 @@ fn execute(cli: &Cli) -> Result<Outcome, NoteeError> {
             })
         }
         Command::Tui { .. }
+        | Command::Doctor
         | Command::Quick
         | Command::Remind { .. }
         | Command::Workspace { .. }

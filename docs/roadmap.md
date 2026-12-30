@@ -7,7 +7,9 @@
 - **安装脚本**：[安装脚本](../install.sh) 已覆盖用户级/系统级、nvim 插件、systemd 用户服务、桌面菜单项与图标。已在 [KDE 与 GNOME 隔离会话](testing.md#kde-与-gnome-桌面实测)验证菜单项、终端启动、通知投递和用户服务。完整登录后仍需确认 Plasma 通知服务就绪时机与重登录自启动。
 - **用户配置文件 v1**：[全局与工作区配置](settings.md)已接入默认编辑器、执行超时、TUI 键位和配色、定时笔记通知策略及 Python 语言服务开关，与工作区登记表分开。不做内嵌脚本语言、插件系统或事件钩子。
 - **[TUI 结构化搜索](tui.md#按属性搜索)**：`/` 可组合关键词、标签、合集和自定义属性，也可单独筛选。
-- **其他编辑器兼容**：以 `notee lsp`（标准 stdio JSON-RPC）作为唯一兼容层，补「其他编辑器」文档与实测（语法高亮、断链高亮、`[[` 补全、`:ce`/`:ck` 等插件侧能力不提供）。
+- **[阅读器运行](tui.md#运行当前笔记)**：按 `R` 填写参数、确认执行并查看结果。
+- **[其他编辑器兼容](editors.md)**：已用 Helix 和 Emacs Eglot 实测 `notee lsp` 的诊断、补全、悬停和双链跳转。
+- **[环境与工作区自检](cli.md#环境与工作区自检)**：`notee doctor` 只读检查已登记库，可用 `--root` 限定单库。
 
 ## 版本与已完成迭代
 
@@ -40,11 +42,11 @@
 
 ## 以后（候选，未排期）
 
-- 重命名/移动时更新双链（仅作为用户确认的编辑器重构，不后台批改正文）；TUI 阅读器直接运行当前笔记；阅读视图内联渲染 `@query`/`@py` 结果；AI 接入（`notee mcp` 薄层或 `--json` 接口 + `AGENTS.md` 模板）；`notee export --html` 静态导出。
+- 重命名/移动时更新双链（仅作为用户确认的编辑器重构，不后台批改正文）；阅读视图内联渲染 `@query`/`@py` 结果；AI 接入（`notee mcp` 薄层或 `--json` 接口 + `AGENTS.md` 模板）；`notee export --html` 静态导出。
 - **按需渲染缓存**：打开带 `@py` 的笔记时按输入快照读取 `.state/rendered/` 结果；未变则显示上次结果和计算时间，变了标 stale 并手动重跑。不常驻依赖图、不接文件事件，先于推送式响应式评估；见 [analysis/reactive-links.md](analysis/reactive-links.md) §2.4。
 - **推送式响应式上下游联动（门槛后）**：仅当存在一个 `@query`/只读视图/按需缓存都替代不了、且必须提前算完的具体任务时再设计；默认只对显式声明依赖的下游生效，不做通用消息总线，文件事件只作为变更检测，批量外部写入默认不自动执行；见 [analysis/reactive-links.md](analysis/reactive-links.md) §1.2。
 - **双链绑定上下游依赖**：复用 `[[wikilink]]` 与反链索引，被链接笔记为上游、写链接笔记为下游（出链知道依赖谁，反链知道被谁依赖），不新增依赖清单；需划清知识链接与数据依赖的边界、处理循环依赖，并为 `@py` 提供链接上游的只读访问视图。
-- **其他候选方向**：`notee doctor`、属性驱动的今日/待办视图、LSP 快速修复、标题锚点级依赖；详见 [analysis/candidates.md](analysis/candidates.md)。
+- **其他候选方向**：属性驱动的今日/待办视图、LSP 快速修复、标题锚点级依赖；详见 [analysis/candidates.md](analysis/candidates.md)。
 - **响应式上下游联动 + 双链绑定依赖**的详细设计、边界与数据形态见 [analysis/reactive-links.md](analysis/reactive-links.md)。
 
 ## 更后面

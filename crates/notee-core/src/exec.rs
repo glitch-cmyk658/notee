@@ -300,7 +300,27 @@ pub fn inspect_note(note: &Path) -> Result<NoteInfo, NoteeError> {
 
 /// Compile and run a note's `@py` blocks once.
 pub fn run_note(note: &Path, opts: &RunOptions) -> Result<RunReport, NoteeError> {
-    let (note_abs, _source, doc) = read_note(note)?;
+    run_loaded(read_note(note)?, opts)
+}
+
+/// Run only the exact file and source reviewed in the reader. Execute the same
+/// parsed document we compare, even if a sync replaces the file afterwards.
+pub fn run_reviewed_note(
+    note: &Path,
+    source: &str,
+    opts: &RunOptions,
+) -> Result<RunReport, NoteeError> {
+    let loaded = read_note(note)?;
+    if loaded.0 != note || loaded.1 != source {
+        return Err(NoteeError::Invalid("笔记已变化，请重新核对后再运行".into()));
+    }
+    run_loaded(loaded, opts)
+}
+
+fn run_loaded(
+    (note_abs, _, doc): (PathBuf, String, Document),
+    opts: &RunOptions,
+) -> Result<RunReport, NoteeError> {
     let root_abs = fs::canonicalize(&opts.root).map_err(|source| NoteeError::Note {
         path: opts.root.display().to_string(),
         message: format!("cannot open vault root: {source}"),

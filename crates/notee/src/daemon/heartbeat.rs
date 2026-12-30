@@ -12,17 +12,17 @@ const HEARTBEAT_FILE: &str = "daemon.json";
 const HEARTBEAT_VERSION: u32 = 1;
 const LOCK_FILE: &str = "daemon.lock";
 /// A heartbeat older than this means the daemon is not running.
-pub(super) const HEARTBEAT_FRESH_MS: u64 = 120_000;
+pub(crate) const HEARTBEAT_FRESH_MS: u64 = 120_000;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub(super) struct DaemonHeartbeat {
+pub(crate) struct DaemonHeartbeat {
     #[serde(default = "heartbeat_version")]
     pub(super) version: u32,
     #[serde(default)]
     pub(super) pid: u32,
     /// Wall-clock liveness timestamp, refreshed before and after each tick.
     #[serde(default)]
-    pub(super) heartbeat_ms: u64,
+    pub(crate) heartbeat_ms: u64,
     /// Start time of the last fully evaluated tick. Used by a restarted daemon
     /// to catch up missed minutes only after this point.
     #[serde(default)]
@@ -33,11 +33,11 @@ fn heartbeat_version() -> u32 {
     HEARTBEAT_VERSION
 }
 
-pub(super) fn heartbeat_path(root: &Path) -> PathBuf {
+pub(crate) fn heartbeat_path(root: &Path) -> PathBuf {
     root.join(".state").join(HEARTBEAT_FILE)
 }
 
-fn lock_path(root: &Path) -> PathBuf {
+pub(crate) fn lock_path(root: &Path) -> PathBuf {
     let root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     root.join(".state").join(LOCK_FILE)
 }
@@ -71,7 +71,7 @@ pub(super) fn try_vault_lock(
     }
 }
 
-pub(super) fn read_heartbeat_at(path: &Path) -> Option<DaemonHeartbeat> {
+pub(crate) fn read_heartbeat_at(path: &Path) -> Option<DaemonHeartbeat> {
     let text = fs::read_to_string(path).ok()?;
     let beat: DaemonHeartbeat = serde_json::from_str(&text).ok()?;
     (beat.heartbeat_ms > 0 && beat.version <= HEARTBEAT_VERSION).then_some(beat)

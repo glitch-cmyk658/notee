@@ -14,6 +14,7 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [<command>]
   tui         打开工作区选择页 / 合集总览 / 只读阅读器（任意目录都能运行）
   run         编译并执行整篇笔记；--input KEY=VALUE 可重复；--notify 按 @trigger 的同一链路发桌面通知（不消耗 trigger 状态）
   check       解析并语法检查 @py 块，不执行
+  doctor      只读检查运行环境、配置、笔记、双链和定时任务
   triggers    列出 @trigger：状态、下次运行时间、笔记、表达式、上次运行结果，以及 daemon 是否在运行/监听
   history     查看最近的执行历史（默认聚合所有工作区；--limit N 默认 20）
   search      全文搜索笔记（默认搜所有登记工作区；--regex/--collection/--tag/--property/--limit）
@@ -23,7 +24,7 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [<command>]
 ```
 
 - `run`/`check` 的 `--root` 默认取笔记祖先里最近的 `.notee` 目录，否则取笔记所在目录；`run` 要求笔记在库内。
-- `lsp`：在 stdin/stdout 上跑 LSP（JSON-RPC 2.0，全量文档同步），给编辑器提供实时语法诊断（一次报全部 NoteE 指令解析错误）、`@` 指令与 `@property`/`@query` 参数补全、指令/双链 hover 和双链跳转定义；并代理 Python 语言服务器为 `@py ... @end` 块提供补全、hover、跳转定义与实时类型/语法诊断（和 NoteE 诊断合并显示，只发布映射回 `@py` 代码行的诊断）。库根取 `--root`/`NOTEE_ROOT`，否则取 LSP 客户端的 `rootUri`/`workspaceFolders`，或从打开的文件向上找 `.notee`。nvim 插件在库内打开笔记时自动用 `notee --root <库> lsp` 启动，一般不用手工运行。Python 服务器优先用 `NOTEE_PY_LSP`（空白分隔命令；空串=禁用），否则仅在全局 `lsp.python` 开启时（默认开启）在 PATH 与 `~/.local/bin` 里找 `basedpyright-langserver` / `pyright-langserver`；找不到时原有功能照常、只提示一次。
+- `lsp`：参见 [Helix 和 Emacs 配置](editors.md)。在 stdin/stdout 上跑 LSP（JSON-RPC 2.0，全量文档同步），给编辑器提供实时语法诊断（一次报全部 NoteE 指令解析错误）、`@` 指令与 `@property`/`@query` 参数补全、指令/双链 hover 和双链跳转定义；并代理 Python 语言服务器为 `@py ... @end` 块提供补全、hover、跳转定义与实时类型/语法诊断（和 NoteE 诊断合并显示，只发布映射回 `@py` 代码行的诊断）。库根取 `--root`/`NOTEE_ROOT`，否则取 LSP 客户端的 `rootUri`/`workspaceFolders`，或从打开的文件向上找 `.notee`。nvim 插件在库内打开笔记时自动用 `notee --root <库> lsp` 启动，一般不用手工运行。Python 服务器优先用 `NOTEE_PY_LSP`（空白分隔命令；空串=禁用），否则仅在全局 `lsp.python` 开启时（默认开启）在 PATH 与 `~/.local/bin` 里找 `basedpyright-langserver` / `pyright-langserver`；找不到时原有功能照常、只提示一次。
 - `remind` 是全局的（存在 `~/.local/state/notee/reminders.json`），不需要在笔记库里，也不受 `--root` 影响；详见 [daemon.md](daemon.md) 的「一行提醒」。
 - `triggers`/`history` **默认作用于所有已登记工作区**，不论 cwd 在哪（库内跑也不会缩窄）；`--root DIR`（或 `NOTEE_ROOT`）只作用于指定库。单库时保持原来的输出/JSON 形状；多库时人类输出按工作区分组/带路径前缀，JSON 顶层多出 `roots`，每条记录带 `root`。`daemon` 默认盯所有登记工作区，`--root`/`NOTEE_ROOT` 只盯单库。
 - `search QUERY...`：默认搜**所有已登记工作区**（`--root DIR`/`NOTEE_ROOT` 缩到单库）。字面模式按空白拆词、全部命中且不区分大小写；`--regex` 把整个查询当作一条不区分大小写的多行正则（`^`/`$` 匹配行首尾）。搜索范围包括文件名、标题、合集、标签、自定义属性 `key=value` 和正文原文；`--collection`/`--tag` 可重复（同标志内 OR，标志间 AND；`--collection ""` 匹配未收纳），`--property KEY=VALUE` 可重复（AND、精确匹配），`--limit N` 默认 50。人类输出是 grep 风格的 `绝对路径:行号: 片段`（只有标题/文件名/元数据命中且无正文行时显示 `路径: (匹配标题/文件名)`；无结果显示 `（没有匹配的笔记）`）；多工作区时先合并排序（匹配行数降序，再相对路径）再截断。
@@ -45,6 +46,21 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [<command>]
   - `remind --json`：add/list/cancel 形状见本文「命令契约」与 [history.md](history.md) §7.10（add 带 `action`/`reminder`/`daemon`，list 带 `daemon`/`reminders`，cancel 带 `action`/`id`/`reminder`）。
   - `workspace --json`：返回 `workspaces` 数组（`path`/`last_opened_ms`/`notes`/`collections`/`last_collection`/`valid`）。
   - `links --stdin-note NOTE`：从 stdin 读取当前笔记全文作为该笔记的 overlay（编辑器未保存 buffer），只影响本次输出，不写回文件或缓存。
+
+## 环境与工作区自检
+
+```sh
+notee doctor                       # 检查所有登记工作区
+notee --root ~/notes doctor        # 只查一个目录，无需登记
+notee doctor --json                # 给脚本或 AI 读取
+```
+
+默认读取工作区登记表和状态。指定 `--root` 或设置 `NOTEE_ROOT` 时跳过登记表，只检查指定库。自检直接解析 Markdown，不执行笔记、不写索引或状态、不启动 daemon，也不发送通知。
+
+- **环境**　检查全局配置、Python、Python 语言服务和通知工具。Unix 下用 `--python` 指定的解释器（默认 `python3`）执行 `-I -S --version`，用 `busctl` 查询通知服务是否已注册，两项各限时 2 秒。请使用可信的解释器和 PATH。服务可能按需启动，未注册仅作提示。
+- **每个库**　检查标记、超时配置、索引格式和版本、daemon 锁文件类型及心跳。心跳超过 120 秒或缺失且库内有定时任务时给出警告。锁文件存在本身不能证明 daemon 正在运行。逐项列出读取或解析失败的笔记、定时任务缺少默认值的输入、坏链、多义链接和缺失的标题。
+- **退出码**　配置损坏、指定目录不存在或无法加载库等错误返回 1。单篇笔记异常、链接问题、可选工具缺失等不会导致非零退出。命令用法错误仍返回 2。
+- **JSON**　单行对象含 `command`、`ok`、`errors`、`warnings`、`checks`。`errors` 和 `warnings` 分别为错误数和警告数，每条检查含 `root`（全局项为 `null`）、`name`、`level`（`ok`、`info`、`warning`、`error`）和 `message`。只有 `errors` 为 0 时 `ok` 才为真。报告可包含本机路径、链接与解析错误，分享前请检查内容。
 
 ## 5. CLI 契约（原 DESIGN §5）
 

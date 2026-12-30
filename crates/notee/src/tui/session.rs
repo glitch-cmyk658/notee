@@ -244,6 +244,17 @@ impl Session {
         }
     }
 
+    fn paste_target(&mut self) -> Option<&mut String> {
+        match self.active {
+            Active::Picker => {
+                let input = self.picker.as_mut()?.adding.as_mut()?;
+                input.message.clear();
+                Some(&mut input.path)
+            }
+            Active::Vault => self.vault.as_mut()?.paste_target(),
+        }
+    }
+
     pub(super) fn after_edit(&mut self, result: Result<(), String>) {
         let Some(app) = self.vault.as_mut() else {
             return;
@@ -260,13 +271,20 @@ pub(super) fn write_cwd_file(path: &Path, root: &Path) -> Result<(), NoteeError>
         .map_err(|source| NoteeError::io(path.display().to_string(), source))
 }
 
-pub fn run(root: Option<&Path>, cwd_file: Option<&Path>) -> Result<(), NoteeError> {
+pub fn run(
+    root: Option<&Path>,
+    cwd_file: Option<&Path>,
+    python: &str,
+    timeout: Option<f64>,
+) -> Result<(), NoteeError> {
     if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
         return Err(NoteeError::Invalid(
             "tui 需要在交互式终端里运行".to_string(),
         ));
     }
-    let settings = crate::settings::global()?;
+    let mut settings = crate::settings::global()?;
+    settings.tui.python = Some(python.to_owned());
+    settings.tui.timeout = timeout;
     let initial_root = initial_tui_root(root)?;
     let registry = Registry::load_default()?;
     let prefs = std::rc::Rc::new(settings.tui);
@@ -275,7 +293,15 @@ pub fn run(root: Option<&Path>, cwd_file: Option<&Path>) -> Result<(), NoteeErro
         &mut session,
         prefs.editor.as_deref(),
         |session, frame| session.render(frame),
-        |session, key| session.handle_key(key),
+        |session, key| {
+            let action = session.handle_key(key);
+            // Also discard queued keystrokes on terminals without bracketed paste.
+            if session.vault.as_ref().is_some_and(App::awaiting_run_prompt) {
+                crate::ui::drain_pending_input();
+            }
+            action
+        },
+        Session::paste_target,
         |session, result| session.after_edit(result),
     );
     session.finish();

@@ -52,6 +52,10 @@ impl Default for Lsp {
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Tui {
+    #[serde(skip)]
+    pub python: Option<String>,
+    #[serde(skip)]
+    pub timeout: Option<f64>,
     pub keys: appearance::Keys,
     pub theme: Theme,
     pub editor: Option<Vec<String>>,
@@ -170,7 +174,7 @@ impl Timeouts {
         Ok((timeouts, settings.daemon.notifications))
     }
 
-    fn from_global(settings: &Global) -> Result<Self, NoteeError> {
+    pub(crate) fn from_global(settings: &Global) -> Result<Self, NoteeError> {
         let seconds = settings.execution.timeout_secs.unwrap_or(30.0);
         duration(seconds, "settings.toml: execution.timeout_secs").map(Self::Default)
     }

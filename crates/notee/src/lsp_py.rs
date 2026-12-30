@@ -8,7 +8,7 @@
 //! positions, ranges, URIs and diagnostics between the two views.
 
 mod map;
-mod process;
+pub(crate) mod process;
 mod server;
 mod translate;
 mod virtual_doc;

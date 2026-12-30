@@ -9,6 +9,7 @@ use crate::highlight::{build_reader_layout, ReaderLayout};
 use crate::workspace::{Registry, WorkspaceEntry};
 
 mod app;
+mod execution;
 mod picker;
 mod render;
 mod search;
@@ -43,6 +44,7 @@ fn message_style(theme: crate::settings::Theme, kind: MessageKind) -> Style {
 }
 
 struct ReaderState {
+    run: Option<execution::Dialog>,
     path: PathBuf,
     title: String,
     text: String,
@@ -60,6 +62,7 @@ impl ReaderState {
             path,
             title,
             text,
+            run: None,
             occurrences,
             scroll: 0,
             layout: None,

@@ -225,6 +225,9 @@ impl App {
     }
 
     pub(super) fn handle_key(&mut self, key: KeyEvent) -> Action {
+        if self.reader.as_ref().is_some_and(|r| r.run.is_some()) {
+            return self.handle_run(key);
+        }
         if key.modifiers.contains(KeyModifiers::CONTROL) && matches!(key.code, KeyCode::Char('c')) {
             return Action::Quit;
         }
@@ -636,6 +639,10 @@ impl App {
 
     fn handle_reader_key(&mut self, key: KeyEvent) -> Action {
         match key.code {
+            KeyCode::Char('R') => {
+                self.start_run();
+                Action::None
+            }
             KeyCode::Char('q') | KeyCode::Esc => {
                 self.close_reader_to_list();
                 Action::None

@@ -135,6 +135,35 @@ impl Vault {
     /// `.state/vault-index.json` (validated by size + mtime + ctime); the cache
     /// is disposable and write failures are ignored.
     pub fn load(root: &Path) -> Result<Self, NoteeError> {
+        Self::load_inner(root, true)
+    }
+
+    /// Scan Markdown directly, ignoring the cache and never writing it.
+    pub fn load_read_only(root: &Path) -> Result<Self, NoteeError> {
+        Self::load_inner(root, false)
+    }
+
+    /// Missing caches are normal. Existing caches must decode at the current version.
+    pub fn check_cache(root: &Path) -> Result<bool, String> {
+        let path = index_cache_path(root);
+        match fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(e.to_string()),
+            Ok(meta) if !meta.is_file() => return Err("不是普通文件".into()),
+            _ => {}
+        }
+        let bytes = fs::read(path).map_err(|e| e.to_string())?;
+        let cache: IndexCache = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+        if cache.version != INDEX_CACHE_VERSION {
+            return Err(format!(
+                "版本 {}，预期 {INDEX_CACHE_VERSION}",
+                cache.version
+            ));
+        }
+        Ok(true)
+    }
+
+    fn load_inner(root: &Path, use_cache: bool) -> Result<Self, NoteeError> {
         let root_abs = fs::canonicalize(root)
             .map_err(|source| NoteeError::io(root.display().to_string(), source))?;
         let property_config = load_property_config(&root_abs)?;
@@ -142,7 +171,11 @@ impl Vault {
         collect_markdown_files(&root_abs, &root_abs, &mut files)?;
         files.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
 
-        let old = load_index_cache(&root_abs);
+        let old = if use_cache {
+            load_index_cache(&root_abs)
+        } else {
+            None
+        };
         let mut cache: HashMap<String, CachedNote> = old
             .as_ref()
             .map(|cache| {
@@ -156,7 +189,7 @@ impl Vault {
             .unwrap_or_default();
         let mut dirty = old.is_none();
         let mut notes = Vec::with_capacity(files.len());
-        let mut fresh = Vec::with_capacity(files.len());
+        let mut fresh = Vec::new();
         let mut warnings = Vec::new();
 
         for file in files {
@@ -200,7 +233,7 @@ impl Vault {
                 .as_ref()
                 .map_or(0, |stamp| u128::from(stamp.mtime_ns / 1_000_000));
             let record = record_from_doc(file.abs_path.clone(), file.rel_path, text, doc, mtime);
-            if let (Some(key), Some(stamp)) = (key, stamp) {
+            if let (true, Some(key), Some(stamp)) = (use_cache, key, stamp) {
                 fresh.push(CachedNote {
                     rel_path: key,
                     size: stamp.size,
@@ -220,7 +253,7 @@ impl Vault {
         if !cache.is_empty() {
             dirty = true;
         }
-        if dirty {
+        if use_cache && dirty {
             let cache = IndexCache {
                 version: INDEX_CACHE_VERSION,
                 notes: fresh,

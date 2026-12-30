@@ -15,7 +15,7 @@ use crate::ui::{accent_bold, draw_popup, fit, relative_to, shorten_home, width};
 use super::{message_style, scroll_into, App, MessageKind, Tab, CARD_HEIGHT};
 
 // The cursor is always at the end, including when revising long filters.
-fn search_line(query: &str, inner: usize) -> String {
+pub(super) fn search_line(query: &str, inner: usize) -> String {
     if width(query) + 3 <= inner {
         return format!("  {query}▏");
     }
@@ -141,6 +141,7 @@ impl App {
         self.body_height = chunks[1].height.max(1) as usize;
         if self.reader.is_some() {
             self.render_reader(frame, chunks[0], chunks[1], chunks[2], chunks[3]);
+            self.render_run(frame);
         } else if self.search.is_some() {
             self.render_search_results(frame, chunks[0], chunks[1], chunks[2], chunks[3]);
         } else {
@@ -723,10 +724,15 @@ impl App {
             status_area,
         );
         let help = format!(
-            "{}/{} 滚动 PgUp/PgDn 翻页 {} 编辑 {} 触发器 {} 工作区 {} 列表",
+            "{}/{} 滚动 PgUp/PgDn 翻页 {} 编辑 {}{} 触发器 {} 工作区 {} 列表",
             self.prefs.keys.get('j'),
             self.prefs.keys.get('k'),
             self.prefs.keys.get('e'),
+            self.prefs
+                .keys
+                .run_key()
+                .map(|key| format!("{key} 运行 "))
+                .unwrap_or_default(),
             self.prefs.keys.get('t'),
             self.prefs.keys.get('w'),
             self.prefs.keys.get('q')

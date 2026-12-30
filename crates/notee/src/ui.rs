@@ -7,7 +7,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crossterm::cursor::Show;
-use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::event::{
+    self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEvent, KeyEventKind,
+    KeyModifiers,
+};
 use crossterm::execute;
 use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
@@ -205,7 +208,11 @@ mod sigint {
 
 fn restore_terminal(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>) -> io::Result<()> {
     enable_raw_mode()?;
-    execute!(terminal.backend_mut(), EnterAlternateScreen)?;
+    execute!(
+        terminal.backend_mut(),
+        EnterAlternateScreen,
+        EnableBracketedPaste
+    )?;
     // `Terminal::clear` queries the cursor position (DSR) and can stall for two
     // seconds on terminals that do not answer. Resizing to the current area
     // clears the viewport and resets the back buffer, forcing a full redraw.
@@ -215,7 +222,7 @@ fn restore_terminal(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>) -> io
 
 /// Discard keys typed while the editor owned the terminal so they cannot
 /// trigger actions in the TUI after it resumes.
-fn drain_pending_input() {
+pub(crate) fn drain_pending_input() {
     while matches!(event::poll(Duration::ZERO), Ok(true)) {
         if event::read().is_err() {
             break;
@@ -232,7 +239,12 @@ fn run_editor(
     editor: Option<&[String]>,
 ) -> io::Result<Result<(), String>> {
     disable_raw_mode()?;
-    if let Err(error) = execute!(terminal.backend_mut(), LeaveAlternateScreen, Show) {
+    if let Err(error) = execute!(
+        terminal.backend_mut(),
+        DisableBracketedPaste,
+        LeaveAlternateScreen,
+        Show
+    ) {
         let _ = enable_raw_mode();
         return Err(error);
     }
@@ -291,24 +303,37 @@ pub fn run_terminal<S>(
     editor: Option<&[String]>,
     mut draw: impl FnMut(&mut S, &mut Frame),
     mut key: impl FnMut(&mut S, KeyEvent) -> TerminalAction,
+    mut paste_target: impl FnMut(&mut S) -> Option<&mut String>,
     mut on_edited: impl FnMut(&mut S, Result<(), String>),
 ) -> Result<(), NoteeError> {
     enable_raw_mode().map_err(|source| NoteeError::io("tty", source))?;
     let cleanup: TerminalCleanup = Arc::new(|| {
         let _ = disable_raw_mode();
-        let _ = execute!(io::stdout(), LeaveAlternateScreen, Show);
+        let _ = execute!(
+            io::stdout(),
+            DisableBracketedPaste,
+            LeaveAlternateScreen,
+            Show
+        );
     });
     let result = run_with_terminal_cleanup(cleanup, || -> io::Result<()> {
         let mut stdout = io::stdout();
-        execute!(stdout, EnterAlternateScreen)?;
+        execute!(stdout, EnterAlternateScreen, EnableBracketedPaste)?;
         let mut terminal = Terminal::new(CrosstermBackend::new(stdout))?;
         loop {
             terminal.draw(|frame| draw(state, frame))?;
             if !event::poll(Duration::from_millis(200))? {
                 continue;
             }
-            let Event::Key(event) = event::read()? else {
-                continue;
+            let event = match event::read()? {
+                Event::Key(key) => key,
+                Event::Paste(text) => {
+                    if let Some(target) = paste_target(state) {
+                        target.extend(text.chars().map(|c| if c.is_control() { ' ' } else { c }));
+                    }
+                    continue;
+                }
+                _ => continue,
             };
             if event.kind != KeyEventKind::Press {
                 continue;

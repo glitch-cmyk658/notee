@@ -76,6 +76,7 @@ notee run examples/tasks/board.md
 
 - **每天早上看待办**。在汇总笔记里单独写一行 `@trigger every day 08:00`，按[调度指南](docs/daemon.md)配置工作区和 daemon。桌面通知会显示输出的第一条非空行，比如“还有 2 项待办”。
 - **接着上次的工作做**。让 AI 把交接记录写成 Markdown，标上 `@property collection="交接"`。用 `@query notes = collection="交接" sort=-mtime` 取出最近修改的记录，再用 Python 打印标题。下次运行时，新记录就会出现在列表里。
+- **在阅读器里运行笔记**。按 [`R` 填写参数](docs/tui.md#运行当前笔记)，核对路径后按 `y` 运行，在弹窗里查看结果。Python 没有沙箱，只运行你信任的笔记。
 - **随手记下想法**。用 [`notee quick`](docs/tui.md) 在 Neovim 里写，退出时再选合集。之后用 `notee` 打开终端界面，按 `/` 全文搜索，也可以输入 [`status:todo` 按自定义属性筛选](docs/tui.md#按属性搜索)，或在 [Neovim](docs/nvim.md) 里用 `:NoteeSearch` 搜索、用 `[[双链]]` 跳转。
 
 ## Linux 安装与卸载
@@ -149,11 +150,12 @@ NoteE 里的 Python 以你当前用户权限运行，没有沙箱；`@output` �
 
 ```text
 notee                         # 打开 TUI（等同 notee tui）
-notee tui [--root DIR]        # 工作区选择页 / 合集总览 / 只读阅读器
+notee tui [--root DIR]        # 工作区选择页 / 合集总览 / 阅读器
 notee quick [--root DIR]      # 在当前终端用 nvim 写随手记，退出后选工作区与合集
 notee run <note.md> [--input KEY=VALUE ...] [--notify]
 notee check <note.md>         # 只做语法检查，不执行
 notee search QUERY... [--regex] [--collection NAME] [--tag TAG] [--property KEY=VALUE]
+notee doctor                  # 只读检查环境、工作区、双链和定时任务
 notee triggers                # @trigger 状态、下次运行与 daemon 心跳
 notee history [--limit N]     # 最近执行记录
 notee daemon                  # 常驻调度 @trigger；通常交给 systemd
@@ -172,6 +174,7 @@ notee lsp                     # stdio 语言服务器（nvim 插件自动启动�
 | [docs/cli.md](docs/cli.md) | 完整 CLI 参考、退出码、JSON 契约与内部机器接口 |
 | [docs/tui.md](docs/tui.md) | TUI、阅读器、全文搜索与 `notee quick` |
 | [docs/nvim.md](docs/nvim.md) | nvim 插件、宿主配置 API 与 `notee lsp` |
+| [docs/editors.md](docs/editors.md) | Helix 和 Emacs 的 LSP 配置与验证步骤 |
 | [docs/daemon.md](docs/daemon.md) | `@trigger`、daemon、执行历史与 `notee remind` |
 | [docs/roadmap.md](docs/roadmap.md) | 已完成版本、下一步、候选方向与明确不做 |
 | [docs/history.md](docs/history.md) | 逐次迭代与实现细节记录（原 DESIGN §7.1–§7.20） |

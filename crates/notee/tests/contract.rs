@@ -901,3 +901,140 @@ fn contract_search_json_shapes() {
     assert_keys(&error_obj["error"], ERROR_KEYS, "search regex error.error");
     assert_eq!(error_obj["error"]["kind"], "invalid");
 }
+
+fn doctor(home: &Path) -> Command {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_notee"));
+    c.args(["doctor", "--json"])
+        .env_remove("NOTEE_ROOT")
+        .env("XDG_CONFIG_HOME", home.join("cfg"))
+        .env("XDG_STATE_HOME", home.join("state"))
+        .env("NOTEE_PY_LSP", "")
+        .env("PATH", "");
+    c
+}
+
+#[test]
+fn doctor_warnings_are_read_only_and_nonfatal() {
+    let temp = tempdir().unwrap();
+    let root = temp.path().join("中文 vault");
+    write(&root.join(".notee"), "");
+    write(&root.join("task.md"),"# Task\n@input who\n@trigger every day 08:00\n[[missing]] [[task#absent]] [[dup]]\n@py\nraise RuntimeError()\n@end\n");
+    write(&root.join("a/dup.md"), "# A");
+    write(&root.join("b/dup.md"), "# B");
+    write(&root.join("bad.md"), "@input bad-name\n");
+    let mut cmd = doctor(temp.path());
+    cmd.arg("--root").arg(&root);
+    let out = cmd.output().unwrap();
+    let d = parse_json(&out);
+    assert!(out.status.success(), "{d}");
+    assert_keys(
+        &d,
+        &["command", "ok", "checks", "errors", "warnings"],
+        "doctor",
+    );
+    assert_array_keys(
+        &d["checks"],
+        &["root", "name", "level", "message"],
+        "checks",
+    );
+    assert_eq!(d["ok"], true);
+    assert_eq!(d["errors"], 0);
+    let checks = d["checks"].as_array().unwrap();
+    let warnings: Vec<_> = checks.iter().filter(|c| c["level"] == "warning").collect();
+    assert_eq!(d["warnings"], warnings.len());
+    for name in ["trigger", "daemon", "note", "python", "notify-send"] {
+        assert!(warnings.iter().any(|c| c["name"] == name), "{d}");
+    }
+    assert_eq!(
+        warnings.iter().filter(|c| c["name"] == "link").count(),
+        3,
+        "{d}"
+    );
+    assert!(!root.join(".state").exists());
+    let cache = root.join(".state/vault-index.json");
+    write(&cache, "broken");
+    write(
+        &root.join(".state/daemon.json"),
+        r#"{"heartbeat_ms":18446744073709551615}"#,
+    );
+    let d = parse_json(&cmd.output().unwrap());
+    assert!(d.to_string().contains("未来"));
+    assert!(d["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| c["name"] == "cache" && c["level"] == "warning"));
+    assert_eq!(fs::read_to_string(cache).unwrap(), "broken");
+    assert!(!root.join(".state/daemon.lock").exists());
+}
+
+#[test]
+fn doctor_reports_errors_and_continues_across_workspaces() {
+    let home = tempdir().unwrap();
+    let a = home.path().join("a");
+    let b = home.path().join("b");
+    write(&a.join(".notee.toml"), "[execution]\ntimeout_secs = -1");
+    write(&b.join("note.md"), "# B");
+    let cfg = home.path().join("cfg/notee/config.json");
+    write(&cfg, &json!({"workspaces":[a,b]}).to_string());
+    let mut cmd = doctor(home.path());
+    let out = cmd.output().unwrap();
+    let d = parse_json(&out);
+    assert_eq!(out.status.code(), Some(1), "{d}");
+    assert_eq!(d["errors"], 1);
+    assert_eq!(d["ok"], false);
+    assert!(d["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| c["name"] == "vault" && c["root"] == json!(b)));
+    assert!(!b.join(".notee").exists());
+    write(&cfg, r#"{"version":100}"#);
+    let out = cmd.output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(parse_json(&out)["errors"], 1);
+    assert!(cmd.env("NOTEE_ROOT", &b).output().unwrap().status.success());
+    write(&home.path().join("cfg/notee/settings.toml"), "invalid");
+    assert_eq!(cmd.output().unwrap().status.code(), Some(1));
+    assert!(!home.path().join("state").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_json_handles_non_utf8_root() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+    let home = tempdir().unwrap();
+    let root = home.path().join(OsStr::from_bytes(b"vault-\xff"));
+    write(&root.join(".notee"), "");
+    let out = doctor(home.path())
+        .arg("--root")
+        .arg(&root)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let d = parse_json(&out);
+    assert!(d["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| c["root"] == root.to_string_lossy().as_ref()));
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_rejects_special_property_files() {
+    use std::os::unix::fs::symlink;
+    let home = tempdir().unwrap();
+    symlink("/dev/null", home.path().join(".notee-properties.json")).unwrap();
+    let out = doctor(home.path())
+        .arg("--root")
+        .arg(home.path())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(parse_json(&out).to_string().contains("不是普通文件"));
+}

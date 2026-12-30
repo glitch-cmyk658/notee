@@ -26,8 +26,8 @@ pub use daemon::{
 };
 pub use error::NoteeError;
 pub use exec::{
-    check_note, inspect_note, read_note, resolve_root, run_note, CheckOptions, CheckReport,
-    InputSpec, NoteInfo, QuerySpec, RunOptions, RunReport, RunStatus,
+    check_note, inspect_note, read_note, resolve_root, run_note, run_reviewed_note, CheckOptions,
+    CheckReport, InputSpec, NoteInfo, QuerySpec, RunOptions, RunReport, RunStatus,
 };
 pub use history::{append_history, history_path, read_history, HistoryEntry, HISTORY_MAX_ENTRIES};
 pub use link_index::{

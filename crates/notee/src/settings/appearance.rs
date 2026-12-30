@@ -24,6 +24,7 @@ const ACTIONS: &[(&str, char)] = &[
     ("workspaces", 'w'),
     ("add_workspace", 'a'),
     ("quit", 'q'),
+    ("run", 'R'),
 ];
 
 #[derive(Default, Deserialize)]
@@ -36,6 +37,10 @@ impl TryFrom<BTreeMap<String, char>> for Keys {
         let mut used = BTreeMap::new();
         let mut bindings = BTreeMap::new();
         for &(action, default) in ACTIONS {
+            // Keep pre-run configurations valid when R already belongs to another action.
+            if action == "run" && !values.contains_key(action) && used.contains_key(&default) {
+                continue;
+            }
             let key = values.remove(action).unwrap_or(default);
             if key.is_whitespace() || key.width().unwrap_or(0) == 0 {
                 return Err(format!("tui.keys.{action}: expected a visible character"));
@@ -57,6 +62,15 @@ impl TryFrom<BTreeMap<String, char>> for Keys {
 impl Keys {
     pub fn get(&self, default: char) -> char {
         self.0.get(&default).copied().unwrap_or(default)
+    }
+
+    pub fn run_key(&self) -> Option<char> {
+        let key = self.get('R');
+        (!self
+            .0
+            .iter()
+            .any(|(&id, &binding)| id != 'R' && binding == key))
+        .then_some(key)
     }
 
     // Called only outside text input, after handling Ctrl+C.
