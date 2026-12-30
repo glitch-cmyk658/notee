@@ -77,6 +77,7 @@ notee run examples/tasks/board.md
 - **每天早上看待办**。在汇总笔记里单独写一行 `@trigger every day 08:00`，按[调度指南](docs/daemon.md)配置工作区和 daemon。桌面通知会显示输出的第一条非空行，比如“还有 2 项待办”。
 - **接着上次的工作做**。让 AI 把交接记录写成 Markdown，标上 `@property collection="交接"`。用 `@query notes = collection="交接" sort=-mtime` 取出最近修改的记录，再用 Python 打印标题。下次运行时，新记录就会出现在列表里。
 - **在阅读器里运行笔记**。按 [`R` 填写参数](docs/tui.md#运行当前笔记)，核对路径后按 `y` 运行，在弹窗里查看结果。Python 没有沙箱，只运行你信任的笔记。
+- **查看今天要做的事**。给笔记写上 `@property status="todo" due="2026-12-30"`。在合集列表按 `A` 查看逾期和今天到期的任务，按 `→` 查看[全部待办](docs/tui.md#今日与待办)。
 - **随手记下想法**。用 [`notee quick`](docs/tui.md) 在 Neovim 里写，退出时再选合集。之后用 `notee` 打开终端界面，按 `/` 全文搜索，也可以输入 [`status:todo` 按自定义属性筛选](docs/tui.md#按属性搜索)，或在 [Neovim](docs/nvim.md) 里用 `:NoteeSearch` 搜索、用 `[[双链]]` 跳转。
 
 ## Linux 安装与卸载

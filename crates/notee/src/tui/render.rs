@@ -383,12 +383,28 @@ impl App {
         status_area: Rect,
         footer: Rect,
     ) {
-        let header_line = tab_line(
-            self.prefs.theme,
-            &self.tabs,
-            self.tab,
-            header.width as usize,
-        );
+        let header_line = if self.agenda.is_some() {
+            self.update_agenda_date(super::agenda::today());
+            let view = self.agenda.as_ref().unwrap();
+            let tabs = if view.all {
+                "今日   [全部待办]"
+            } else {
+                "[今日]   全部待办"
+            };
+            Line::styled(
+                format!(" {tabs} · {} 项 · {}", self.visible.len(), view.today),
+                Style::default()
+                    .fg(self.prefs.theme.accent)
+                    .add_modifier(Modifier::BOLD),
+            )
+        } else {
+            tab_line(
+                self.prefs.theme,
+                &self.tabs,
+                self.tab,
+                header.width as usize,
+            )
+        };
         frame.render_widget(Paragraph::new(header_line), header);
 
         let width_px = body.width as usize;
@@ -402,7 +418,13 @@ impl App {
         let mut lines = Vec::new();
         if self.visible.is_empty() {
             lines.push(Line::from(""));
-            let hint = if self
+            let hint = if let Some(view) = &self.agenda {
+                if view.all {
+                    "  暂无待办 · @property status=\"todo\"".to_owned()
+                } else {
+                    "  没有逾期或今天到期的任务".to_owned()
+                }
+            } else if self
                 .tabs
                 .get(self.tab)
                 .is_some_and(|tab| tab.collection.is_some())
@@ -437,7 +459,11 @@ impl App {
                 } else {
                     Style::default()
                 };
-                let meta = note_meta(note, now);
+                let meta = if self.agenda.is_some() {
+                    String::new()
+                } else {
+                    note_meta(note, now)
+                };
                 let title = fit(&note.title, width_px.saturating_sub(2 + width(&meta) + 1));
                 let head = format!("{}{}  {}", if selected { "▶ " } else { "  " }, title, meta);
                 let head_style = if selected {
@@ -446,7 +472,10 @@ impl App {
                     Style::default().add_modifier(Modifier::BOLD)
                 };
                 lines.push(Line::from(Span::styled(fit(&head, width_px), head_style)));
-                let preview = format!("  {}", preview_for(&note.text, &note.title));
+                let preview = match &self.agenda {
+                    Some(view) => format!("  {}", view.meta(note)),
+                    None => format!("  {}", preview_for(&note.text, &note.title)),
+                };
                 lines.push(Line::from(Span::styled(
                     fit(&preview, width_px),
                     bg.fg(self.prefs.theme.secondary),
@@ -471,8 +500,20 @@ impl App {
             Paragraph::new(Line::from(Span::styled(fit(&text, width_px), style))),
             status_area,
         );
-        let help =
-            format!("{} 搜索 ←/→ 合集 {}/{} 选择 Enter 阅读 {} 编辑 {} 新建 {} 新合集 {} 触发器 {} 工作区 {} 退出", self.prefs.keys.get('/'), self.prefs.keys.get('j'), self.prefs.keys.get('k'), self.prefs.keys.get('e'), self.prefs.keys.get('n'), self.prefs.keys.get('c'), self.prefs.keys.get('t'), self.prefs.keys.get('w'), self.prefs.keys.get('q'));
+        let keys = &self.prefs.keys;
+        let help = if self.agenda.is_some() {
+            format!(
+                "←/→ 切换 ↑/↓ 选择 Enter 阅读 {} 编辑 {} 刷新 Esc 返回合集",
+                keys.get('e'),
+                keys.get('r')
+            )
+        } else {
+            let agenda = keys
+                .optional_key('A')
+                .map(|key| format!("{key} 今日/待办 "))
+                .unwrap_or_default();
+            format!("{} 搜索 {agenda}←/→ 合集 {}/{} 选择 Enter 阅读 {} 编辑 {} 新建 {} 新合集 {} 触发器 {} 工作区 {} 退出", self.prefs.keys.get('/'), self.prefs.keys.get('j'), self.prefs.keys.get('k'), self.prefs.keys.get('e'), self.prefs.keys.get('n'), self.prefs.keys.get('c'), self.prefs.keys.get('t'), self.prefs.keys.get('w'), self.prefs.keys.get('q'))
+        };
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 fit(&format!(" {help}"), width_px),
@@ -608,6 +649,15 @@ impl App {
     }
 
     pub(super) fn default_list_status(&self) -> String {
+        if let Some(view) = &self.agenda {
+            return self.warning_status().unwrap_or_else(|| {
+                if view.all {
+                    " 当前库 · 所有 todo 和 doing 笔记".into()
+                } else {
+                    " 当前库 · 已逾期和今天到期的待办".into()
+                }
+            });
+        }
         let name = self
             .tabs
             .get(self.tab)

@@ -24,6 +24,7 @@ impl App {
             parse_warnings,
             tabs: Vec::new(),
             tab: 0,
+            agenda: None,
             visible: Vec::new(),
             selected: 0,
             list_scroll: 0,
@@ -107,7 +108,7 @@ impl App {
             .unwrap_or(0);
     }
 
-    fn refresh_visible(&mut self, preserve: Option<&Path>) {
+    fn collection_indices(&self) -> Vec<usize> {
         let collection = self
             .tabs
             .get(self.tab)
@@ -126,7 +127,14 @@ impl App {
                 .cmp(&a.mtime_ms)
                 .then_with(|| a.rel_path.cmp(&b.rel_path))
         });
-        self.visible = indices;
+        indices
+    }
+
+    fn refresh_visible(&mut self, preserve: Option<&Path>) {
+        self.visible = match &self.agenda {
+            Some(view) => view.indices(self.vault.notes()),
+            None => self.collection_indices(),
+        };
         if let Some(path) = preserve {
             if let Some(pos) = self
                 .visible
@@ -224,6 +232,35 @@ impl App {
         }
     }
 
+    pub(super) fn update_agenda_date(&mut self, today: String) {
+        if let Some(view) = &mut self.agenda {
+            if view.today != today {
+                view.today = today;
+                let path = self.selected_note().map(|n| n.abs_path.clone());
+                self.refresh_visible(path.as_deref());
+            }
+        }
+    }
+
+    fn change_agenda(&mut self, close: bool) {
+        let mut preserve = None;
+        if close {
+            preserve = self.agenda.take().and_then(|view| view.return_to);
+        } else if let Some(view) = &mut self.agenda {
+            view.all = !view.all;
+        } else {
+            self.agenda = Some(super::agenda::Agenda {
+                today: super::agenda::today(),
+                all: false,
+                return_to: self.selected_note().map(|n| n.abs_path.clone()),
+            });
+        }
+        self.selected = 0;
+        self.list_scroll = 0;
+        self.refresh_visible(preserve.as_deref());
+        self.clear_status();
+    }
+
     pub(super) fn handle_key(&mut self, key: KeyEvent) -> Action {
         if self.reader.as_ref().is_some_and(|r| r.run.is_some()) {
             return self.handle_run(key);
@@ -270,7 +307,29 @@ impl App {
         if self.reader.is_some() {
             return self.handle_reader_key(key);
         }
+        if self.agenda.is_some() {
+            match key.code {
+                KeyCode::Esc | KeyCode::Char('q') => self.change_agenda(true),
+                KeyCode::Char('h' | 'l' | 'A')
+                | KeyCode::Left
+                | KeyCode::Right
+                | KeyCode::Tab
+                | KeyCode::BackTab => self.change_agenda(false),
+                KeyCode::Char('r') => self.reload_after_edit(),
+                KeyCode::Char('n' | 'c' | '/') => {}
+                _ => return self.handle_list_key(key),
+            }
+            return Action::None;
+        }
+        self.handle_list_key(key)
+    }
+
+    fn handle_list_key(&mut self, key: KeyEvent) -> Action {
         match key.code {
+            KeyCode::Char('A') => {
+                self.change_agenda(false);
+                Action::None
+            }
             KeyCode::Char('q') => Action::Quit,
             KeyCode::Char('j') | KeyCode::Down => {
                 self.move_selection(1);
@@ -792,7 +851,7 @@ impl App {
             .iter()
             .position(|note| note.abs_path == reader.path)
         {
-            if !self.visible.contains(&note_index) {
+            if self.agenda.is_none() && !self.visible.contains(&note_index) {
                 let collection =
                     note_collection(&self.vault.notes()[note_index]).map(str::to_owned);
                 if let Some(tab) = self

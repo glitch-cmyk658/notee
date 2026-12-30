@@ -25,6 +25,7 @@ const ACTIONS: &[(&str, char)] = &[
     ("add_workspace", 'a'),
     ("quit", 'q'),
     ("run", 'R'),
+    ("agenda", 'A'),
 ];
 
 #[derive(Default, Deserialize)]
@@ -37,8 +38,11 @@ impl TryFrom<BTreeMap<String, char>> for Keys {
         let mut used = BTreeMap::new();
         let mut bindings = BTreeMap::new();
         for &(action, default) in ACTIONS {
-            // Keep pre-run configurations valid when R already belongs to another action.
-            if action == "run" && !values.contains_key(action) && used.contains_key(&default) {
+            // Preserve existing bindings when adding new default keys.
+            if matches!(action, "run" | "agenda")
+                && !values.contains_key(action)
+                && used.contains_key(&default)
+            {
                 continue;
             }
             let key = values.remove(action).unwrap_or(default);
@@ -65,11 +69,15 @@ impl Keys {
     }
 
     pub fn run_key(&self) -> Option<char> {
-        let key = self.get('R');
+        self.optional_key('R')
+    }
+
+    pub fn optional_key(&self, default: char) -> Option<char> {
+        let key = self.get(default);
         (!self
             .0
             .iter()
-            .any(|(&id, &binding)| id != 'R' && binding == key))
+            .any(|(&id, &binding)| id != default && binding == key))
         .then_some(key)
     }
 

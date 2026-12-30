@@ -38,6 +38,7 @@ selected_bg = "#313244"
 | 上一个、下一个合集 | `prev_collection = "h"`、`next_collection = "l"` |
 | 上一页、下一页 | `page_up = "u"`、`page_down = "d"` |
 | 编辑、新建笔记、新建合集 | `edit = "e"`、`new_note = "n"`、`new_collection = "c"` |
+| [今日与待办](tui.md#今日与待办) | `agenda = "A"`（旧配置已占用 A 时保留原绑定，可另设入口键） |
 | [阅读器运行](tui.md#运行当前笔记) | `run = "R"`（已有其他动作占用 R 时保留旧绑定，需另设运行键） |
 | 搜索、触发器、刷新触发器 | `search = "/"`、`triggers = "t"`、`refresh = "r"` |
 | 切换、添加工作区 | `workspaces = "w"`、`add_workspace = "a"` |

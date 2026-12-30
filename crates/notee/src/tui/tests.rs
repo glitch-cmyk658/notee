@@ -1310,3 +1310,93 @@ fn paste_clears_stale_validation_errors() {
         assert!(message(&app).is_empty());
     }
 }
+
+#[test]
+fn agenda_filters_across_collections_and_rolls_over_at_midnight() {
+    let (_dir, mut app) = make_app();
+    for (title, props) in [
+        ("old", "status=todo due=2024-02-28"),
+        ("now", "status=doing due=2024-02-29 collection=work"),
+        ("next", "status=todo due=2024-03-01"),
+        ("invalid", "status=todo due=1900-02-29"),
+        ("missing", "status=todo"),
+        ("done", "status=done due=2024-02-28"),
+        ("other", "status=draft due=2024-02-28"),
+        ("plain", "due=2024-02-28"),
+    ] {
+        fs::write(
+            app.root.join(format!("{title}.md")),
+            format!("@property {props}\n# {title}\n"),
+        )
+        .unwrap();
+    }
+    app.reload_after_edit();
+    app.handle_key(key(KeyCode::Char('A')));
+    let titles = |a: &App| {
+        a.visible
+            .iter()
+            .map(|&i| a.vault.notes()[i].title.clone())
+            .collect::<Vec<_>>()
+    };
+    app.update_agenda_date("2024-02-29".into());
+    assert_eq!(titles(&app), ["old", "now"]);
+    app.handle_key(key(KeyCode::Down));
+    app.update_agenda_date("2024-03-01".into());
+    assert_eq!(titles(&app), ["old", "now", "next"]);
+    assert_eq!(app.selected_note().unwrap().title, "now");
+    app.handle_key(key(KeyCode::Right));
+    assert_eq!(titles(&app), ["old", "now", "next", "invalid", "missing"]);
+    let screen = run_frame(&mut app, 74);
+    assert!(screen.contains("全部待办"));
+    app.handle_key(key(KeyCode::Char('G')));
+    assert!(run_frame(&mut app, 74).contains("无日期"));
+    app.handle_key(key(KeyCode::Up));
+    assert!(run_frame(&mut app, 74).contains("日期无效"));
+}
+
+#[test]
+fn agenda_reader_edit_and_back_keep_original_collection() {
+    let (_dir, mut app) = make_app();
+    let path = app.root.join("task.md");
+    fs::write(
+        &path,
+        "@property collection=work status=todo due=2000-01-01\n# Task",
+    )
+    .unwrap();
+    app.reload_after_edit();
+    app.restore_collection(Some("概念"));
+    let original = app.selected_note().unwrap().abs_path.clone();
+    app.handle_key(key(KeyCode::Char('A')));
+    assert!(run_frame(&mut app, 66).contains("逾期"));
+    app.handle_key(key(KeyCode::Enter));
+    assert_eq!(app.reader.as_ref().unwrap().path, path);
+    assert!(matches!(app.handle_key(key(KeyCode::Char('e'))),Action::Edit(p) if p==path));
+    fs::write(
+        &path,
+        "@property collection=work status=done due=2000-01-01\n# Task",
+    )
+    .unwrap();
+    app.reload_after_edit();
+    app.handle_key(key(KeyCode::Esc));
+    assert!(app.visible.is_empty());
+    assert!(run_frame(&mut app, 66).contains("没有逾期"));
+    app.handle_key(key(KeyCode::Char('n')));
+    assert!(app.note_input.is_none());
+    app.handle_key(key(KeyCode::Esc));
+    assert_eq!(app.selected_note().unwrap().abs_path, original);
+}
+
+#[test]
+fn agenda_key_preserves_legacy_binding() {
+    let (_dir, mut app) = make_app();
+    app.prefs = std::rc::Rc::new(toml::from_str("[keys]\nedit='A'").unwrap());
+    assert!(!run_frame(&mut app, 100).contains("A 今日"));
+    assert!(matches!(
+        app.handle_key(key(KeyCode::Char('A'))),
+        Action::Edit(_)
+    ));
+    app.prefs = std::rc::Rc::new(toml::from_str("[keys]\nedit='A'\nagenda='x'").unwrap());
+    assert!(run_frame(&mut app, 100).contains("x 今日"));
+    app.handle_key(key(KeyCode::Char('x')));
+    assert!(app.agenda.is_some());
+}

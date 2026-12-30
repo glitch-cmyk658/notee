@@ -8,6 +8,7 @@ type Preferences = std::rc::Rc<crate::settings::Tui>;
 use crate::highlight::{build_reader_layout, ReaderLayout};
 use crate::workspace::{Registry, WorkspaceEntry};
 
+mod agenda;
 mod app;
 mod execution;
 mod picker;
@@ -170,6 +171,7 @@ struct App {
     parse_warnings: Vec<String>,
     tabs: Vec<Tab>,
     tab: usize,
+    agenda: Option<agenda::Agenda>,
     visible: Vec<usize>,
     selected: usize,
     list_scroll: usize,
