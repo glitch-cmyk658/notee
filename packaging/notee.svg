@@ -1,6 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
-  <rect x="3" y="3" width="58" height="58" rx="14" fill="#193348"/>
-  <path d="M16 14h24l9 9v27H16z" fill="#f4f3df"/>
-  <path d="M40 14v10h9" fill="#7ecdbc"/>
-  <path d="m23 28 7 6-7 6m10 0h9" fill="none" stroke="#13695f" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 416 416">
+  <title>NoteE</title>
+  <rect width="416" height="416" rx="88" fill="#fcf6ea"/>
+  <g fill="#1b191e">
+    <path d="M59 88C59 83 75 77 93 77C136 77 160 111 217 170V109C217 104 239 94 278 84C318 74 340 64 358 45V290Q347 312 323 325L151 118V296Q100 305 59 333Z"/>
+    <path d="M161 183L287 336Q218 338 161 371Z"/>
+  </g>
 </svg>

@@ -28,6 +28,16 @@ test ! -e "$prefix/$unit"
 test ! -e "$prefix/$plugin"
 cp examples/hello.md "$tmp/hello.md"
 "$prefix/bin/notee" check "$tmp/hello.md"
+icon="$prefix/share/icons/hicolor/scalable/apps/notee.svg"
+cmp packaging/notee.svg "$icon"
+mkdir "$tmp/mock"
+cat > "$tmp/mock/notify-send" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$@" > "$HOME/notification"
+EOF
+chmod +x "$tmp/mock/notify-send"
+PATH="$tmp/mock:$PATH" "$prefix/bin/notee" --root "$tmp" run "$tmp/hello.md" --notify >/dev/null
+grep -Fxq -- "--icon=$icon" "$HOME/notification"
 # Simulate a failed upgrade after the binary has been replaced.
 if (( EUID != 0 )); then
   mkdir -p "$prefix/share/systemd/user"

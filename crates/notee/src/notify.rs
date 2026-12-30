@@ -33,10 +33,22 @@ fn reminder_notification(text: &str, schedule: &str, late_minutes: u64) -> (Stri
 }
 
 fn notify_raw(summary: &str, body: &str) -> bool {
+    // Resolve the icon relative to the installed binary, including custom prefixes.
+    let icon = std::env::current_exe()
+        .ok()
+        .and_then(|exe| {
+            exe.parent()?
+                .parent()
+                .map(|prefix| prefix.join("share/icons/hicolor/scalable/apps/notee.svg"))
+        })
+        .filter(|path| path.is_file())
+        .unwrap_or_else(|| "dialog-information".into());
+    let mut icon_arg = std::ffi::OsString::from("--icon=");
+    icon_arg.push(icon);
     let mut command = Command::new("notify-send");
     command
         .arg("--app-name=NoteE")
-        .arg("--icon=dialog-information")
+        .arg(icon_arg)
         .arg("--")
         .arg(summary)
         .arg(body)

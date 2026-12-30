@@ -1,4 +1,4 @@
-# NoteE
+# <img src="packaging/notee.svg" width="40" height="40" align="absmiddle" alt=""> NoteE
 
 **让你的 Markdown 笔记自己干活。**
 
