@@ -11,6 +11,7 @@ use crate::workspace::{Registry, WorkspaceEntry};
 mod app;
 mod picker;
 mod render;
+mod search;
 mod session;
 #[cfg(test)]
 mod tests;

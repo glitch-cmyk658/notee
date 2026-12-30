@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use notee_core::vault::NoteRecord;
-use notee_core::{list_triggers, search_vault, NoteeError, SearchOptions, TriggerInfo, Vault};
+use notee_core::{list_triggers, NoteeError, TriggerInfo, Vault};
 
 use crate::note_file;
 use crate::ui::{edit_text, relative_to};
@@ -341,13 +341,7 @@ impl App {
                     self.search_input = Some(input);
                     return Action::None;
                 }
-                match search_vault(
-                    &self.vault,
-                    &SearchOptions {
-                        query: query.clone(),
-                        ..Default::default()
-                    },
-                ) {
+                match super::search::search(&self.vault, &query) {
                     Ok(hits) => {
                         self.search = Some(SearchState {
                             query,
@@ -358,7 +352,7 @@ impl App {
                         self.clear_status();
                     }
                     Err(error) => {
-                        input.message = error.to_string();
+                        input.message = error;
                         self.search_input = Some(input);
                     }
                 }
@@ -697,13 +691,7 @@ impl App {
         self.rebuild_tabs();
         self.refresh_visible(selected_path.as_deref());
         if let Some(query) = self.search.as_ref().map(|state| state.query.clone()) {
-            match search_vault(
-                &self.vault,
-                &SearchOptions {
-                    query,
-                    ..Default::default()
-                },
-            ) {
+            match super::search::search(&self.vault, &query) {
                 Ok(hits) => {
                     if let Some(search) = self.search.as_mut() {
                         search.hits = hits;

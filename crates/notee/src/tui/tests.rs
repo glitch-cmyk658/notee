@@ -1132,3 +1132,52 @@ fn reject_invalid_key_and_theme_overrides() {
         );
     }
 }
+
+#[test]
+fn structured_search_retries_and_reapplies_filters_after_edit() {
+    let (_dir, mut app) = make_app();
+    let path = app.root.join("a.md");
+    let note =
+        "@property collection=\"概念\" tag=\"工作\" project=\"NoteE\" owner=\"小 王\"\n# A\n正文\n";
+    fs::write(&path, note).unwrap();
+    app.reload_after_edit();
+    let query = r#"collection:概念 tag:工作 project:NoteE owner:"小 王""#;
+    type_chars(&mut app, "/");
+    type_chars(&mut app, query.trim_end_matches('"'));
+    app.handle_key(key(KeyCode::Enter));
+    assert!(app
+        .search_input
+        .as_ref()
+        .unwrap()
+        .message
+        .contains("双引号"));
+    type_chars(&mut app, "\"");
+    app.handle_key(key(KeyCode::Enter));
+    let state = app.search.as_ref().unwrap();
+    assert_eq!(state.hits.len(), 1);
+    assert_eq!(state.hits[0].title, "A");
+    app.handle_key(key(KeyCode::Enter));
+    assert_eq!(app.reader.as_ref().unwrap().pending_line, None);
+    assert_eq!(app.reader.as_ref().unwrap().scroll, 0);
+    app.handle_key(key(KeyCode::Esc));
+    type_chars(&mut app, "/ 正文");
+    app.handle_key(key(KeyCode::Enter));
+    assert_eq!(app.search.as_ref().unwrap().hits[0].matches[0].line, 3);
+    fs::write(&path, note.replace("NoteE", "Other")).unwrap();
+    app.reload_after_edit();
+    let state = app.search.as_ref().unwrap();
+    assert_eq!(state.query, format!("{query} 正文"));
+    assert!(state.hits.is_empty());
+}
+
+#[test]
+fn search_empty_property_is_distinct_from_missing_property() {
+    let (_dir, mut app) = make_app();
+    fs::write(app.root.join("a.md"), "@property owner=\"\"\n# A\n").unwrap();
+    app.reload_after_edit();
+    type_chars(&mut app, r#"/owner:"""#);
+    app.handle_key(key(KeyCode::Enter));
+    let hits = &app.search.as_ref().unwrap().hits;
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].rel_path, "a.md");
+}

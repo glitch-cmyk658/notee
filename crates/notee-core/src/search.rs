@@ -19,6 +19,7 @@ use crate::vault::{NoteRecord, Vault};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SearchOptions {
+    /// May be empty for a non-regex search with at least one metadata filter.
     pub query: String,
     /// Treat `query` as one regular expression instead of whitespace-split
     /// literal terms.
@@ -168,25 +169,35 @@ fn haystack(note: &NoteRecord) -> String {
 /// relative path; callers apply any result limit after merging workspaces.
 pub fn search_vault(vault: &Vault, options: &SearchOptions) -> Result<Vec<SearchHit>, NoteeError> {
     validate_options(options)?;
-    let matcher = Matcher::build(options)?;
+    let has_filters = !options.collections.is_empty()
+        || !options.tags.is_empty()
+        || !options.properties.is_empty();
+    let matcher = if has_filters && !options.regex && options.query.trim().is_empty() {
+        None
+    } else {
+        Some(Matcher::build(options)?)
+    };
     let mut hits: Vec<SearchHit> = Vec::new();
     for note in vault.notes() {
         if !matches_filters(note, options) {
             continue;
         }
-        if !matcher.matches(&haystack(note)) {
-            continue;
-        }
-        let matches: Vec<SearchMatch> = note
-            .text
-            .lines()
-            .enumerate()
-            .filter(|(_, line)| matcher.line_matches(line))
-            .map(|(idx, line)| SearchMatch {
-                line: idx + 1,
-                text: line.trim().to_string(),
-            })
-            .collect();
+        let matches = if let Some(matcher) = &matcher {
+            if !matcher.matches(&haystack(note)) {
+                continue;
+            }
+            note.text
+                .lines()
+                .enumerate()
+                .filter(|(_, line)| matcher.line_matches(line))
+                .map(|(idx, line)| SearchMatch {
+                    line: idx + 1,
+                    text: line.trim().to_string(),
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         hits.push(SearchHit {
             path: note.abs_path.to_string_lossy().into_owned(),
             rel_path: note.rel_path.to_string_lossy().into_owned(),
@@ -351,6 +362,25 @@ mod tests {
         )
         .unwrap();
         assert!(hits.is_empty());
+    }
+
+    #[test]
+    fn filters_alone_skip_line_matching_and_keep_path_order() {
+        let (_dir, vault) = vault_with_notes();
+        let mut options = SearchOptions {
+            tags: vec!["复习".into(), "期末".into()],
+            ..Default::default()
+        };
+        let hits = search_vault(&vault, &options).unwrap();
+        assert_eq!(
+            hits.iter()
+                .map(|hit| hit.title.as_str())
+                .collect::<Vec<_>>(),
+            ["Alpha", "Beta", "Gamma"]
+        );
+        assert!(hits.iter().all(|hit| hit.matches.is_empty()));
+        options.regex = true;
+        assert!(search_vault(&vault, &options).is_err());
     }
 
     #[test]

@@ -1,0 +1,119 @@
+use notee_core::{
+    is_reserved_property_key, is_valid_property_key, search_vault, SearchHit, SearchOptions, Vault,
+};
+
+pub(super) fn search(vault: &Vault, query: &str) -> Result<Vec<SearchHit>, String> {
+    search_vault(vault, &parse(query)?).map_err(|error| error.to_string())
+}
+
+// Consume one bare word or a double-quoted value, leaving the separator intact.
+fn word(input: &mut &str) -> Result<String, String> {
+    let Some(rest) = input.strip_prefix('"') else {
+        let end = input.find(char::is_whitespace).unwrap_or(input.len());
+        let (value, tail) = input.split_at(end);
+        *input = tail;
+        return Ok(value.into());
+    };
+    let mut value = String::new();
+    let mut chars = rest.chars();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '"' => {
+                *input = chars.as_str();
+                if !input.is_empty() && !input.starts_with(char::is_whitespace) {
+                    return Err("双引号后需要空格".into());
+                }
+                return Ok(value);
+            }
+            '\\' if chars.as_str().starts_with(['"', '\\']) => value.push(chars.next().unwrap()),
+            _ => value.push(ch),
+        }
+    }
+    Err("缺少结束双引号".into())
+}
+
+fn parse(mut input: &str) -> Result<SearchOptions, String> {
+    let mut options = SearchOptions::default();
+    let mut terms = Vec::new();
+    while !input.is_empty() {
+        input = input.trim_start();
+        if input.is_empty() {
+            break;
+        }
+        let token = input.split_whitespace().next().unwrap();
+        let filter = token.split_once(':').filter(|(key, value)| {
+            is_valid_property_key(key) && !value.starts_with("//") && !value.starts_with(':')
+        });
+        let Some((key, _)) = filter else {
+            let term = word(&mut input)?;
+            if term.trim().is_empty() {
+                return Err("搜索词不能为空".into());
+            }
+            terms.push(term);
+            continue;
+        };
+        input = &input[key.len() + 1..];
+        let quoted = input.starts_with('"');
+        let value = word(&mut input)?;
+        if value.is_empty() && (!quoted || key == "tag") {
+            return Err(format!("{key} 缺少筛选值"));
+        }
+        match key {
+            "tag" => options.tags.push(value),
+            "collection" => options.collections.push(value),
+            _ if is_reserved_property_key(key) => return Err(format!("{key} 是保留字段")),
+            _ => {
+                if options.properties.insert(key.into(), value).is_some() {
+                    return Err(format!("属性 {key} 重复"));
+                }
+            }
+        }
+    }
+    options.query = terms.join(" ");
+    Ok(options)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mixed_terms_and_filters() {
+        let opts =
+            parse(r#"计划 tag:甲 tag:乙 collection:"team A" owner:"小 王" project:NoteE 复盘"#)
+                .unwrap();
+        assert_eq!(opts.query, "计划 复盘");
+        assert_eq!(opts.tags, ["甲", "乙"]);
+        assert_eq!(opts.collections, ["team A"]);
+        assert_eq!(opts.properties["owner"], "小 王");
+        assert_eq!(opts.properties["project"], "NoteE");
+    }
+
+    #[test]
+    fn literals_and_escapes() {
+        let opts = parse(r#"12:30 https://example.org:90/a 说明:内容 "project:NoteE" std::fs owner:"a\"b\\c" collection:"""#).unwrap();
+        assert_eq!(
+            opts.query,
+            "12:30 https://example.org:90/a 说明:内容 project:NoteE std::fs"
+        );
+        assert_eq!(opts.properties["owner"], "a\"b\\c");
+        assert_eq!(opts.collections, [""]);
+        assert_eq!(parse(r#"owner:"""#).unwrap().properties["owner"], "");
+    }
+
+    #[test]
+    fn malformed_filters() {
+        for input in [
+            "tag:",
+            "tag: word",
+            "sort:1",
+            "project:a project:b",
+            "owner:\"a",
+            "\"a\"b",
+            "collection:",
+            "tag:\"\"",
+        ] {
+            assert!(parse(input).is_err(), "{input}");
+        }
+    }
+}

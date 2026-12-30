@@ -14,6 +14,21 @@ use crate::ui::{accent_bold, draw_popup, fit, relative_to, shorten_home, width};
 
 use super::{message_style, scroll_into, App, MessageKind, Tab, CARD_HEIGHT};
 
+// The cursor is always at the end, including when revising long filters.
+fn search_line(query: &str, inner: usize) -> String {
+    if width(query) + 3 <= inner {
+        return format!("  {query}▏");
+    }
+    let mut start = query.len();
+    for (idx, _) in query.char_indices().rev() {
+        if width(&query[idx..]) + 2 > inner {
+            break;
+        }
+        start = idx;
+    }
+    fit(&format!("…{}▏", &query[start..]), inner)
+}
+
 /// Render the collection tab bar. When the collections do not fit in
 /// `max_width` columns, keep the selected tab visible, scroll the neighbouring
 /// tabs around it and mark hidden sides with `…`. A single tab name wider than
@@ -154,18 +169,22 @@ impl App {
         let inner = width.saturating_sub(2) as usize;
         let mut lines = vec![
             Line::from(Span::styled(
-                " 搜索词：",
+                " 关键词或筛选条件：",
                 Style::default().fg(self.prefs.theme.secondary),
             )),
             Line::from(Span::styled(
-                fit(&format!("  {}▏", input.query), inner),
+                search_line(&input.query, inner),
                 accent_bold(self.prefs.theme.warning),
             )),
             Line::from(Span::styled(
-                fit(" 空格分隔多个词，需全部匹配；不区分大小写", inner),
+                fit(" 关键词全部匹配，忽略大小写 · 属性值精确匹配", inner),
                 Style::default().fg(self.prefs.theme.muted),
             )),
         ];
+        lines.push(Line::from(Span::styled(
+            fit(" 示例：tag:工作 collection:项目 status:todo 会议", inner),
+            Style::default().fg(self.prefs.theme.muted),
+        )));
         if !input.message.is_empty() {
             lines.push(Line::from(Span::styled(
                 fit(&format!(" {}", input.message), inner),
