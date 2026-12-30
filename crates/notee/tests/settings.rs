@@ -32,6 +32,8 @@ fn global_timeout_cli_override_and_invalid_settings_recovery() {
     for bad in [
         "[",
         "typo = 1",
+        "[daemon]\nnotifications = \"sometimes\"",
+        "[lsp]\npython = 1",
         "[tui]\neditor = []",
         "[execution]\ntimeout_secs = nan",
     ] {
@@ -89,4 +91,109 @@ fn workspace_settings_follow_note_and_daemon_isolates_invalid_workspace() {
     assert!(cli(&["check", "one/sub/n.md"]).status.success());
     assert_eq!(fs::read(&registry).unwrap(), before);
     assert!(home.join("one/.notee").is_file());
+}
+
+#[cfg(unix)]
+#[test]
+fn daemon_filters_only_notifications_even_with_explicit_timeout() {
+    use std::os::unix::fs::PermissionsExt;
+    for (policy, count) in [("all", 3), ("failures", 1), ("off", 0)] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        fs::create_dir(root.join("notee")).unwrap();
+        fs::write(
+            root.join("notee/settings.toml"),
+            format!("[daemon]\nnotifications = \"{policy}\""),
+        )
+        .unwrap();
+        let fake = root.join("notify-send");
+        fs::write(&fake, "#!/bin/sh\necho \"$4\" >> \"$HOME/sent\"\n").unwrap();
+        fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(root.join("sent"), "").unwrap();
+        for (title, body) in [
+            ("Reminder", ""),
+            ("Success", "@py\nprint(1)\n@end"),
+            ("Failure", "@py\nraise ValueError()\n@end"),
+        ] {
+            fs::write(
+                root.join(format!("{title}.md")),
+                format!("# {title}\n@trigger cron=\"* * * * *\"\n{body}\n"),
+            )
+            .unwrap();
+        }
+        let out = Command::new(env!("CARGO_BIN_EXE_notee"))
+            .env("HOME", root)
+            .env("XDG_CONFIG_HOME", root)
+            .env(
+                "PATH",
+                format!("{}:{}", root.display(), std::env::var("PATH").unwrap()),
+            )
+            .arg("--root")
+            .arg(root)
+            .args(["daemon", "--once", "--json", "--timeout", "5"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(json["fired"].as_array().unwrap().len(), 3, "{json}");
+        let sent = fs::read_to_string(root.join("sent")).unwrap();
+        assert_eq!(sent.lines().count(), count, "{policy}: {sent}");
+        if policy == "failures" {
+            assert_eq!(sent.trim(), "Failure");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "waits for the next real minute"]
+fn daemon_reloads_notifications_each_minute() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::{Duration, Instant};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::create_dir(root.join("notee")).unwrap();
+    let settings = root.join("notee/settings.toml");
+    fs::write(&settings, "[daemon]\nnotifications = \"off\"").unwrap();
+    fs::write(
+        root.join("test.md"),
+        "# Scheduled\n@trigger cron=\"* * * * *\"\n",
+    )
+    .unwrap();
+    let fake = root.join("notify-send");
+    fs::write(&fake, "#!/bin/sh\necho sent >> \"$HOME/log\"\n").unwrap();
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+    let events = root.join("events");
+    let log = root.join("log");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_notee"))
+        .env("HOME", root)
+        .env("XDG_CONFIG_HOME", root)
+        .env("XDG_STATE_HOME", root)
+        .env("PATH", root)
+        .arg("--root")
+        .arg(root)
+        .args(["daemon", "--json", "--timeout", "5"])
+        .stdout(fs::File::create(&events).unwrap())
+        .spawn()
+        .unwrap();
+    let mut changed = false;
+    let deadline = Instant::now() + Duration::from_secs(70);
+    while Instant::now() < deadline {
+        if log.exists() {
+            break;
+        }
+        if !changed && fs::read_to_string(&events).is_ok_and(|s| s.contains("\"event\":\"run\"")) {
+            // A run event is emitted after the notification decision.
+            if log.exists() {
+                break;
+            }
+            changed = fs::write(&settings, "[daemon]\nnotifications = \"all\"").is_ok();
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let _ = child.kill();
+    child.wait().unwrap();
+    assert!(changed, "expected a silent first run");
+    assert!(log.exists(), "no notification after enabling notifications");
 }

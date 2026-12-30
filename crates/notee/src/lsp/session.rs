@@ -9,7 +9,9 @@ use super::{Event, Server};
 use crate::lsp_rpc::read_message;
 
 pub fn run(root: Option<&Path>) -> Result<(), NoteeError> {
-    let mut server = Server::new(root.map(Path::to_path_buf));
+    let settings = crate::settings::global()?;
+    let py_enabled = settings.lsp.python || std::env::var_os(crate::lsp_py::PY_LSP_ENV).is_some();
+    let mut server = Server::new(root.map(Path::to_path_buf), py_enabled);
     let (tx, rx) = mpsc::channel::<Event>();
     let client_tx = tx.clone();
     thread::spawn(move || {

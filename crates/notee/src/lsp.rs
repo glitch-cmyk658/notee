@@ -99,6 +99,7 @@ struct Server {
     shutdown_requested: bool,
     event_tx: Option<Sender<Event>>,
     py: Option<PyServer>,
+    py_enabled: bool,
     py_status: PyStatus,
     py_warned: bool,
     py_root: Option<PathBuf>,

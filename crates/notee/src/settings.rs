@@ -17,7 +17,36 @@ const WORKSPACE_FILE: &str = ".notee.toml";
 #[serde(default, deny_unknown_fields)]
 pub struct Global {
     pub tui: Tui,
+    daemon: Daemon,
+    pub lsp: Lsp,
     execution: Execution,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Daemon {
+    notifications: Notifications,
+}
+
+#[derive(Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Notifications {
+    #[default]
+    All,
+    Failures,
+    Off,
+}
+
+#[derive(Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Lsp {
+    pub python: bool,
+}
+
+impl Default for Lsp {
+    fn default() -> Self {
+        Self { python: true }
+    }
 }
 
 #[derive(Default, Deserialize)]
@@ -128,7 +157,21 @@ impl Timeouts {
         if let Some(seconds) = explicit {
             return duration(seconds, "--timeout").map(Self::Explicit);
         }
-        let seconds = global()?.execution.timeout_secs.unwrap_or(30.0);
+        Self::from_global(&global()?)
+    }
+
+    // Read both options from one snapshot, even if --timeout pins the duration.
+    pub fn for_daemon(pinned: Option<Self>) -> Result<(Self, Notifications), NoteeError> {
+        let settings = global()?;
+        let timeouts = match pinned {
+            Some(value) => value,
+            None => Self::from_global(&settings)?,
+        };
+        Ok((timeouts, settings.daemon.notifications))
+    }
+
+    fn from_global(settings: &Global) -> Result<Self, NoteeError> {
+        let seconds = settings.execution.timeout_secs.unwrap_or(30.0);
         duration(seconds, "settings.toml: execution.timeout_secs").map(Self::Default)
     }
 

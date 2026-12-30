@@ -32,6 +32,9 @@ impl Server {
 
     pub(super) fn sync_py_doc(&mut self, uri: &str, path: &Path, text: &str) -> Vec<Value> {
         let mut extras = Vec::new();
+        if !self.py_enabled {
+            return extras;
+        }
         let virtual_doc = lsp_py::build_virtual(text);
         if virtual_doc.code_lines.is_empty() {
             if let Some(state) = self.py_docs.remove(uri) {

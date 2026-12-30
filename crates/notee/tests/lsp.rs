@@ -27,7 +27,9 @@ impl Client {
 
     fn start_with_env(root: Option<&Path>, envs: &[(&str, &str)]) -> Self {
         let mut command = Command::new(env!("CARGO_BIN_EXE_notee"));
+        command.env_remove("NOTEE_PY_LSP");
         if let Some(root) = root {
+            command.env("XDG_CONFIG_HOME", root.join("xdg"));
             command.arg("--root").arg(root);
         }
         for (key, value) in envs {
@@ -1147,6 +1149,8 @@ while True:
 "#;
     fs::write(&script, script_text).unwrap();
     let env_value = format!("python3 {}", script.display());
+    // An explicit command wins over the global switch.
+    disable_python(root);
     let mut client = Client::start_with_env(Some(root), &[("NOTEE_PY_LSP", &env_value)]);
     client.initialize(None);
     let uri = uri_of(root, "crash.md");
@@ -1351,5 +1355,46 @@ fn lsp_python_proxy_degrades_without_server() {
             .any(|message| message.get("method") == Some(&json!("window/showMessage"))),
         "warning should only be sent once"
     );
+    client.shutdown();
+}
+
+fn disable_python(root: &Path) {
+    let config = root.join("xdg/notee");
+    fs::create_dir_all(&config).unwrap();
+    fs::write(config.join("settings.toml"), "[lsp]\npython = false").unwrap();
+}
+
+#[test]
+fn disabled_python_preserves_notee_diagnostics_and_completion() {
+    let vault = setup_vault();
+    let root = vault.path();
+    disable_python(root);
+    let mut client = Client::start(Some(root));
+    client.initialize(None);
+    let uri = uri_of(root, "disabled.md");
+    let msg = client.open(
+        &uri,
+        1,
+        "@property collection=\"demo\"\n@py\nprint(1)\n@end\n@unknown thing\n",
+    );
+    assert!(!diagnostics_of(&msg).is_empty());
+    let completion = client.result(
+        "textDocument/completion",
+        json!({"textDocument":{"uri":uri}, "position":{"line":0,"character":10}}),
+    );
+    assert!(completion
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|item| item["label"] == "collection"));
+    let hover = client.result(
+        "textDocument/hover",
+        json!({"textDocument":{"uri":uri}, "position":{"line":2,"character":1}}),
+    );
+    assert_eq!(hover, Value::Null);
+    assert!(!client
+        .pending
+        .iter()
+        .any(|msg| msg["method"] == "window/showMessage"));
     client.shutdown();
 }

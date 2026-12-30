@@ -4,6 +4,12 @@
 
 ## 9. 测试
 
+常规检查覆盖定时笔记的三种通知策略。要验证常驻 daemon 在下一分钟重读策略，可单独运行以下测试。它使用临时工作区和模拟的 `notify-send`，最长等待 70 秒。
+
+```bash
+cargo test -p notee --test settings daemon_reloads_notifications_each_minute -- --ignored
+```
+
 当前 `cargo test --workspace` 覆盖：
 
 - 解析器：块/元数据/标题/查询/输入/触发器/输出的解析，引号与空格值及 `\"`/`\\`/`\n`/`\t` 转义，围栏代码块和 `\@` 转义，未知指令/未闭合块/非法 cron/非法输出路径等的行号报错；`parse_note_errors` 一次收集全部错误且严格/宽松解析行为不变。

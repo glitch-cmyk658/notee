@@ -114,7 +114,7 @@ notee run examples/tasks/board.md
 
 ## 用户配置
 
-用 `~/.config/notee/settings.toml` 设置 TUI 编辑器、快捷键、界面颜色和默认执行超时。耗时较长的报表库可以在库根的 `.notee.toml` 单独加长超时。两份文件均可省略，详见[配置示例与优先级](docs/settings.md)。
+用 `~/.config/notee/settings.toml` 设置 TUI 编辑器、快捷键、界面颜色、默认执行超时、定时笔记通知和 Python 语言服务开关。耗时较长的报表库可以在库根的 `.notee.toml` 单独加长超时。两份文件均可省略，详见[配置示例与优先级](docs/settings.md)。
 
 ## 安全模型
 

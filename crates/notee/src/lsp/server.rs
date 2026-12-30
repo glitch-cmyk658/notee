@@ -17,7 +17,7 @@ use crate::lsp_py::PyEvent;
 use crate::lsp_rpc::{write_message, Frame};
 
 impl Server {
-    pub(super) fn new(explicit_root: Option<PathBuf>) -> Self {
+    pub(super) fn new(explicit_root: Option<PathBuf>, py_enabled: bool) -> Self {
         let root = explicit_root.or_else(|| std::env::var_os("NOTEE_ROOT").map(PathBuf::from));
         let root = root.map(|root| fs::canonicalize(&root).unwrap_or(root));
         Self {
@@ -29,6 +29,7 @@ impl Server {
             shutdown_requested: false,
             event_tx: None,
             py: None,
+            py_enabled,
             py_status: PyStatus::Idle,
             py_warned: false,
             py_root: None,

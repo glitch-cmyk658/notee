@@ -11,7 +11,7 @@ use notee_core::{
 use serde_json::{json, Value};
 
 use crate::notify;
-use crate::settings::Timeouts;
+use crate::settings::{Notifications, Timeouts};
 use crate::ui::shorten_home;
 use crate::workspace::Scope;
 
@@ -22,11 +22,23 @@ use super::util::{
     emit_warning, fixed_root, prefixed_warning, scope_for_fixed, with_root, workspace_note,
 };
 
+fn notify_trigger(policy: Notifications, run: &TriggerRun) {
+    let send = match policy {
+        Notifications::All => true,
+        Notifications::Failures => run.report.as_ref().is_none_or(|report| !report.ok),
+        Notifications::Off => false,
+    };
+    if send {
+        notify::notify_fired(run);
+    }
+}
+
 enum VaultTick {
     Done {
         root: PathBuf,
         multi: bool,
         tick_now: u64,
+        notifications: Notifications,
         result: Result<TickReport, NoteeError>,
     },
 }
@@ -42,6 +54,7 @@ fn handle_vault_done(
         root,
         multi,
         tick_now,
+        notifications,
         result,
     } = done;
     in_flight.remove(&root);
@@ -53,7 +66,7 @@ fn handle_vault_done(
                 emit_warning(json_mode, &message, seen_warnings);
             }
             for run in &report.fired {
-                notify::notify_fired(run);
+                notify_trigger(notifications, run);
                 if json_mode {
                     let mut payload = fired_payload(run, multi.then_some(root.as_path()));
                     payload["event"] = json!("run");
@@ -92,8 +105,10 @@ pub fn run_daemon(
 ) -> Result<(), NoteeError> {
     let fixed = fixed_root(root)?;
 
+    // CLI errors are fatal. File errors must not prevent global reminders.
+    let pinned = timeout.map(|secs| Timeouts::load(Some(secs))).transpose()?;
     if once {
-        let timeouts = Timeouts::load(timeout)?;
+        let (timeouts, notifications) = Timeouts::for_daemon(pinned)?;
         let scope = scope_for_fixed(fixed.as_ref())?;
         let multi = scope.roots.len() != 1;
         let mut warnings = scope.warnings.clone();
@@ -120,7 +135,7 @@ pub fn run_daemon(
                         warnings.push(prefixed_warning(workspace_root, &warning, multi));
                     }
                     for run in report.fired {
-                        notify::notify_fired(&run);
+                        notify_trigger(notifications, &run);
                         fired.push((workspace_root.clone(), run));
                     }
                 }
@@ -181,8 +196,6 @@ pub fn run_daemon(
         return Ok(());
     }
 
-    // CLI errors are fatal. File errors must not prevent global reminders.
-    let pinned = timeout.map(|secs| Timeouts::load(Some(secs))).transpose()?;
     let (initial, initial_error) = match scope_for_fixed(fixed.as_ref()) {
         Ok(scope) => (scope, None),
         // Reminders are global and must keep working even if the workspace
@@ -318,7 +331,7 @@ pub fn run_daemon(
                 }
             }
             last_evaluated.retain(|root, _| scope.roots.contains(root));
-            let timeouts = match pinned.map_or_else(|| Timeouts::load(None), Ok) {
+            let (timeouts, notifications) = match Timeouts::for_daemon(pinned) {
                 Ok(value) => value,
                 Err(error) => {
                     emit_warning(json_mode, &error.to_string(), &mut seen_warnings);
@@ -372,6 +385,7 @@ pub fn run_daemon(
                         root: thread_root,
                         multi,
                         tick_now: now,
+                        notifications,
                         result,
                     });
                 });
