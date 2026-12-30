@@ -13,6 +13,7 @@ use serde::Serialize;
 use serde_json::json;
 
 mod daemon;
+mod demo;
 mod doctor;
 mod highlight;
 mod links;
@@ -59,6 +60,8 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Command {
+    /// Create ./notee-demo/ and run its built-in Python task board once
+    Demo,
     /// Diagnose the environment and workspaces without changing notes or caches
     Doctor,
     /// Write a quick note in the current terminal, then file it into a collection
@@ -182,6 +185,26 @@ struct Outcome {
     error: Option<String>,
 }
 
+impl Outcome {
+    fn from_run(command: &'static str, note: &Path, report: notee_core::RunReport) -> Self {
+        Self {
+            ok: report.ok,
+            command,
+            note: note.display().to_string(),
+            blocks: report.blocks,
+            stdout: report.stdout,
+            stderr: report.stderr,
+            exit_code: report.exit_code,
+            duration_ms: report.duration_ms,
+            state_path: Some(report.state_path.display().to_string()),
+            output_path: report.output_path.map(|path| path.display().to_string()),
+            output_written: Some(report.output_written),
+            inputs: Some(report.inputs),
+            error: report.error,
+        }
+    }
+}
+
 fn fail(command: &str, error: &NoteeError, json_mode: bool) -> ExitCode {
     if json_mode {
         let payload = json!({
@@ -271,6 +294,7 @@ fn main() -> ExitCode {
         };
     }
     let name = match command {
+        Command::Demo => "demo",
         Command::Check { .. } => "check",
         Command::Run { .. } => "run",
         _ => unreachable!("direct commands are handled before execute"),
@@ -284,6 +308,9 @@ fn main() -> ExitCode {
                 );
             } else {
                 print_human(&outcome);
+                if matches!(command, Command::Demo) {
+                    demo::guidance(outcome.ok);
+                }
             }
             if outcome.ok {
                 ExitCode::SUCCESS
@@ -302,6 +329,7 @@ fn execute(cli: &Cli) -> Result<Outcome, NoteeError> {
         unreachable!("bare `notee` is handled in main");
     };
     match command {
+        Command::Demo => demo::run(cli, timeouts),
         Command::Check { note } => {
             let (root, note_abs) = resolve_root(note, cli.root.as_deref())?;
             let timeout = timeouts.for_root(&root)?;
@@ -382,21 +410,7 @@ fn execute(cli: &Cli) -> Result<Outcome, NoteeError> {
             if let Some(meta) = &notify_meta {
                 send_manual_notification(&note_abs, meta, Some(report.clone()), None);
             }
-            Ok(Outcome {
-                ok: report.ok,
-                command: "run",
-                note: note_abs.display().to_string(),
-                blocks: report.blocks,
-                stdout: report.stdout,
-                stderr: report.stderr,
-                exit_code: report.exit_code,
-                duration_ms: report.duration_ms,
-                state_path: Some(report.state_path.display().to_string()),
-                output_path: report.output_path.map(|path| path.display().to_string()),
-                output_written: Some(report.output_written),
-                inputs: Some(report.inputs),
-                error: report.error,
-            })
+            Ok(Outcome::from_run("run", &note_abs, report))
         }
         Command::Tui { .. }
         | Command::Doctor

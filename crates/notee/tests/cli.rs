@@ -12,6 +12,14 @@ fn write(path: &Path, content: &str) {
     fs::write(path, content).unwrap();
 }
 
+// A developer may have installed the logo under target/share for local use.
+#[cfg(unix)]
+fn without_installed_icon(bin_dir: &Path) -> std::path::PathBuf {
+    let exe = bin_dir.join("notee");
+    fs::copy(env!("CARGO_BIN_EXE_notee"), &exe).unwrap();
+    exe
+}
+
 fn run_notee(root: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_notee"))
         .arg("--root")
@@ -498,6 +506,7 @@ fn cli_daemon_notifies_every_triggered_note() {
 
     let bin_dir = dir.path().join("bin");
     fs::create_dir_all(&bin_dir).unwrap();
+    let standalone = without_installed_icon(&bin_dir);
     let fake = bin_dir.join("notify-send");
     fs::write(
         &fake,
@@ -511,7 +520,7 @@ fn cli_daemon_notifies_every_triggered_note() {
         bin_dir.display(),
         std::env::var("PATH").unwrap_or_default()
     );
-    let output = Command::new(env!("CARGO_BIN_EXE_notee"))
+    let output = Command::new(&standalone)
         .arg("--root")
         .arg(root)
         .args(["--json", "daemon", "--once"])
@@ -1667,6 +1676,7 @@ fn cli_run_notify_uses_desktop_notification_without_consuming_triggers() {
     write(&note, "# 去看一下电路实验吧\n@trigger at 17:00\n");
     let bin_dir = dir.path().join("bin");
     fs::create_dir_all(&bin_dir).unwrap();
+    let standalone = without_installed_icon(&bin_dir);
     let fake = bin_dir.join("notify-send");
     fs::write(
         &fake,
@@ -1680,7 +1690,7 @@ fn cli_run_notify_uses_desktop_notification_without_consuming_triggers() {
         bin_dir.display(),
         std::env::var("PATH").unwrap_or_default()
     );
-    let output = Command::new(env!("CARGO_BIN_EXE_notee"))
+    let output = Command::new(&standalone)
         .arg("--root")
         .arg(root)
         .args(["run", note.to_str().unwrap(), "--notify"])
@@ -2361,6 +2371,7 @@ fn cli_remind_daemon_notifies_catches_up_and_does_not_repeat() {
     fs::create_dir_all(&cwd).unwrap();
     let bin_dir = base.join("bin");
     fs::create_dir_all(&bin_dir).unwrap();
+    let standalone = without_installed_icon(&bin_dir);
     let fake = bin_dir.join("notify-send");
     fs::write(
         &fake,
@@ -2408,7 +2419,7 @@ fn cli_remind_daemon_notifies_catches_up_and_does_not_repeat() {
     write(&reminders_path, &serde_json::to_string(&store).unwrap());
 
     let spawn_daemon = |json: bool| {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_notee"));
+        let mut command = Command::new(&standalone);
         if json {
             command.arg("--json");
         }

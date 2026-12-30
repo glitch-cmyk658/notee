@@ -1,4 +1,4 @@
-"""Linux source installer. All managed paths are relative to one prefix."""
+"""Linux source and binary installer. All managed paths are relative to one prefix."""
 import argparse
 import fcntl
 import hashlib
@@ -164,6 +164,8 @@ def main():
     if not args.dry_run and not args.uninstall:
         # A development symlink can point directly into the Cargo build tree.
         read_file(destination(prefix, BIN))
+        if not args.binary and not (ROOT / "Cargo.toml").exists():
+            args.binary = ROOT / BIN
         if not args.binary:
             if os.geteuid() == 0:
                 raise ValueError("请用普通用户构建，或用 --binary 指定编译好的文件")

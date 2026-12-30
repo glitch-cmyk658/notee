@@ -9,6 +9,7 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [<command>]
 
 不带子命令直接运行 `notee` 会打开 TUI（等同于 `notee tui`）。常用命令：
 
+  demo        新建 ./notee-demo/ 并用 Python 运行内置任务看板
   quick       在当前终端用 nvim 写随手记；退出后选工作区（--root 时跳过）再选合集
   remind      一行设提醒/查提醒/取消提醒：notee remind 17:00 吃药；daily 08:00 吃药；tomorrow 09:30 交作业；remind；remind cancel 3
   tui         打开工作区选择页 / 合集总览 / 只读阅读器（任意目录都能运行）
@@ -23,6 +24,7 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [<command>]
   lsp         在 stdio 上运行语言服务器（nvim 插件自动启动）：实时语法诊断、hover、补全、双链跳转、@py Python 代理
 ```
 
+- `demo` 在当前目录新建 `notee-demo/`，写入 `.notee` 标记和四篇 Markdown，运行内置的 `board.md`，结果保存在示例库的 `.state/`。不登记工作区，忽略 `NOTEE_ROOT`，不接受 `--root`。支持 `--python`、`--timeout` 和 `--json`（与 `run` 同结构，`command` 为 `demo`）。已有同名路径时返回 1，不覆盖、不执行。Python 启动失败会保留示例，解决问题并核对代码后可用 `notee run notee-demo/board.md` 重跑。
 - `run`/`check` 的 `--root` 默认取笔记祖先里最近的 `.notee` 目录，否则取笔记所在目录；`run` 要求笔记在库内。
 - `lsp`：参见 [Helix 和 Emacs 配置](editors.md)。在 stdin/stdout 上跑 LSP（JSON-RPC 2.0，全量文档同步），给编辑器提供实时语法诊断（一次报全部 NoteE 指令解析错误）、`@` 指令与 `@property`/`@query` 参数补全、指令/双链 hover 和双链跳转定义；并代理 Python 语言服务器为 `@py ... @end` 块提供补全、hover、跳转定义与实时类型/语法诊断（和 NoteE 诊断合并显示，只发布映射回 `@py` 代码行的诊断）。库根取 `--root`/`NOTEE_ROOT`，否则取 LSP 客户端的 `rootUri`/`workspaceFolders`，或从打开的文件向上找 `.notee`。nvim 插件在库内打开笔记时自动用 `notee --root <库> lsp` 启动，一般不用手工运行。Python 服务器优先用 `NOTEE_PY_LSP`（空白分隔命令；空串=禁用），否则仅在全局 `lsp.python` 开启时（默认开启）在 PATH 与 `~/.local/bin` 里找 `basedpyright-langserver` / `pyright-langserver`；找不到时原有功能照常、只提示一次。
 - `remind` 是全局的（存在 `~/.local/state/notee/reminders.json`），不需要在笔记库里，也不受 `--root` 影响；详见 [daemon.md](daemon.md) 的「一行提醒」。

@@ -38,6 +38,8 @@ NoteE 是一个面向 Linux 的本地 Markdown 笔记工具。你可以用任何
 
 ![在终端写下任务，运行 NoteE 汇总两项待办，将其中一项标为完成后再次运行，清单只剩一项。](docs/assets/tasks.gif)
 
+Linux x86_64 用户可先查看[预编译安装包](#预编译安装包)。如果还没有发布对应版本，请按下面的源码方式安装。
+
 在 Linux 上准备好 Git、Bash、Rust stable 和 Python 3.9+。下面的命令会从源码构建并安装到 `~/.local`，无需 sudo，也不会启动后台服务。
 
 > **只运行你信任的笔记。** Python 以当前用户权限执行，没有沙箱。`check` 只检查语法，无法判断代码是否安全。启用定时任务前请阅读[安全模型](#安全模型)。
@@ -47,15 +49,19 @@ git clone https://github.com/glitch-cmyk658/notee.git
 cd notee
 ./install.sh
 export PATH="$HOME/.local/bin:$PATH"
-notee check examples/tasks/board.md
-notee run examples/tasks/board.md
+cd ..
+notee demo
 ```
 
-只想试跑？在仓库根目录执行 `cargo run --locked -p notee -- run examples/tasks/board.md` 即可，无需安装。
+`notee demo` 会在当前目录新建 `notee-demo/`，写入三篇任务笔记和一篇看板，立即用 Python 运行[内置看板](examples/tasks/board.md)。你会看到两项待办。示例库不会登记到工作区，也不会启动后台服务。建议在个人笔记库外试用。
+
+已有同名文件或目录时，命令会停止，保留你的修改。要再看结果，请确认看板代码可信后运行 `notee run notee-demo/board.md`。
+
+只想试跑？在仓库根目录执行 `cargo run --locked -p notee -- demo` 即可，无需安装。
 
 ### 完成一项任务
 
-打开 [`examples/tasks/demo.md`](examples/tasks/demo.md)，你会看到：
+打开 [`notee-demo/demo.md`](examples/tasks/demo.md)，你会看到：
 
 ```markdown
 # 录制演示
@@ -63,7 +69,7 @@ notee run examples/tasks/board.md
 @property collection="任务" status="todo" priority="3"
 ```
 
-把 `status="todo"` 改成 `status="done"`，保存后再运行 `notee run examples/tasks/board.md`。
+把 `status="todo"` 改成 `status="done"`，保存后再运行 `notee run notee-demo/board.md`。
 
 ```text
 还有 1 项待办
@@ -82,7 +88,31 @@ notee run examples/tasks/board.md
 
 ## Linux 安装与卸载
 
-在可信的源码目录中以普通用户运行，需要 Bash、Python 3.9+ 和 Rust stable。默认安装到 `~/.local`，包含 `bin/notee`、桌面菜单入口（在终端打开 TUI）和图标。请确保 `~/.local/bin` 在 PATH 中。以下示例按需选择。
+### 预编译安装包
+
+从 [GitHub Releases](https://github.com/glitch-cmyk658/notee/releases) 下载同一版本的 `linux-x86_64.tar.gz` 和 `.tar.gz.sha256` 两个附件，放在空目录里。适用于 Linux x86_64（在 Ubuntu 24.04 上构建，使用 glibc），需要 Bash 和 Python 3.9+，无需 Rust。旧系统或其他架构请从源码安装。
+
+以下以 `v0.1.0` 为例，按下载的版本修改第一行。校验失败请停止安装。校验和能检查下载是否损坏，请同时确认文件来自官方仓库。
+
+```bash
+pkg=notee-v0.1.0-linux-x86_64
+sha256sum -c "$pkg.tar.gz.sha256" &&
+  tar -xzf "$pkg.tar.gz" &&
+  cd "$pkg" &&
+  ./install.sh
+```
+
+安装成功后，回到解压目录的上一级，运行[快速开始](#快速开始)里的演示。请先阅读[内置看板](examples/tasks/board.md)，只运行可信代码。
+
+```bash
+export PATH="$HOME/.local/bin:$PATH"
+cd ..
+notee demo
+```
+
+### 安装选项
+
+在可信的源码目录或解压目录中以普通用户运行。源码构建另需 Rust stable。默认安装到 `~/.local`，包含 `bin/notee`、桌面菜单入口（在终端打开 TUI）和图标。请确保 `~/.local/bin` 在 PATH 中。以下示例按需选择。
 
 ```bash
 ./install.sh --dry-run           # 预览并检查冲突，不构建、不写文件
