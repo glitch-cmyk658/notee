@@ -26,5 +26,9 @@ build() {
 
 check() {
   cd "$_root"
-  cargo test --frozen --release --target-dir target --workspace
+  # The v0.1.1 scheduler tests can otherwise send real desktop notifications.
+  local mock_bin
+  mock_bin=$(mktemp -d "$srcdir/mock-bin.XXXXXXXX")
+  ln -s /usr/bin/true "$mock_bin/notify-send"
+  PATH="$mock_bin:$PATH" cargo test --frozen --release --target-dir target --workspace
 }

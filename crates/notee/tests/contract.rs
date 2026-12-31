@@ -3,6 +3,8 @@
 //! These tests pin exact top-level and nested key sets for every `--json`
 //! command, including both execution-result and pre-execution error shapes.
 
+mod common;
+
 use std::fs;
 use std::io::Write;
 use std::path::Path;
@@ -564,7 +566,7 @@ fn contract_history_triggers_and_daemon() {
         assert!(warning.is_string());
     }
 
-    let output = run_notee(root, &["--json", "daemon", "--once"]);
+    let output = common::daemon_once(root).arg("--json").output().unwrap();
     assert_eq!(output.status.code(), Some(0));
     let daemon = parse_json(&output);
     let daemon_obj = assert_keys(

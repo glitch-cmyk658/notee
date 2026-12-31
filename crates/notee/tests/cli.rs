@@ -1,3 +1,5 @@
+mod common;
+
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
@@ -220,7 +222,7 @@ fn cli_daemon_once_history_and_triggers() {
         "# Minutely\n@input who=\"world\"\n@trigger cron=\"* * * * *\"\n@py\nprint(f\"hi {who}\")\n@end\n",
     );
 
-    let output = run_notee(root, &["--json", "daemon", "--once"]);
+    let output = common::daemon_once(root).arg("--json").output().unwrap();
     assert_eq!(
         output.status.code(),
         Some(0),
@@ -238,7 +240,7 @@ fn cli_daemon_once_history_and_triggers() {
     assert_eq!(json["fired"][0]["late_minutes"], 0);
 
     // A second run in the same minute must not re-fire the trigger.
-    let output = run_notee(root, &["--json", "daemon", "--once"]);
+    let output = common::daemon_once(root).arg("--json").output().unwrap();
     assert_eq!(output.status.code(), Some(0));
     let json: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(json["fired"].as_array().unwrap().len(), 0);
@@ -311,10 +313,8 @@ fn cli_daemon_once_skips_vault_locked_by_another_daemon() {
         ),
     );
 
-    let first = Command::new(env!("CARGO_BIN_EXE_notee"))
-        .arg("--root")
-        .arg(root)
-        .args(["--json", "daemon", "--once"])
+    let first = common::daemon_once(root)
+        .arg("--json")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -331,7 +331,7 @@ fn cli_daemon_once_skips_vault_locked_by_another_daemon() {
 
     // While the first daemon still holds the vault lock, a second --once must
     // skip the vault instead of running the same trigger again.
-    let second = run_notee(root, &["--json", "daemon", "--once"]);
+    let second = common::daemon_once(root).arg("--json").output().unwrap();
     assert_eq!(
         second.status.code(),
         Some(0),
@@ -363,7 +363,7 @@ fn cli_daemon_once_skips_vault_locked_by_another_daemon() {
     assert_eq!(history[0].stdout, "slow ran\n");
 
     // The lock is released after the tick.
-    let third = run_notee(root, &["--json", "daemon", "--once"]);
+    let third = common::daemon_once(root).arg("--json").output().unwrap();
     assert_eq!(third.status.code(), Some(0));
     let third_json: Value = serde_json::from_slice(&third.stdout).unwrap();
     assert_eq!(third_json["fired"].as_array().unwrap().len(), 0);
@@ -471,7 +471,7 @@ fn cli_daemon_marks_trigger_fired_even_if_history_write_fails() {
     // Make the derived history log unwritable while state files still work.
     fs::create_dir_all(root.join(".state/history.jsonl")).unwrap();
 
-    let output = run_notee(root, &["--json", "daemon", "--once"]);
+    let output = common::daemon_once(root).arg("--json").output().unwrap();
     assert_eq!(
         output.status.code(),
         Some(0),
@@ -489,7 +489,7 @@ fn cli_daemon_marks_trigger_fired_even_if_history_write_fails() {
 
     // The trigger was still recorded as fired, so it does not run again in
     // the same minute even though the history log could not be written.
-    let again = run_notee(root, &["--json", "daemon", "--once"]);
+    let again = common::daemon_once(root).arg("--json").output().unwrap();
     assert_eq!(again.status.code(), Some(0));
     let again_json: Value = serde_json::from_slice(&again.stdout).unwrap();
     assert_eq!(again_json["fired"].as_array().unwrap().len(), 0);
@@ -1188,7 +1188,7 @@ fn cli_surfaces_vault_parse_warnings_in_links_triggers_and_daemon() {
         "stderr: {stderr}"
     );
 
-    let output = run_notee(root, &["--json", "daemon", "--once"]);
+    let output = common::daemon_once(root).arg("--json").output().unwrap();
     assert_eq!(
         output.status.code(),
         Some(0),
@@ -1206,7 +1206,7 @@ fn cli_surfaces_vault_parse_warnings_in_links_triggers_and_daemon() {
         json["warnings"]
     );
 
-    let output = run_notee(root, &["daemon", "--once"]);
+    let output = common::daemon_once(root).output().unwrap();
     assert_eq!(output.status.code(), Some(0));
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
