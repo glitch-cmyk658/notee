@@ -7,6 +7,7 @@ pub struct Document {
     pub blocks: Vec<CodeBlock>,
     pub inputs: Vec<InputDecl>,
     pub queries: Vec<QueryDecl>,
+    pub depends: Vec<DependsDecl>,
     pub property: NoteProperty,
     pub triggers: Vec<Trigger>,
     pub output: Option<String>,
@@ -27,6 +28,13 @@ pub struct CodeBlock {
 pub struct InputDecl {
     pub name: String,
     pub default: Option<String>,
+    pub line: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DependsDecl {
+    pub var: String,
+    pub link: crate::links::WikiLink,
     pub line: usize,
 }
 

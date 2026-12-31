@@ -182,6 +182,7 @@ NoteE 里的 Python 以你当前用户权限运行，没有沙箱；`@output` �
 | `@py` ... `@end` | Python 代码块；一篇笔记可以有多个，共享命名空间 |
 | `@property collection="学习" tag="代办","其他" status="doing"` | 当前笔记自己的合集（单个）、标签（多个）和任意自定义 `key="value"` 属性；`collection` 与自定义键重复时后者覆盖，`tag` 累积去重 |
 | `@input date` / `@input date="2026-12-23"` | 声明运行输入；无默认值为必填，`--input date=...` 传入；nvim `:ce` 通过 `notee inspect --json` 读取必填项 |
+| `@depends before = [[基线]]` | 读取整篇笔记，注入为单个 Python 字典。首次运行用 [`--bind`](docs/cli.md#单篇笔记依赖) 核对路径，当前源码版可用。 |
 | `@query todos = collection="工作" tag="代办","其他" priority>="P2" status!="done" sort=-priority` | 查询笔记库并注入为变量；`todos` 是 `list[dict]` |
 | `@trigger at 21:30` / `every day 21:30` / `cron="30 21 * * *"` | 定时声明；`notee daemon` 按本地时间调度，被调度笔记的 `@input` 必须有默认值 |
 | `@output result.md` | 运行成功时把 stdout 原子写入该文件（相对笔记目录，不能含 `..`；父目录解析符号链接后仍须在库内） |
@@ -191,7 +192,7 @@ NoteE 里的 Python 以你当前用户权限运行，没有沙箱；`@output` �
 - 指令从行首第 0 列开始；行首 `\@` 转义为普通正文；未知 `@xxx` 是编译错误。
 - Markdown 围栏代码块（三个反引号或三个波浪线）里的 `@...` 示例不解析。
 - 参数用空白分词；值含空格用双引号；多值用逗号（`tag="a","b"`）。
-- `@input` / `@query` 的变量名必须是 ASCII 标识符，不能是 Python 关键字或 `__name__`/`__file__`/`__note__`，且两者不能重名（解析期报错，不会静默覆盖）。
+- `@input` / `@query` / `@depends` 的变量名必须是 ASCII 标识符，不能是 Python 关键字或 `__name__`/`__file__`/`__note__`，且三者不能重名（解析期报错，不会静默覆盖）。
 - 合集/标签/属性条件：不同条件之间 AND，同一字段多值之间 OR；排除当前笔记。属性条件支持 `key="v"`、`key!="v"`、`key>"v"`、`key>="v"`、`key<"v"`、`key<="v"`（缺该属性的笔记不匹配，含 `!=`）；自定义属性键是 ASCII 标识符（字母或 `_` 开头，后接字母/数字/`_`/`-`），`collection`/`tag`/`sort` 保留；值一律字符串。
 - 自定义属性比较顺序：默认两边都是数字时按数字比较，否则按字符串；库根 `.notee-properties.json` 可给枚举属性声明顺序（`{"version":1,"orders":{"priority":["P3","P2","P1"]}}`，数组从小到大，未知值排在声明值之后）。排序支持 `sort=key` / `sort=-key`，没有该属性的笔记总排在最后。
 - `@query` 结果字段：`title`、`text`、`collection`、`tags`、`properties`（`dict[str, str]`）、`path`。
@@ -204,7 +205,8 @@ NoteE 里的 Python 以你当前用户权限运行，没有沙箱；`@output` �
 notee                         # 打开 TUI（等同 notee tui）
 notee tui [--root DIR]        # 工作区选择页 / 合集总览 / 阅读器
 notee quick [--root DIR]      # 在当前终端用 nvim 写随手记，退出后选工作区与合集
-notee run <note.md> [--input KEY=VALUE ...] [--notify]
+notee run <note.md> [--input KEY=VALUE ...] [--bind NAME=PATH ...] [--notify]
+notee deps <note.md> [--reverse]
 notee preview <note.md> [--input KEY=VALUE ... | --cached]
 notee check <note.md>         # 只做语法检查，不执行
 notee search QUERY... [--regex] [--collection NAME] [--tag TAG] [--property KEY=VALUE]
@@ -254,6 +256,7 @@ cargo build --workspace
 nvim --headless -u NONE --cmd 'set rtp+=./nvim' -l nvim/tests/headless.lua
 nvim --headless -u NONE --cmd 'set rtp+=./nvim' -l nvim/tests/run_headless.lua
 nvim --headless -u NONE --cmd 'set rtp+=./nvim' -l nvim/tests/preview_headless.lua
+nvim --headless -u NONE --cmd 'set rtp+=./nvim' -l nvim/tests/depends_headless.lua
 nvim --headless -u NONE --cmd 'set rtp+=./nvim' -l nvim/tests/complete_headless.lua
 nvim --headless -u NONE --cmd 'set rtp+=./nvim' -l nvim/tests/lsp_headless.lua
 nvim --headless -u NONE --cmd 'set rtp+=./nvim' -l nvim/tests/syntax_headless.lua

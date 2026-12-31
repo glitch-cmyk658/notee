@@ -10,6 +10,7 @@ use serde_json::json;
 use tempfile::NamedTempFile;
 
 use crate::ast::{Document, PropertyCondition};
+use crate::depends;
 use crate::error::NoteeError;
 use crate::history::{append_history, truncate_history_output, HistoryEntry};
 use crate::language::{diagnostics, localized, Language};
@@ -40,6 +41,7 @@ else:
     _ns = {"__name__": "__main__", "__file__": _filename, "__note__": _payload["note"]}
     _ns.update(_payload["inputs"])
     _ns.update(_payload["queries"])
+    _ns.update(_payload["depends"])
     for _code in _compiled:
         exec(_code, _ns)
 "#;
@@ -225,7 +227,7 @@ pub fn read_note(note: &Path) -> Result<(PathBuf, String, Document), NoteeError>
     read_note_in(note, diagnostics(Language::English))
 }
 
-pub(crate) fn read_note_in(
+pub fn read_note_in(
     note: &Path,
     language: Language,
 ) -> Result<(PathBuf, String, Document), NoteeError> {
@@ -250,7 +252,20 @@ pub fn check_note_in(
     opts: &CheckOptions,
     language: Language,
 ) -> Result<CheckReport, NoteeError> {
+    check_note_at_in(note, None, opts, language)
+}
+
+pub fn check_note_at_in(
+    note: &Path,
+    root: Option<&Path>,
+    opts: &CheckOptions,
+    language: Language,
+) -> Result<CheckReport, NoteeError> {
     let (note_abs, _source, doc) = read_note_in(note, language)?;
+    if !doc.depends.is_empty() {
+        let (root, _) = resolve_root(&note_abs, root)?;
+        depends::inspect(&root, &note_abs, &doc, language)?;
+    }
     if doc.blocks.is_empty() {
         return Ok(CheckReport {
             ok: true,
@@ -357,7 +372,30 @@ pub fn run_note_in(
     opts: &RunOptions,
     language: Language,
 ) -> Result<RunReport, NoteeError> {
-    run_loaded(read_note_in(note, language)?, opts, language)
+    run_bound_note_in(note, opts, &BTreeMap::new(), None, language)
+}
+
+/// Editors may present a read-only dependency report before starting a run.
+/// Recheck the exact reviewed source as well as all asserted paths.
+pub fn run_bound_note_in(
+    note: &Path,
+    opts: &RunOptions,
+    assertions: &BTreeMap<String, String>,
+    review: Option<&str>,
+    language: Language,
+) -> Result<RunReport, NoteeError> {
+    let loaded = read_note_in(note, language)?;
+    if review.is_some_and(|id| id != crate::preview::review_id(&loaded.0, &loaded.1)) {
+        return Err(NoteeError::Invalid(
+            language
+                .text(
+                    "笔记已变化，请重新核对后再运行",
+                    "Note changed. Review it again before running.",
+                )
+                .into(),
+        ));
+    }
+    run_loaded(loaded, opts, assertions, language)
 }
 
 /// Run only the exact file and source reviewed in the reader. Execute the same
@@ -391,7 +429,7 @@ pub fn run_reviewed_note_in(
         };
         return Err(NoteeError::Invalid(message.into()));
     }
-    run_loaded(loaded, opts, language)
+    run_loaded(loaded, opts, &BTreeMap::new(), language)
 }
 
 pub(crate) fn merged_inputs(
@@ -440,9 +478,9 @@ pub(crate) fn merged_inputs(
     Ok(inputs)
 }
 
-pub(crate) enum Prepare {
-    Run,
-    Verify,
+pub(crate) enum Prepare<'a> {
+    Run(&'a BTreeMap<String, String>),
+    Verify(&'a depends::Bindings),
 }
 
 // The snapshot and Python consume this exact payload, including query order.
@@ -451,25 +489,27 @@ pub(crate) fn prepare_payload<'a>(
     note_abs: &Path,
     doc: &'a Document,
     inputs: &'a BTreeMap<String, String>,
-    mode: Prepare,
+    mode: Prepare<'_>,
     language: Language,
 ) -> Result<RunPayload<'a>, NoteeError> {
     let mut queries = BTreeMap::new();
-    if !doc.blocks.is_empty() && !doc.queries.is_empty() {
+    let mut depends = BTreeMap::new();
+    if !doc.blocks.is_empty() && (!doc.queries.is_empty() || !doc.depends.is_empty()) {
         let vault = match mode {
-            Prepare::Run => Vault::load(root)?,
-            Prepare::Verify => {
-                let vault = Vault::load_read_only(root)?;
-                if let Some(warning) = vault.warnings().first() {
-                    return Err(NoteeError::Invalid(localized!(
-                        language,
-                        "笔记库扫描不完整：{warning}",
-                        "Incomplete vault scan: {warning}"
-                    )));
-                }
-                vault
-            }
+            Prepare::Run(_) if doc.depends.is_empty() => Vault::load(root)?,
+            _ => depends::scan(root, language)?,
         };
+        if !doc.depends.is_empty() {
+            let prior;
+            let (old, assertions) = match mode {
+                Prepare::Run(assertions) => {
+                    prior = crate::preview::bindings(root, note_abs, language);
+                    (&prior, Some(assertions))
+                }
+                Prepare::Verify(old) => (old, None),
+            };
+            depends = depends::prepare(&vault, note_abs, doc, old, assertions, language)?;
+        }
         for query in &doc.queries {
             queries.insert(
                 query.var.as_str(),
@@ -483,6 +523,7 @@ pub(crate) fn prepare_payload<'a>(
         filename: note_abs.to_string_lossy().into_owned(),
         inputs,
         queries,
+        depends,
         note: json!({
             "title": note_title(doc, note_abs),
             "collection": doc.property.collection,
@@ -497,6 +538,7 @@ pub(crate) fn prepare_payload<'a>(
 fn run_loaded(
     (note_abs, source, doc): (PathBuf, String, Document),
     opts: &RunOptions,
+    assertions: &BTreeMap<String, String>,
     language: Language,
 ) -> Result<RunReport, NoteeError> {
     let root_abs = fs::canonicalize(&opts.root).map_err(|source| NoteeError::Note {
@@ -530,6 +572,23 @@ fn run_loaded(
         })?
         .to_path_buf();
 
+    if let Some(unknown) = assertions
+        .keys()
+        .find(|name| !doc.depends.iter().any(|d| &d.var == *name))
+    {
+        return Err(NoteeError::Input(localized!(
+            language,
+            "--bind 指定了未声明的依赖 {unknown}",
+            "Unknown --bind variable {unknown}"
+        )));
+    }
+    if opts.trigger.is_some() && !doc.depends.is_empty() {
+        return Err(NoteeError::Dependency(
+            language
+                .text("@depends 仅支持手动运行", "@depends requires a manual run")
+                .into(),
+        ));
+    }
     let inputs = merged_inputs(&doc, &opts.inputs, language)?;
     let payload = if doc.blocks.is_empty() {
         None
@@ -539,13 +598,18 @@ fn run_loaded(
             &note_abs,
             &doc,
             &inputs,
-            Prepare::Run,
+            Prepare::Run(assertions),
             language,
         )?)
     };
+    let protected: Vec<PathBuf> = payload
+        .iter()
+        .flat_map(|p| p.depends.values())
+        .map(|dep| PathBuf::from(&dep.value.path))
+        .collect();
     let output_target = match &doc.output {
         Some(relative) => Some(resolve_output_target(
-            &root_abs, &note_abs, relative, language,
+            &root_abs, &note_abs, &protected, relative, language,
         )?),
         None => None,
     };
@@ -624,11 +688,12 @@ fn run_loaded(
         if let Some(relative) = &doc.output {
             // Directories may have changed while Python was running. Report
             // a failed write in history without losing the execution result.
-            let write_result = resolve_output_target(&root_abs, &note_abs, relative, language)
-                .and_then(|target| {
-                    atomic_write(&target, &stdout_bytes)
-                        .map_err(|source| NoteeError::io_in(language, target.display(), source))
-                });
+            let write_result =
+                resolve_output_target(&root_abs, &note_abs, &protected, relative, language)
+                    .and_then(|target| {
+                        atomic_write(&target, &stdout_bytes)
+                            .map_err(|source| NoteeError::io_in(language, target.display(), source))
+                    });
             match write_result {
                 Ok(()) => output_written = true,
                 Err(source) => {
@@ -729,6 +794,7 @@ pub(crate) struct RunPayload<'a> {
     filename: String,
     pub(crate) inputs: &'a BTreeMap<String, String>,
     pub(crate) queries: BTreeMap<&'a str, Vec<QueryResultNote>>,
+    pub(crate) depends: BTreeMap<String, depends::Input>,
     pub(crate) note: serde_json::Value,
     blocks: Vec<serde_json::Value>,
 }
@@ -1031,6 +1097,7 @@ pub(crate) fn atomic_write_with(
 fn resolve_output_target(
     root_abs: &Path,
     note_abs: &Path,
+    protected: &[PathBuf],
     relative: &str,
     language: Language,
 ) -> Result<PathBuf, NoteeError> {
@@ -1076,6 +1143,15 @@ fn resolve_output_target(
             "`@output` 路径不能覆盖笔记本身",
             "`@output` path must not overwrite the note itself"
         )));
+    }
+    if let Some(path) = target.file_name().map(|name| resolved.join(name)) {
+        if protected.contains(&path) {
+            return Err(NoteeError::Dependency(localized!(
+                language,
+                "@output 不能覆盖 @depends 的上游笔记 {path:?}",
+                "@output must not overwrite an @depends source {path:?}"
+            )));
+        }
     }
     Ok(target)
 }

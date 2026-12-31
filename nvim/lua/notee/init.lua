@@ -71,6 +71,8 @@ end
 local function define_commands()
   local cmds = {
     NoteePreview = { "preview", "open", tr("NoteE: 只读查看上次结果", "NoteE: view last result without running") },
+    NoteeDeps = { "run", "dependencies", tr("NoteE: 查看数据来源", "NoteE: show data sources") },
+    NoteeDependents = { "run", "dependents", tr("NoteE: 查看直接使用此笔记的报告", "NoteE: show direct dependents") },
     NoteeRun = { "run", "run_current", tr("NoteE: 编译并运行当前笔记", "NoteE: compile and run current note") },
     NoteeCheck = { "run", "check_current", tr("NoteE: 检查当前笔记语法，不运行", "NoteE: syntax-check current note without running") },
     NoteeClear = { "run", "clear", tr("NoteE: 清空输出面板和 quickfix", "NoteE: clear output panel and quickfix") },

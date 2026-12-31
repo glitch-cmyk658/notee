@@ -11,6 +11,8 @@ pub enum NoteeError {
     #[error("{0}")]
     Input(String),
     #[error("{0}")]
+    Dependency(String),
+    #[error("{0}")]
     Invalid(String),
     #[error("{path}: {message}")]
     Note { path: String, message: String },
@@ -51,6 +53,7 @@ impl NoteeError {
     pub fn kind(&self) -> &'static str {
         match self {
             NoteeError::Parse { .. } => "parse",
+            NoteeError::Dependency(_) => "dependency",
             NoteeError::Input(_) => "input",
             NoteeError::Invalid(_) => "invalid",
             NoteeError::Note { .. } => "note",

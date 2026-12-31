@@ -108,6 +108,7 @@ struct Server {
     py_docs: HashMap<String, PyDocState>,
     pending_py: HashMap<i64, PendingPy>,
     next_py_id: i64,
+    dependency_diags: HashMap<String, Vec<Value>>,
     parse_diags: HashMap<String, Vec<Value>>,
     py_diags: HashMap<String, Vec<Value>>,
 }

@@ -283,6 +283,7 @@ impl Server {
 
     pub(super) fn merged_diagnostic_notification(&self, uri: &str, version: Option<i64>) -> Value {
         let mut diagnostics = self.parse_diags.get(uri).cloned().unwrap_or_default();
+        diagnostics.extend(self.dependency_diags.get(uri).cloned().unwrap_or_default());
         diagnostics.extend(self.py_diags.get(uri).cloned().unwrap_or_default());
         let mut params = Map::new();
         params.insert("uri".to_string(), json!(uri));

@@ -50,6 +50,13 @@ pub(super) const DIRECTIVES: &[DirectiveInfo] = &[
         help_en: "`@query var = [collection=...] [tag=...] [filters...] [sort=...]` searches other notes in the vault that NoteE can parse. Python receives a `list[dict]` with keys `title`, `text`, `collection`, `tags`, `properties`, and `path`.\n\nFilter properties with `key=\"v\"`, `key!=\"v\"`, `key>\"v\"`, `key>=\"v\"`, `key<\"v\"`, or `key<=\"v\"`. Comma-separated values use OR. Notes missing the property never match. Comparisons use `orders` from `.notee-properties.json` in the vault root when available, otherwise numeric comparison when possible and string comparison as a fallback.\n\nSort by `-mtime` (default), `mtime`, `title`, `-title`, `path`, `-path`, or a custom property such as `priority` or `-priority`.",
     },
     DirectiveInfo {
+        name: "depends",
+        summary_zh: "读取一篇笔记 @depends var = [[笔记]]",
+        summary_en: "Read one note with @depends var = [[note]]",
+        help_zh: "`@depends var = [[笔记]]` 把整篇上游笔记作为单个 Python 字典注入，字段同 @query 的一项。首次运行或目标变化时核对路径。只运行当前笔记，不执行上游代码。不可与 @trigger 同用。",
+        help_en: "`@depends var = [[note]]` injects one Python dictionary with the fields of a single @query item. Confirm the path on first use or when it changes. Only the current note runs. Cannot be combined with @trigger.",
+    },
+    DirectiveInfo {
         name: "property",
         summary_zh: "笔记元数据 @property collection=... tag=... 自定义 key=value",
         summary_en: "Set the collection, tags, and custom properties of this note",
@@ -88,13 +95,13 @@ pub(super) fn directive_keyword(line: &str) -> Option<(&str, usize)> {
 
 pub(super) fn directive_help(name: &str) -> String {
     if name.is_empty() {
-        return tr!("行首的 `@` 需要转义：写成 `\\@` 才会作为普通正文。NoteE 指令：`@py`、`@end`、`@input`、`@query`、`@property`、`@trigger`、`@output`。", "Escape a leading `@` as `\\@` to keep it as plain text. NoteE directives include `@py`, `@end`, `@input`, `@query`, `@property`, `@trigger`, and `@output`.").to_string();
+        return tr!("行首的 `@` 需要转义：写成 `\\@` 才会作为普通正文。NoteE 指令：`@py`、`@end`、`@input`、`@query`、`@depends`、`@property`、`@trigger`、`@output`。", "Escape a leading `@` as `\\@` to keep it as plain text. NoteE directives include `@py`, `@end`, `@input`, `@query`, `@depends`, `@property`, `@trigger`, and `@output`.").to_string();
     }
     match DIRECTIVES.iter().find(|directive| directive.name == name) {
         Some(directive) => format!("`@{name}`\n\n{}", directive.help()),
         None => message!(
-            "未知指令 `@{name}`。NoteE 支持的指令：`@py`、`@end`、`@input`、`@query`、`@property`、`@trigger`、`@output`。",
-            "Unknown directive `@{name}`. NoteE supports `@py`, `@end`, `@input`, `@query`, `@property`, `@trigger`, and `@output`."
+            "未知指令 `@{name}`。NoteE 支持的指令：`@py`、`@end`、`@input`、`@query`、`@depends`、`@property`、`@trigger`、`@output`。",
+            "Unknown directive `@{name}`. NoteE supports `@py`, `@end`, `@input`, `@query`, `@depends`, `@property`, `@trigger`, and `@output`."
         ),
     }
 }

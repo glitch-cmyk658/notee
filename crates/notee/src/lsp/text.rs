@@ -39,7 +39,18 @@ pub(super) fn position_params(params: &Value) -> Option<(String, u32, u32)> {
 
 /// Convert all parser errors for a note into LSP diagnostics (whole-line ranges).
 pub(super) fn diagnostics_for(text: &str) -> Vec<Value> {
-    let mut errors = parse_note_errors_in(text, crate::language::current());
+    line_diagnostics(
+        text,
+        parse_note_errors_in(text, crate::language::current()),
+        "parse",
+    )
+}
+
+pub(super) fn line_diagnostics(
+    text: &str,
+    mut errors: Vec<notee_core::ParseError>,
+    code: &str,
+) -> Vec<Value> {
     if errors.is_empty() {
         return Vec::new();
     }
@@ -56,7 +67,7 @@ pub(super) fn diagnostics_for(text: &str) -> Vec<Value> {
                     "end": {"line": error.line - 1, "character": end}
                 },
                 "severity": 1,
-                "code": "parse",
+                "code": code,
                 "source": "notee",
                 "message": error.message
             }))

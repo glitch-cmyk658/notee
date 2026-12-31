@@ -26,13 +26,16 @@ local function decode(stdout)
 end
 
 --- Ask the Rust CLI to parse a note (single source of truth for metadata).
-function M.inspect(note_path, root)
+local function metadata(note_path, root, command, reverse)
   local bin = cfg().bin or "notee"
   if vim.fn.executable(bin) ~= 1 then
     return nil, tr("找不到可执行文件 `%s`（检查 PATH）", "Executable `%s` not found (check PATH)"):format(bin)
   end
-  local args = root and root ~= "" and { bin, "--root", root, "--json", "inspect", note_path }
-    or { bin, "--json", "inspect", note_path }
+  local args = root and root ~= "" and { bin, "--root", root, "--json", command, note_path }
+    or { bin, "--json", command, note_path }
+  if reverse then
+    args[#args + 1] = "--reverse"
+  end
   local ok, result = pcall(function()
     return vim.system(args, { text = true }):wait()
   end)
@@ -41,13 +44,17 @@ function M.inspect(note_path, root)
   end
   local data = decode(result.stdout)
   if not data then
-    return nil, tr("inspect 输出无法解析: ", "Could not parse inspect output: ")
+    return nil, tr("%s 输出无法解析: ", "Could not parse %s output: "):format(command)
       .. ((result.stderr and result.stderr ~= "") and result.stderr or (tr("退出码 ", "exit ") .. tostring(result.code)))
   end
   if data.ok ~= true then
     return nil, error_text(data) or result.stderr or (tr("退出码 ", "exit ") .. tostring(result.code))
   end
   return data
+end
+
+function M.inspect(note_path, root)
+  return metadata(note_path, root, "inspect")
 end
 
 function M.required_inputs(note_path, root)
@@ -298,6 +305,98 @@ local function run_command(ctx, command, extra)
   end
 end
 
+local function description(dep)
+  local text = ("L%d @depends %s = [[%s]] → %s"):format(dep.line, dep.var, dep.target, vim.fn.strtrans(dep.path))
+  if dep.needs_confirmation then
+    if type(dep.previous) == "table" then
+      text = text .. tr("（原为 [[%s]] → %s）", " (was [[%s]] → %s)"):format(
+        vim.fn.strtrans(dep.previous.target), vim.fn.strtrans(dep.previous.path))
+    end
+    text = text .. tr(" · 待确认", " · confirm binding")
+  end
+  return text
+end
+
+local function show_deps(buf, reverse)
+  local root = vim.b[buf].notee_root
+  if not root then
+    return error_msg(tr("NoteE: 当前缓冲区不是 NoteE 笔记", "NoteE: Current buffer is not a NoteE note"))
+  end
+  local data, err = metadata(vim.api.nvim_buf_get_name(buf), root, "deps", reverse)
+  if not data then
+    return error_msg("NoteE: " .. err)
+  end
+  local lines = { tr("NoteE · 磁盘上的 @depends", "NoteE · @depends on disk") }
+  for _, item in ipairs(data.dependencies or {}) do
+    lines[#lines + 1] = description(item)
+  end
+  for _, item in ipairs(data.consumers or {}) do
+    lines[#lines + 1] = ("%s:%d · @depends %s = [[%s]]"):format(
+      vim.fn.strtrans(item.source), item.line, item.var, item.target)
+  end
+  if #lines == 1 then
+    lines[2] = tr("（无）", "(none)")
+  end
+  M.show_output(lines, "NoteeMeta")
+end
+
+function M.dependencies(buf)
+  show_deps(buf, false)
+end
+
+function M.dependents(buf)
+  show_deps(buf, true)
+end
+
+local function confirm_bindings(ctx, extra)
+  -- Rust decides which lines really declare dependencies, including fences.
+  local lines = vim.api.nvim_buf_get_lines(ctx.buf, 0, -1, false)
+  if not vim.iter(lines):any(function(line) return line:find("@depends", 1, true) end) then
+    return true
+  end
+  local data, err = metadata(ctx.note_path, ctx.root, "deps")
+  if not data then
+    error_msg("NoteE: " .. err)
+    return false
+  end
+  if #data.dependencies == 0 then
+    return true
+  end
+  local function unchanged()
+    local ok, disk = pcall(vim.fn.readfile, ctx.note_path)
+    if not ok or not vim.deep_equal(disk, lines) or vim.bo[ctx.buf].modified then
+      error_msg(tr("NoteE: 笔记已变化，请重新核对", "NoteE: Note changed. Review it again."))
+      return false
+    end
+    return true
+  end
+  if not unchanged() then
+    return false
+  end
+  local prompt = {}
+  for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+    if vim.api.nvim_buf_is_loaded(buf) and vim.b[buf].notee_root == ctx.root and vim.bo[buf].modified then
+      prompt[1] = tr("库中有未保存的笔记。本次只读取磁盘内容。", "Unsaved notes in this vault. This run reads only saved files.")
+      break
+    end
+  end
+  for _, dep in ipairs(data.dependencies) do
+    if dep.needs_confirmation then
+      prompt[#prompt + 1] = description(dep)
+    end
+    -- Assert even unchanged paths, since files can move while prompting.
+    vim.list_extend(extra, { "--bind", dep.var .. "=" .. dep.path })
+  end
+  vim.list_extend(extra, { "--review-id", data.review_id })
+  if #prompt > 0 then
+    prompt[#prompt + 1] = tr("按以上绑定运行当前笔记？", "Run the current note with these bindings?")
+    if vim.fn.confirm(table.concat(prompt, "\n"), tr("取消(&C)\n运行(&R)", "&Cancel\n&Run"), 1) ~= 2 then
+      return false
+    end
+  end
+  return unchanged()
+end
+
 function M.run_current()
   local ctx = prepare(vim.api.nvim_get_current_buf())
   if not ctx then
@@ -312,7 +411,9 @@ function M.run_current()
   for _, name in ipairs(names) do
     vim.list_extend(extra, { "--input", name .. "=" .. vim.fn.input(name .. ": ") })
   end
-  run_command(ctx, "run", extra)
+  if confirm_bindings(ctx, extra) then
+    run_command(ctx, "run", extra)
+  end
 end
 
 function M.check_current()

@@ -1,19 +1,75 @@
 use std::thread::{self, JoinHandle};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use notee_core::{exec::run_reviewed_note_in, parser::parse_note_in, RunOptions, RunReport};
+use notee_core::{
+    depends::{self, Dependency},
+    exec::run_bound_note_in,
+    parser::parse_note_in,
+    preview::review_id,
+    RunOptions, RunReport,
+};
 use ratatui::{text::Line, Frame};
 use unicode_width::UnicodeWidthChar;
 
 use super::{render::search_line, Action, App, MessageKind};
 use crate::ui::{draw_popup, edit_text, plain_char};
 
+#[derive(Default)]
+pub(super) struct Review {
+    width: usize,
+    offset: usize,
+    next: Option<usize>,
+    visible: bool,
+}
+
+impl Review {
+    fn page(
+        &mut self,
+        mut lines: Vec<String>,
+        inner: usize,
+        height: u16,
+        lang: crate::language::Language,
+    ) -> Vec<String> {
+        self.visible = false;
+        self.next = None;
+        if self.width != inner {
+            self.offset = 0;
+            self.width = inner;
+        }
+        if inner < 24 || height < 5 {
+            return vec![lang
+                .text("请放大终端或 Esc 取消", "Enlarge terminal or Esc to cancel")
+                .into()];
+        }
+        // Two border rows and one action row. Only a rendered final page
+        // enables 'y', even if input was queued while resizing or paging.
+        let available = height as usize - 3;
+        lines.drain(..self.offset);
+        if lines.len() > available {
+            lines.truncate(available);
+            self.next = Some(self.offset + available);
+            lines.push(
+                lang.text("Enter 继续 · Esc 取消", "Enter Next · Esc Cancel")
+                    .into(),
+            );
+        } else {
+            self.visible = true;
+            lines.push(
+                lang.text("y 确认运行 · Esc 取消", "y Run · Esc Cancel")
+                    .into(),
+            );
+        }
+        lines
+    }
+}
+
 pub(super) enum Dialog {
     Prepare {
         fields: Vec<(String, String, bool)>,
         index: usize,
         output: Option<String>,
-        visible: bool,
+        dependencies: Vec<Dependency>,
+        review: Review,
     },
     Running(JoinHandle<String>),
     Result {
@@ -40,7 +96,7 @@ impl Dialog {
 impl App {
     pub(super) fn awaiting_run_prompt(&self) -> bool {
         matches!(self.reader.as_ref().and_then(|r| r.run.as_ref()),
-            Some(Dialog::Prepare { fields, index, visible: false, .. }) if *index == fields.len())
+            Some(Dialog::Prepare { fields, index, review: Review { visible: false, .. }, .. }) if *index == fields.len())
     }
 
     pub(super) fn paste_target(&mut self) -> Option<&mut String> {
@@ -75,7 +131,16 @@ impl App {
                 MessageKind::Info,
             ),
             Ok(doc) => {
+                let dependencies =
+                    match depends::inspect(&self.root, &reader.path, &doc, self.prefs.language) {
+                        Ok(deps) => deps,
+                        Err(error) => {
+                            reader.run = Some(Dialog::result(error.to_string()));
+                            return;
+                        }
+                    };
                 reader.run = Some(Dialog::Prepare {
+                    dependencies,
                     fields: doc
                         .inputs
                         .into_iter()
@@ -86,7 +151,7 @@ impl App {
                         .collect(),
                     index: 0,
                     output: doc.output,
-                    visible: false,
+                    review: Review::default(),
                 });
             }
         }
@@ -106,7 +171,8 @@ impl App {
             Dialog::Prepare {
                 fields,
                 index,
-                visible,
+                review,
+                dependencies,
                 ..
             } => {
                 if key.code == KeyCode::Esc {
@@ -119,9 +185,17 @@ impl App {
                     } else {
                         edit_text(&key, value);
                     }
-                } else if *visible && plain_char(&key) == Some('y') {
+                } else if key.code == KeyCode::Enter {
+                    if let Some(next) = review.next.take() {
+                        review.offset = next;
+                    }
+                } else if review.visible && plain_char(&key) == Some('y') {
                     let path = reader.path.clone();
-                    let source = reader.text.clone();
+                    let review = review_id(&path, &reader.text);
+                    let assertions = dependencies
+                        .iter()
+                        .map(|d| (d.var.clone(), d.binding.path.clone()))
+                        .collect();
                     let root = self.root.clone();
                     let python = self
                         .prefs
@@ -138,9 +212,8 @@ impl App {
                         let result = crate::settings::Timeouts::load(timeout)
                             .and_then(|t| t.for_root(&root))
                             .and_then(|timeout| {
-                                run_reviewed_note_in(
+                                run_bound_note_in(
                                     &path,
-                                    &source,
                                     &RunOptions {
                                         root,
                                         python,
@@ -148,6 +221,8 @@ impl App {
                                         inputs,
                                         trigger: None,
                                     },
+                                    &assertions,
+                                    Some(&review),
                                     lang,
                                 )
                             });
@@ -216,7 +291,8 @@ impl App {
                 fields,
                 index,
                 output,
-                visible,
+                dependencies,
+                review,
             } => {
                 if let Some((name, value, required)) = fields.get(*index) {
                     let hint = if *required {
@@ -246,6 +322,9 @@ impl App {
                         &localized!(self.prefs.language, "笔记：{:?}", "Note: {:?}", reader.path),
                         inner,
                     );
+                    for item in dependencies {
+                        lines.extend(wrap(&item.description(self.prefs.language), inner));
+                    }
                     if let Some(target) = output {
                         lines.extend(wrap(
                             &localized!(self.prefs.language, "@output 成功时写入或覆盖：{target:?}（相对笔记目录）", "@output will write or overwrite {target:?} on success (relative to the note directory)"),
@@ -256,20 +335,7 @@ impl App {
                         self.prefs.language.text("Python 将以当前用户权限执行，无沙箱。仅运行可信笔记。", "Python runs with your permissions, without a sandbox. Only run notes you trust."),
                         inner,
                     ));
-                    lines.push(
-                        self.prefs
-                            .language
-                            .text("y 确认运行 · Esc 取消", "y Run · Esc Cancel")
-                            .into(),
-                    );
-                    *visible = inner >= 24 && lines.len() + 2 <= height as usize;
-                    if !*visible {
-                        lines = vec![self
-                            .prefs
-                            .language
-                            .text("请放大终端或 Esc 取消", "Enlarge terminal or Esc to cancel")
-                            .into()];
-                    }
+                    let lines = review.page(lines, inner, height, self.prefs.language);
                     (
                         self.prefs
                             .language

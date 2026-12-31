@@ -52,6 +52,16 @@ tar -C "$tmp" -czf "$tmp/$archive" "$name"
   notee check examples/tasks/board.md
   notee run examples/tasks/board.md | grep -Fx '还有 2 项待办'
   notee --lang en preview examples/tasks/board.md | grep -Fx 'Recorded inputs unchanged'
+  mkdir -p "$tmp/deps/数据"
+  printf '# Baseline\n@property cost=12\n' > "$tmp/deps/数据/item.md"
+  cat > "$tmp/deps/report.md" <<'MD'
+@depends before = [[Baseline]]
+@py
+print(before["properties"]["cost"])
+@end
+MD
+  (cd "$tmp/deps" && notee run report.md --bind before=数据/item.md | grep -Fx '12')
+  (cd "$tmp/deps" && notee --lang en preview report.md | grep -Fx 'Recorded inputs unchanged')
   (cd "$HOME" && notee demo --lang zh-CN | grep -Fx '还有 2 项待办')
   (cd "$tmp" && notee --lang en demo | grep -Fx 'Open tasks: 2')
   ./install.sh --uninstall >/dev/null

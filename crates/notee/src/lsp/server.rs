@@ -38,6 +38,7 @@ impl Server {
             py_docs: HashMap::new(),
             pending_py: HashMap::new(),
             next_py_id: 1,
+            dependency_diags: HashMap::new(),
             parse_diags: HashMap::new(),
             py_diags: HashMap::new(),
         }
@@ -274,7 +275,9 @@ impl Server {
         self.parse_diags
             .insert(uri.to_string(), diagnostics_for(text));
         self.generation += 1;
+        let changed = self.refresh_dependencies(uri);
         let mut out = vec![self.merged_diagnostic_notification(uri, version)];
+        out.extend(changed);
         if let Some(path) = py_path {
             out.extend(self.sync_py_doc(uri, &path, text));
         }
@@ -300,8 +303,17 @@ impl Server {
         else {
             return Vec::new();
         };
+        let check_links =
+            self.docs.values().any(|d| d.text.contains("@depends")) || text.contains("@depends");
         let Some(doc) = self.docs.get_mut(uri) else {
             return Vec::new();
+        };
+        // Re-resolve when a title or declaration changes, not on each
+        // keystroke in a Python block or the body of a long report.
+        let refresh = check_links && {
+            let old = notee_core::parse_note_lenient(&doc.text);
+            let new = notee_core::parse_note_lenient(text);
+            old.title != new.title || old.depends != new.depends
         };
         doc.text = text.to_string();
         doc.version = version;
@@ -313,7 +325,13 @@ impl Server {
         if let Some(path) = path {
             extras = self.sync_py_doc(uri, &path, text);
         }
+        let changed = if refresh {
+            self.refresh_dependencies(uri)
+        } else {
+            Vec::new()
+        };
         let mut out = vec![self.merged_diagnostic_notification(uri, version)];
+        out.extend(changed);
         out.extend(extras);
         out
     }
@@ -349,7 +367,9 @@ impl Server {
         if let Some(path) = path {
             extras = self.sync_py_doc(uri, &path, &text);
         }
+        let changed = self.refresh_dependencies(uri);
         let mut out = vec![self.merged_diagnostic_notification(uri, version)];
+        out.extend(changed);
         out.extend(extras);
         out
     }
@@ -378,11 +398,51 @@ impl Server {
             }
         }
         self.generation += 1;
-        vec![json!({
+        self.dependency_diags.remove(&uri);
+        let mut out = vec![json!({
             "jsonrpc": "2.0",
             "method": "textDocument/publishDiagnostics",
             "params": {"uri": uri, "diagnostics": []}
-        })]
+        })];
+        out.extend(self.refresh_dependencies(&uri));
+        out
+    }
+
+    fn refresh_dependencies(&mut self, current: &str) -> Vec<Value> {
+        let Some(root) = &self.root else {
+            return Vec::new();
+        };
+        if !self.docs.values().any(|d| d.text.contains("@depends")) {
+            self.dependency_diags.clear();
+            return Vec::new();
+        }
+        let buffers: Vec<_> = self
+            .docs
+            .values()
+            .filter_map(|doc| Some((normalize_doc_path(doc.path.as_deref()?), doc.text.as_str())))
+            .collect();
+        let mut issues =
+            notee_core::depends::editor_diagnostics(root, &buffers, crate::language::current())
+                .unwrap_or_default();
+        let mut out = Vec::new();
+        for (uri, doc) in &self.docs {
+            let Some(path) = &doc.path else { continue };
+            let errors = issues.remove(&normalize_doc_path(path)).unwrap_or_default();
+            let diagnostics = super::text::line_diagnostics(&doc.text, errors, "dependency");
+            if self
+                .dependency_diags
+                .get(uri)
+                .map(Vec::as_slice)
+                .unwrap_or_default()
+                != diagnostics
+            {
+                self.dependency_diags.insert(uri.clone(), diagnostics);
+                if uri != current {
+                    out.push(self.merged_diagnostic_notification(uri, doc.version));
+                }
+            }
+        }
+        out
     }
 
     pub(super) fn current_index(&mut self) -> Option<&LinkIndex> {

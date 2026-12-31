@@ -38,10 +38,16 @@ pub fn build_virtual(source: &str) -> VirtualDoc {
         header.push(field.to_string());
     }
     header.push(String::new());
-    if !doc.queries.is_empty() {
-        let query_line = doc.queries[0].line.saturating_sub(1) as u32;
+    if let Some(first) = doc
+        .queries
+        .iter()
+        .map(|q| q.line)
+        .chain(doc.depends.iter().map(|d| d.line))
+        .min()
+    {
+        let query_line = first.saturating_sub(1) as u32;
         // Blank lines are not mapped; the class and its field definitions
-        // belong to the first @query.
+        // belong to the first @query or @depends.
         let class_line = header.len() as u32;
         header.push("class _NoteeQueryNote(TypedDict):".to_string());
         for field in [
@@ -84,6 +90,13 @@ pub fn build_virtual(source: &str) -> VirtualDoc {
         }
         header_to_note.insert(header.len() as u32, query.line.saturating_sub(1) as u32);
         header.push(format!("{}: list[_NoteeQueryNote] = []", query.var));
+    }
+    for dep in &doc.depends {
+        if !injected.insert(dep.var.clone()) {
+            continue;
+        }
+        header_to_note.insert(header.len() as u32, dep.line.saturating_sub(1) as u32);
+        header.push(format!(r#"{}: _NoteeQueryNote = {{"title": "", "text": "", "collection": None, "tags": [], "properties": {{}}, "path": ""}}"#, dep.var));
     }
     let header_lines = header.len() as u32;
 

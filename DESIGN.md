@@ -44,7 +44,7 @@ print("hello")
 - 第一版只支持 `@py`；`@py` 行不接受参数（`@py id=load` 是编译错误）。
 - 一篇笔记可以有 0..N 个块；所有块在编译阶段一起编译，任意一个块有语法错误则一个都不执行；全部通过后按出现顺序执行，共享同一个全局命名空间。
 - 每个块编译时用空行补齐到原始行号（`compile(src, "<笔记绝对路径>", "exec")`），所以 traceback 显示原笔记路径和行号。
-- 命名空间包含 `__name__ == "__main__"`、`__file__ == <笔记绝对路径>`、`__note__`（当前笔记的 `title`/`collection`/`tags`/`properties`/`path`），以及 `@input` / `@query` 注入的变量。
+- 命名空间包含 `__name__ == "__main__"`、`__file__ == <笔记绝对路径>`、`__note__`（当前笔记的 `title`/`collection`/`tags`/`properties`/`path`），以及 `@input` / `@query` / `@depends` 注入的变量。
 
 ### 2.3 文件级指令
 
@@ -70,9 +70,15 @@ print("hello")
 
 - 声明运行输入，值一律是字符串。
 - `@input name` 必填；`@input name="default"` 有默认值。
-- 变量名必须是 ASCII 标识符，不能是 Python 关键字或 `__name__`/`__file__`/`__note__`（运行时会注入这些名字），也不能与任何 `@query` 变量重名；违规在解析期报错。
+- 变量名必须是 ASCII 标识符，不能是 Python 关键字或 `__name__`/`__file__`/`__note__`（运行时会注入这些名字），也不能与任何 `@query` 或 `@depends` 变量重名；违规在解析期报错。
 - CLI 用 `--input name=value` 提供/覆盖；缺失必填输入或出现未声明输入都报错。
 - 将来的 nvim/TUI 在缺省时弹输入框；被 `@trigger` 调度的笔记必须给出默认值（v0.4 实现）。
+
+#### `@depends`
+
+- [`@depends var = [[笔记|显示名]]`](docs/cli.md#单篇笔记依赖) 读取一篇磁盘上的完整 Markdown，注入一个 `QueryResultNote` 字典。链接按文件名、标题的顺序解析。沿用 `@input` 的变量规则。拒绝锚点、自引用、重复文件、歧义和扫描不完整的库。
+- 运行前用 `--bind var=相对路径` 或编辑器确认，成功快照记录库根摘要、变量、目标名、路径和注入内容摘要。首次使用和更换目标都要确认，预览缓存丢失也需再次确认。
+- 必须有 `@py`，禁止 `@trigger`。仅手动执行下游。`@output` 在执行前和写出前都检查上游路径。脚本本身仍以当前用户权限执行。
 
 #### `@query`
 
@@ -118,7 +124,7 @@ for todo in todos:
 notee run note.md
   → 解析整篇笔记（指令 + @py 块）
   → 校验并合并 @input（CLI --input / 默认值）
-  → 执行 @query（如有），生成变量
+  → 核对 @depends 并执行 @query（如有），从同一份库快照生成变量
   → Python bootstrap 内先 compile 所有块（不执行）
   → 按顺序 exec 所有块（共享命名空间）
   → 捕获 stdout / stderr
@@ -174,7 +180,7 @@ notee run note.md
 - 库根可选的 `.notee-properties.json` 是用户手写的属性顺序声明（不是缓存，不进入笔记扫描）：`version` + `orders`，语义与校验见 §2.3；`Vault::load` 每次读取并校验，坏文件直接让加载失败。
 - 链接索引（`notee_core::link_index::LinkIndex`）从 `Vault` 构建，Rust 统一负责扫描、标题/合集提取、wikilink 解析、方案 A 解析、标题锚点、反向链接与链接统计；`notee links --json` 输出给前端。编辑器未保存当前 buffer 时通过 `--stdin-note NOTE` 从 stdin 传入该笔记全文作为 overlay：overlay 用宽松解析（编辑中途的非法指令不会让笔记从索引里消失），只在内存中替换该笔记，不写回文件，也不写入 `.state/vault-index.json` 缓存。
 - 含 `@py` 的手动和定时运行在 `.state/rendered/v1/<相对路径 SHA-256>.cache` 记录上次成功输出和最近一次尝试。分别限制输出与错误为 16 KiB。输入按执行时实际使用的内容求摘要，不另存参数原值和查询正文。只在开始和结束时短暂加锁并原子替换，较早启动的任务不能覆盖新预览。缓存写入失败只告警。
-- [`notee preview`](docs/cli.md) 只读核对，涉及 `@query` 时重新扫描，扫描不完整或缺必填参数时标为尚未核对。TUI 和 Neovim 先展示旧结果再异步核对，仍由用户或既有定时任务发起运行。
+- [`notee preview`](docs/cli.md) 只读核对，涉及 `@query` 或 `@depends` 时重新扫描，扫描不完整或缺必填参数时标为尚未核对。TUI 和 Neovim 先展示旧结果再异步核对，仍由用户或既有定时任务发起运行。
 - `.state/` 不参与笔记扫描和 `@query`。
 - 库根解析优先级：`--root DIR`（必须存在且包含笔记）→ 笔记祖先中含 `.notee` 标记的最近目录 → 笔记所在目录。
 - v0.1 不使用 SQLite；v0.4 也暂不引入（JSON/JSONL + `.state/vault-index.json` 解析缓存足够，数据量小）。之后若引入，SQLite 只能是可随时删除并重建的索引/缓存，不能成为事实来源。

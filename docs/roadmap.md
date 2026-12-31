@@ -4,7 +4,9 @@
 
 ## 当前重点
 
-- **[结果预览](tui.md#结果预览)** 已在源码中实现。CLI、TUI 和 Neovim 可查看上次成功输出、核对参数与查询结果、区分过期与失败。见[实测](analysis/performance.md#结果预览实测)和[双链依赖提案](analysis/reactive-links.md)。
+- **[双链依赖](cli.md#单篇笔记依赖)** 已在源码中实现。`@depends before = [[基线]]` 读取上游原文和属性。`notee deps 基线.md --reverse` 列出直接使用它的报告。执行仍需手动发起。
+
+- **[结果预览](tui.md#结果预览)** 已在源码中实现。CLI、TUI 和 Neovim 可查看上次成功输出、核对参数与查询结果、区分过期与失败。见[实测](analysis/performance.md#结果预览实测)和[双链依赖设计](analysis/reactive-links.md)。
 
 - **[v0.1.0 发布后审查](analysis/review-v0.1.0.md)**：v0.1.1 修复了草稿保护、同名笔记创建、输出路径与定时执行一致性问题，并完成[单库性能复测](analysis/performance.md)。下一步验证 Arch 软件包并提交 AUR。
 
@@ -50,7 +52,6 @@
 ## 以后（候选，未排期）
 
 - 重命名/移动时更新双链（仅作为用户确认的编辑器重构，不后台批改正文）；AI 接入（`notee mcp` 薄层或 `--json` 接口 + `AGENTS.md` 模板）；`notee export --html` 静态导出。
-- **双链依赖** 拟用 `@depends before = [[基线]]` 把整篇上游笔记交给下游脚本。普通链接只用于导航。上游的脚本不会随之执行。
 - **保存后重算** 优先试验用户主动选择的“保存并刷新”。文件事件只能提示变化，自动执行需要另行验证需求与本机授权，详见[设计草案](analysis/reactive-links.md)第 5 节。
 - **其他候选方向** 包括 LSP 快速修复和标题锚点级依赖，详见[候选分析](analysis/candidates.md)。
 

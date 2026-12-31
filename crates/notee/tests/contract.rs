@@ -1108,3 +1108,56 @@ fn contract_preview_is_separate_from_run_and_read_only() {
     assert_eq!(data["command"], "preview");
     assert_keys(&data["error"], ERROR_KEYS, "preview error");
 }
+
+#[test]
+fn dependency_queries_have_their_own_forward_and_reverse_contracts() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let path = root.join("report.md");
+    let source = root.join("source.md");
+    write(
+        &path,
+        "@depends data = [[source]]\n@py\nprint(data['title'])\n@end\n",
+    );
+    write(&source, "# Data");
+    let query = |file: &Path, flags: &[&str]| {
+        let mut args = vec!["deps", file.to_str().unwrap(), "--json"];
+        args.extend(flags);
+        parse_json(&run_notee(root, &args))
+    };
+    let forward = query(&path, &[]);
+    assert_keys(
+        &forward,
+        &["ok", "command", "note", "review_id", "dependencies"],
+        "deps",
+    );
+    assert_keys(
+        &forward["dependencies"][0],
+        &[
+            "line",
+            "var",
+            "target",
+            "path",
+            "previous",
+            "needs_confirmation",
+        ],
+        "binding",
+    );
+    let reverse = query(&source, &["--reverse"]);
+    assert_keys(
+        &reverse,
+        &["ok", "command", "note", "consumers"],
+        "deps --reverse",
+    );
+    assert_keys(
+        &reverse["consumers"][0],
+        &["line", "var", "target", "source"],
+        "consumer",
+    );
+    fs::remove_file(&source).unwrap();
+    let error = query(&path, &[]);
+    assert_keys(&error, &["ok", "command", "error"], "deps error");
+    assert_keys(&error["error"], ERROR_KEYS, "dependency error");
+    assert_eq!(error["error"]["kind"], "dependency");
+    assert!(!root.join(".state").exists());
+}

@@ -191,6 +191,7 @@ fn parse_note_with_errors(source: &str, language: Language) -> (Document, Vec<Pa
                     ),
                 )),
                 "input" => parse_input(&mut doc, rest, location),
+                "depends" => parse_depends(&mut doc, rest, location),
                 "query" => parse_query(&mut doc, rest, location),
                 "property" => parse_property(&mut doc, rest, location),
                 "trigger" => parse_trigger(&mut doc, rest, location),
@@ -229,6 +230,27 @@ fn parse_note_with_errors(source: &str, language: Language) -> (Document, Vec<Pa
                 builder.lang
             ),
         ));
+    }
+    if let Some(first) = doc.depends.first() {
+        if !doc.triggers.is_empty() {
+            errors.push(ParseError::new(
+                first.line,
+                language.text(
+                    "不能同时使用 @depends 与 @trigger",
+                    "@depends cannot be combined with @trigger",
+                ),
+            ));
+        }
+        if doc.blocks.is_empty() {
+            errors.push(ParseError::new(
+                first.line,
+                language.text(
+                    "@depends 至少需要一个 @py 代码块",
+                    "@depends requires at least one @py block",
+                ),
+            ));
+        }
+        errors.sort_by_key(|error| error.line);
     }
     doc.title = document_title(source);
     (doc, errors)
@@ -596,6 +618,73 @@ pub fn split_condition_token(token: &str) -> Option<(&str, &str, &str)> {
     None
 }
 
+fn unique_variable(
+    doc: &Document,
+    kind: &str,
+    name: &str,
+    line: SourceLine,
+) -> Result<(), ParseError> {
+    let other = if doc.inputs.iter().any(|v| v.name == name) {
+        "input"
+    } else if doc.queries.iter().any(|v| v.var == name) {
+        "query"
+    } else if doc.depends.iter().any(|v| v.var == name) {
+        "depends"
+    } else {
+        return Ok(());
+    };
+    let message = if kind == other {
+        localized!(
+            line.language,
+            "重复声明 `@{kind} {name}`",
+            "duplicate `@{kind} {name}`"
+        )
+    } else {
+        localized!(
+            line.language,
+            "`@{kind} {name}` 与 `@{other} {name}` 冲突，变量名不能重复",
+            "`@{kind} {name}` conflicts with `@{other} {name}` (variable names must be unique)"
+        )
+    };
+    Err(ParseError::new(line.number, message))
+}
+
+fn parse_depends(doc: &mut Document, rest: &str, line: SourceLine) -> Result<(), ParseError> {
+    let syntax =
+        || {
+            ParseError::new(line.number, line.language.text(
+        "@depends 格式为 @depends 变量 = [[笔记]]，只接受一个无锚点的整篇链接",
+        "@depends expects @depends name = [[note]] with one whole-note link and no anchor"))
+        };
+    let (var, value) = rest.split_once('=').ok_or_else(syntax)?;
+    let var = var.trim();
+    validate_ident(
+        var,
+        line,
+        line.language.text("依赖变量", "dependency variable"),
+    )?;
+    unique_variable(doc, "depends", var, line)?;
+    let value = value.trim();
+    let mut spans = crate::links::parse_line_links(value).into_iter();
+    let span = spans.next().ok_or_else(syntax)?;
+    let link = span.link;
+    if span.start != 0
+        || span.end != value.len()
+        || link.target.is_empty()
+        || link.raw.contains("[[")
+        || link.raw.split('|').next().unwrap_or_default().contains('#')
+        || link.raw.chars().any(char::is_control)
+    {
+        return Err(syntax());
+    }
+    doc.depends.push(DependsDecl {
+        var: var.into(),
+        link,
+        line: line.number,
+    });
+    Ok(())
+}
+
 fn parse_input(doc: &mut Document, rest: &str, line: SourceLine) -> Result<(), ParseError> {
     let tokens = tokenize_args(rest, line)?;
     let [raw] = tokens.as_slice() else {
@@ -613,19 +702,7 @@ fn parse_input(doc: &mut Document, rest: &str, line: SourceLine) -> Result<(), P
         None => (raw.trim(), None),
     };
     validate_ident(name, line, line.language.text("输入名", "input name"))?;
-    if doc.inputs.iter().any(|input| input.name == name) {
-        return Err(ParseError::new(
-            line.number,
-            localized!(
-                line.language,
-                "重复声明 `@input {name}`",
-                "duplicate `@input {name}`"
-            ),
-        ));
-    }
-    if doc.queries.iter().any(|query| query.var == name) {
-        return Err(ParseError::new(line.number, localized!(line.language, "`@input {name}` 与 `@query {name}` 冲突，变量名不能重复", "`@input {name}` conflicts with `@query {name}` (variable names must be unique across `@input` and `@query`)")));
-    }
+    unique_variable(doc, "input", name, line)?;
     doc.inputs.push(InputDecl {
         name: name.to_string(),
         default,
@@ -687,19 +764,7 @@ fn parse_query(doc: &mut Document, rest: &str, line: SourceLine) -> Result<(), P
     })?;
     let var = var.trim();
     validate_ident(var, line, line.language.text("查询变量", "query variable"))?;
-    if doc.queries.iter().any(|query| query.var == var) {
-        return Err(ParseError::new(
-            line.number,
-            localized!(
-                line.language,
-                "重复声明 `@query {var}`",
-                "duplicate `@query {var}`"
-            ),
-        ));
-    }
-    if doc.inputs.iter().any(|input| input.name == var) {
-        return Err(ParseError::new(line.number, localized!(line.language, "`@query {var}` 与 `@input {var}` 冲突，变量名不能重复", "`@query {var}` conflicts with `@input {var}` (variable names must be unique across `@input` and `@query`)")));
-    }
+    unique_variable(doc, "query", var, line)?;
     let mut filter = QueryFilter::default();
     let (mut seen_col, mut seen_tag, mut seen_sort) = (false, false, false);
     let mut seen_properties = std::collections::BTreeSet::new();

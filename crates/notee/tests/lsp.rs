@@ -455,12 +455,13 @@ fn hover_and_completion_localize_only_descriptions() {
                 "{item}"
             );
             if label == "py" {
-                assert_eq!(items.len(), 7);
+                assert_eq!(items.len(), 8);
                 for (name, zh, en) in [
                     ("py", "一起编译", "compiles all blocks"),
                     ("end", "行尾空白", "Trailing whitespace"),
                     ("input", "默认值", "default"),
                     ("query", "属性条件", "Filter properties"),
+                    ("depends", "上游", "dictionary"),
                     ("property", "自定义属性", "custom properties"),
                     ("trigger", "本地时区", "Times are local"),
                     ("output", "相对路径", "relative"),
@@ -942,13 +943,13 @@ fn lsp_python_proxy_with_basedpyright() {
         "",
         "@input greeting=\"hello\"",
         "@query todos = collection=\"学习\"",
-        "",
+        "@depends baseline = [[alpha]]",
         "@py",
         "print(greeting.upper())",
         "def helper(x: int) -> str:",
         "    return str(x)",
         "print(helper(\"bad\"))",
-        "print(todos[0][\"title\"], __note__[\"title\"])",
+        "print(todos[0][\"title\"], __note__[\"title\"], baseline[\"text\"])",
         "@end",
         "",
         "@unknown thing",
@@ -1040,6 +1041,19 @@ fn lsp_python_proxy_with_basedpyright() {
         .unwrap_or_else(|| panic!("python hover for todos: {hover}"));
     assert!(value.contains("todos"), "{value}");
     assert!(value.contains("_NoteeQueryNote"), "{value}");
+
+    let position_in_code = position(11, lines[11], "baseline", 2);
+    let params = json!({"textDocument": {"uri": uri}, "position": position_in_code});
+    let hover = client.result("textDocument/hover", params.clone());
+    let ty = hover["contents"]["value"].as_str().unwrap();
+    assert!(
+        ty.contains("_NoteeQueryNote") && !ty.contains("list["),
+        "{ty}"
+    );
+    let defs = client.result("textDocument/definition", params);
+    let def = defs.get(0).unwrap_or(&defs);
+    assert_eq!(def["uri"], uri, "{defs}");
+    assert_eq!(def["range"]["start"]["line"], 5, "{defs}");
 
     // __note__ carries the current note's own metadata as _NoteeNote.
     let hover = client.result(

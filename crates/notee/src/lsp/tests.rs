@@ -90,7 +90,7 @@ fn completions_offer_directives_and_keys() {
     let all = completions("@", 1, &[], &[]);
     assert_eq!(
         labels(&all),
-        vec!["py", "end", "input", "query", "property", "trigger", "output"]
+        vec!["py", "end", "input", "query", "depends", "property", "trigger", "output"]
     );
     let filtered = completions("@pr", 3, &[], &[]);
     assert_eq!(labels(&filtered), vec!["property"]);
@@ -291,4 +291,30 @@ fn read_and_write_messages_round_trip() {
         read_message(&mut reader).unwrap(),
         Some(Frame::ParseError)
     ));
+}
+
+#[test]
+fn dependency_diagnostics_follow_unsaved_titles_and_clear_on_close() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let mut server = super::Server::new(Some(root.to_owned()), false);
+    let report = path_to_uri(&root.join("report.md"));
+    let source = path_to_uri(&root.join("source.md"));
+    std::fs::write(root.join("source.md"), "# Stock").unwrap();
+    let text = "@depends data = [[Stock]]\n@py\nprint(data['title'])\n@end";
+    let open = |uri: &str, text: &str| json!({"textDocument":{"uri":uri,"text":text,"version":1}});
+    let first = server.did_open(&open(&report, text));
+    assert_eq!(first[0]["params"]["diagnostics"], json!([]));
+    let changed = server.did_open(&open(&source, "# Different"));
+    assert_eq!(changed[1]["params"]["uri"], report);
+    let error = &changed[1]["params"]["diagnostics"][0];
+    assert_eq!(error["code"], "dependency");
+    assert_eq!(error["range"]["start"]["line"], 0);
+    let change = |title: &str| json!({"textDocument":{"uri":source,"version":2},"contentChanges":[{"text": title}]});
+    let restored = server.did_change(&change("# Stock"));
+    assert_eq!(restored[1]["params"]["diagnostics"], json!([]));
+    server.did_change(&change("# Moved"));
+    let closed = server.did_close(&json!({"textDocument":{"uri":source}}));
+    assert_eq!(closed[1]["params"]["diagnostics"], json!([]));
+    assert!(!root.join(".state").exists());
 }

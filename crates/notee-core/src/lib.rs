@@ -1,6 +1,7 @@
 pub mod ast;
 pub mod collections;
 pub mod daemon;
+pub mod depends;
 pub mod error;
 pub mod exec;
 pub mod history;

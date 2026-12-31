@@ -6,7 +6,7 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 use notee_core::{
-    exec::{check_note_in, inspect_note_in, run_note_in},
+    exec::{check_note_at_in, inspect_note_in, run_bound_note_in},
     resolve_root, CheckOptions, NoteInfo, NoteeError, RunOptions, TriggerRun,
 };
 use serde::Serialize;
@@ -96,9 +96,19 @@ enum Command {
         #[arg(help = tr!("为 @input 指定值，可重复使用","Value for an `@input name` declaration; repeat for multiple inputs"))]
         #[arg(long = "input", value_name = "KEY=VALUE")]
         inputs: Vec<String>,
+        #[arg(long = "bind", value_name = "NAME=PATH", help = tr!("核对 @depends 的库内相对路径，可重复使用","Confirm an @depends vault-relative path, repeat for multiple bindings"))]
+        bindings: Vec<String>,
+        #[arg(long, hide = true)]
+        review_id: Option<String>,
         #[arg(help = tr!("发送运行结果到桌面通知，不修改定时触发状态","Send a desktop notification with the result (same path as @trigger; trigger state is untouched)"))]
         #[arg(long)]
         notify: bool,
+    },
+    #[command(about = tr!("查看 @depends 数据来源或直接使用这篇笔记的报告","List @depends sources or notes using this source directly"))]
+    Deps {
+        note: PathBuf,
+        #[arg(long, help = tr!("列出直接引用这份数据的笔记","List notes that use this note as data"))]
+        reverse: bool,
     },
     #[command(about = tr!("查看上次成功输出并核对输入，不运行代码","View the last successful output and verify inputs without running code"))]
     Preview {
@@ -290,6 +300,7 @@ fn main() -> ExitCode {
             "daemon",
             daemon::run_daemon(root, *once, cli.json, &cli.python, cli.timeout),
         )),
+        Command::Deps { note, reverse } => Some(("deps", run_deps(&cli, note, *reverse))),
         Command::Preview {
             note,
             inputs,
@@ -380,8 +391,9 @@ fn execute(cli: &Cli) -> Result<Outcome, NoteeError> {
         Command::Check { note } => {
             let (root, note_abs) = resolve_root(note, cli.root.as_deref())?;
             let timeout = timeouts.for_root(&root)?;
-            let report = check_note_in(
+            let report = check_note_at_in(
                 &note_abs,
+                Some(&root),
                 &CheckOptions {
                     python: cli.python.clone(),
                     timeout,
@@ -407,6 +419,8 @@ fn execute(cli: &Cli) -> Result<Outcome, NoteeError> {
         Command::Run {
             note,
             inputs,
+            bindings,
+            review_id,
             notify,
         } => {
             let notify_meta = if *notify {
@@ -437,7 +451,12 @@ fn execute(cli: &Cli) -> Result<Outcome, NoteeError> {
                     send_manual_notification(&note_abs, meta, None, Some(error.to_string()));
                 }
             })?;
-            let report = match run_note_in(
+            let assertions = parse_pairs(bindings, "--bind").inspect_err(|error| {
+                if let Some(meta) = &notify_meta {
+                    send_manual_notification(&note_abs, meta, None, Some(error.to_string()));
+                }
+            })?;
+            let report = match run_bound_note_in(
                 &note_abs,
                 &RunOptions {
                     root,
@@ -446,6 +465,8 @@ fn execute(cli: &Cli) -> Result<Outcome, NoteeError> {
                     inputs,
                     trigger: None,
                 },
+                &assertions,
+                review_id.as_deref(),
                 language::current(),
             ) {
                 Ok(report) => report,
@@ -468,6 +489,7 @@ fn execute(cli: &Cli) -> Result<Outcome, NoteeError> {
         | Command::Quick
         | Command::Remind { .. }
         | Command::Workspace { .. }
+        | Command::Deps { .. }
         | Command::Preview { .. }
         | Command::Inspect { .. }
         | Command::Daemon { .. }
@@ -520,6 +542,53 @@ fn run_workspace(action: Option<&WorkspaceAction>, json_mode: bool) -> Result<()
         Some(WorkspaceAction::Remove { path }) => workspace::remove_workspace_cli(path, json_mode),
         None => workspace::print_workspace_list(json_mode),
     }
+}
+
+fn run_deps(cli: &Cli, note: &Path, reverse: bool) -> Result<(), NoteeError> {
+    use notee_core::{depends, exec::read_note_in, preview::review_id};
+    let (root, note) = resolve_root(note, cli.root.as_deref())?;
+    let lang = language::current();
+    if reverse {
+        let consumers = depends::consumers(&root, &note, lang)?;
+        if cli.json {
+            println!(
+                "{}",
+                json!({"ok": true, "command": "deps", "note": note.to_string_lossy(), "consumers": consumers})
+            );
+        } else if consumers.is_empty() {
+            println!(
+                "{}",
+                tr!(
+                    "没有直接使用这篇笔记的 @depends",
+                    "No direct @depends users"
+                )
+            );
+        } else {
+            for item in consumers {
+                println!(
+                    "{:?}:{} · @depends {} = [[{}]]",
+                    item.source, item.line, item.var, item.target
+                );
+            }
+        }
+    } else {
+        let (path, source, doc) = read_note_in(&note, lang)?;
+        let dependencies = depends::inspect(&root, &path, &doc, lang)?;
+        if cli.json {
+            println!(
+                "{}",
+                json!({"ok": true, "command": "deps", "note": path.to_string_lossy(),
+                "review_id": review_id(&path, &source), "dependencies": dependencies})
+            );
+        } else if dependencies.is_empty() {
+            println!("{}", tr!("没有 @depends 声明", "No @depends declarations"));
+        } else {
+            for item in dependencies {
+                println!("{}", item.description(lang));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn run_preview(cli: &Cli, note: &Path, inputs: &[String], cached: bool) -> Result<(), NoteeError> {
@@ -612,24 +681,28 @@ fn print_note_info(info: &NoteInfo) {
 }
 
 fn parse_inputs(raw: &[String]) -> Result<BTreeMap<String, String>, NoteeError> {
+    parse_pairs(raw, "--input")
+}
+
+fn parse_pairs(raw: &[String], flag: &str) -> Result<BTreeMap<String, String>, NoteeError> {
     let mut inputs = BTreeMap::new();
     for item in raw {
         let (key, value) = item.split_once('=').ok_or_else(|| {
             NoteeError::Input(message!(
-                "--input 应为 KEY=VALUE，实际为 `{item}`",
-                "--input expects KEY=VALUE, got `{item}`"
+                "{flag} 应为 KEY=VALUE，实际为 `{item}`",
+                "{flag} expects KEY=VALUE, got `{item}`"
             ))
         })?;
         if key.is_empty() {
             return Err(NoteeError::Input(message!(
-                "--input 的键名不能为空：`{item}`",
-                "--input has an empty key: `{item}`"
+                "{flag} 的键名不能为空：`{item}`",
+                "{flag} has an empty key: `{item}`"
             )));
         }
         if inputs.insert(key.to_string(), value.to_string()).is_some() {
             return Err(NoteeError::Input(message!(
-                "--input 的键名 `{key}` 重复",
-                "duplicate --input key `{key}`"
+                "{flag} 的键名 `{key}` 重复",
+                "duplicate {flag} key `{key}`"
             )));
         }
     }

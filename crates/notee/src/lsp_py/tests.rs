@@ -228,3 +228,13 @@ fn completion_edits_round_trip_and_stay_inside_one_python_block() {
         assert_eq!(translate_completion(bad, &map), json!([]));
     }
 }
+
+#[test]
+fn dependency_is_one_typed_note_and_definitions_point_to_its_line() {
+    let doc =
+        build_virtual("# Report\n@depends baseline = [[Data]]\n@py\nprint(baseline['text'])\n@end");
+    assert!(doc.text.contains("class _NoteeQueryNote(TypedDict):"));
+    assert!(doc.text.contains("baseline: _NoteeQueryNote = {"));
+    assert_eq!(doc.header_to_note.get(&9), Some(&1));
+    assert_eq!(doc.header_to_note.get(&(doc.header_lines - 1)), Some(&1));
+}

@@ -111,6 +111,19 @@ fn record_from_doc(
     }
 }
 
+impl From<&NoteRecord> for QueryResultNote {
+    fn from(note: &NoteRecord) -> Self {
+        QueryResultNote {
+            title: note.title.clone(),
+            text: note.text.clone(),
+            collection: note.collection.clone(),
+            tags: note.tags.clone(),
+            properties: note.properties.clone(),
+            path: note.abs_path.to_string_lossy().into_owned(),
+        }
+    }
+}
+
 impl Vault {
     /// Load every Markdown note under `root`, skipping hidden paths,
     /// `node_modules/` and `target/`. Unchanged files come from
@@ -386,17 +399,7 @@ impl Vault {
             })
             .collect();
         matched.sort_by(|a, b| compare_notes(a, b, &filter.sort, &self.property_orders));
-        matched
-            .into_iter()
-            .map(|note| QueryResultNote {
-                title: note.title.clone(),
-                text: note.text.clone(),
-                collection: note.collection.clone(),
-                tags: note.tags.clone(),
-                properties: note.properties.clone(),
-                path: note.abs_path.to_string_lossy().into_owned(),
-            })
-            .collect()
+        matched.into_iter().map(QueryResultNote::from).collect()
     }
 }
 

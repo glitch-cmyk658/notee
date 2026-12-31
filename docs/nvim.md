@@ -38,12 +38,15 @@ cd ~/notee-playground && nvim welcome.md
 | `:ck` | 只做语法检查，不执行 |
 | `:co` | 关闭输出分屏并清理本插件写入的 quickfix |
 | `:NoteeRun` / `:NoteeCheck` / `:NoteeClear` | 上面三个命令的完整名 |
+| `:NoteeDeps` / `:NoteeDependents` | 只读查看磁盘上的 `@depends` 来源或直接使用当前笔记的报告 |
 | `:NoteePreview` | 只读核对并在输出分屏查看上次成功结果及最近错误，不保存或执行笔记 |
 | `:NoteeBacklinks` | 切换反向链接浮窗 |
 | `:links` / `:NoteeLinks` | 链接统计浮窗：总数/已解析/坏链/多义/缺标题/孤儿、按合集统计、坏链列表（`<CR>` 跳到来源行） |
 | `:NoteeSearch` / `:ns` | 在当前笔记库全文搜索（参数同 `notee search`：`--regex`/`--collection`/`--tag`/`--property`/`--limit`，不带查询词时提示输入）；结果同时写入 quickfix 并弹出悬浮列表（`j/k` 选择、`<CR>` 跳到命中行、`q`/`<Esc>` 关闭；路径/行号/命中词/提示分别着色，选中行高亮） |
 
-打开运行过的笔记时，首行下方的虚拟行先展示上次结果，再异步核对输入。当前笔记未保存，或带查询的报告所在库有未保存的 NoteE 笔记时，会显示“尚未核对”。虚拟行不会写入 Markdown。用 `require("notee").setup({ preview = false })` 关闭自动展示，仍可使用 `:NoteePreview`。
+运行含 [`@depends`](cli.md#单篇笔记依赖) 的报告时，`:ce` 会先保存当前笔记，首次绑定或目标变化时列出变量、链接和实际路径。默认取消，选“运行”才执行。库内还有未保存的笔记时会提醒本次只读磁盘。上游脚本不会运行。
+
+打开运行过的笔记时，首行下方的虚拟行先展示上次结果，再异步核对输入。当前笔记未保存，或带查询或依赖的报告所在库有未保存的 NoteE 笔记时，会显示“尚未核对”。虚拟行不会写入 Markdown。用 `require("notee").setup({ preview = false })` 关闭自动展示，仍可使用 `:NoteePreview`。
 
 运行结果显示在底部可滚动 scratch 分屏；失败时 Python traceback 里的笔记行号会进 quickfix（`:copen`）；输出区按 `q` / `<Esc>` 关闭。
 
@@ -78,6 +81,7 @@ require("notee").setup({
 **实时语法检查（LSP）**
 
 - 打开 `.notee` 库内的 markdown 笔记时，插件自动启动 `notee --root <库根> lsp`（LSP 客户端名 `notee`），编辑时实时检查 NoteE 语法：打开/修改/保存时由 `notee` 解析器一次报出全部指令错误（未知 `@xxx`、`@property`/`@input`/`@query`/`@trigger`/`@output` 参数错误、未闭合的 `@py` 代码块等），诊断来源 `notee`，行内标红并进入 `vim.diagnostic`（LazyVim 默认显示虚拟文本/符号列）；改对后立刻消失，关闭 buffer 时清空。
+- `@depends` 会诊断缺失、歧义、重复、自引用和已绑定目标变化。未保存的标题也参与诊断。Python 中变量类型为单个 `_NoteeQueryNote`，可用 `gd` 回到声明行。
 - 现在 `notee lsp` 还会把 `@py` 块里的 Python 交给 basedpyright/pyright 做实时诊断，并代理补全、hover、跳转定义：整篇笔记的所有 `@py` 块（包括还没写 `@end` 的未闭合块）按原行号拼成一个虚拟 Python 文件，文件头注入 `__name__`/`__file__`、`__note__`（`_NoteeNote`，字段 `title`/`collection`/`tags`/`properties: dict[str, str]`/`path`）、`@input` 变量（`str`）和 `@query` 变量（`list[_NoteeQueryNote]`，字段 `title`/`text`/`collection`/`tags`/`properties: dict[str, str]`/`path`），行号、URI、补全编辑范围、诊断都映射回笔记；诊断与 NoteE 自己的合并发布（Python 诊断来源 `basedpyright`，只保留映射到 `@py` 代码行的诊断；文件头、注入变量误报和落到正文/`@end`/fence 的错误都会过滤，块外不转发）；对注入变量或 `_NoteeQueryNote` 字段跳定义会落到对应的 `@input`/`@query` 指令行。服务器使用 basedpyright `basic` 模式，并在后台启动（初始化超时 5 秒，不会卡住 NoteE 自己的诊断/hover/补全）；运行中意外退出会自动重启（最多 2 次，重新打开虚拟文档），多次重启仍失败或找不到/无法启动 server 时清掉旧 Python 诊断并只弹一次 `window/showMessage` 提示后降级，不影响 NoteE 功能；可在[全局配置](settings.md)里设 `lsp.python = false` 静默关闭 Python 代理，重启 LSP 生效。环境变量优先，可用 `NOTEE_PY_LSP` 指定命令，`NOTEE_PY_LSP=""` 禁用；需要改文件头（例如自动 import）的补全项会被丢弃，免得改坏笔记；只代理 hover/定义/补全，rename/references/signatureHelp 不会被转发。`:ck`/`:ce` 仍是离开编辑器时的整篇编译检查，断链由插件自己的高亮（`NoteeLinkBroken`）和 marksman 过滤负责，不重复报 LSP 诊断。
 - `K` 在 `@` 指令上显示该指令的语法说明；在 `[[双链]]` 上显示目标笔记路径/标题/合集、标题锚点行号，或目标不存在/多义的原因；在 `@py` 代码上显示 Python 的 hover（注入的 `@input`/`@query` 变量也带类型）；`gd` 跳 Python 定义（注入变量会跳回对应的 `@input`/`@query` 行）。
 - 在行首输入 `@` 会补全指令名；`@property`/`@query` 后补全 `collection`/`tag`（`@query` 还有 `sort`）以及库内出现过的自定义属性键；`=`/`!=`/`>`/`>=`/`<`/`<=` 之后补值（合集含空合集和显式清单，标签来自库内笔记，自定义属性值来自 `.notee-properties.json` 的 `orders` 与笔记观测值，`sort` 列出全部排序方式加自定义属性 `key`/`-key`）。触发字符是 `@`、`=`、`"`、`,`；在 `@property ` 之后补键名或空格后想手动弹菜单时按 `<C-Space>`（LazyVim 这类配置默认把空格排除在触发字符外）。fence 代码块里的 `@` 行不会触发指令补全或 hover；`@py` 块里的代码行由 Python 代理接管（`.`、`[`、`"`、`'` 是 Python 补全的触发字符，配 `<C-Space>` 手动弹出；补全菜单里需要改写文件头的自动 import 项会被过滤掉）。`[[...]]` 的候选补全仍由插件自己的 blink 来源负责。`notee.integration.complete()` 在 NoteE 指令行和 `@py` 代码行返回 `"lsp"`（fence 与普通正文为 `nil`；旧接口 `notee.complete.lsp_active()` / `lsp_active_at()` 保留）；若宿主配置在 markdown 里默认关掉 blink（例如只在 `[[` 上下文放行），还要把 `"lsp"` 上下文一并放行并把来源限制为 `{ "lsp" }`（见下面 blink 示例），这样 NoteE 指令补全和 `@py` 里的 Python 补全都会走 LSP 来源；否则 LSP 的补全能力还在，只是不会被 blink 弹出。

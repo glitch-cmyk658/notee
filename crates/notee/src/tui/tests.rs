@@ -1575,3 +1575,66 @@ fn preview_is_plain_text_and_belongs_only_to_the_current_reader() {
         1
     );
 }
+
+#[test]
+fn reader_confirms_dependency_paths_and_rechecks_them_before_running() {
+    let (_dir, mut app) =
+        reader_app("@depends data = [[Stock]]\n@py\nprint(data['title'])\n@end\n");
+    fs::write(app.root.join("a.md"), "# Stock").unwrap();
+    let press = |app: &mut App, c| app.handle_key(key(KeyCode::Char(c)));
+    press(&mut app, 'R');
+    let frame = run_frame(&mut app, 95);
+    assert!(
+        frame.contains("@depends data = [[Stock]]")
+            && frame.contains("a.md")
+            && frame.contains("待确认"),
+        "{frame}"
+    );
+    fs::write(app.root.join("Stock.md"), "# New item").unwrap();
+    press(&mut app, 'y');
+    let error = wait_result(&mut app);
+    assert!(
+        error.contains("Stock.md") && error.contains("a.md"),
+        "{error}"
+    );
+    assert!(!app.root.join(".state/history.jsonl").exists());
+    app.handle_key(key(KeyCode::Esc));
+    press(&mut app, 'R');
+    assert!(run_frame(&mut app, 95).contains("Stock.md"));
+    press(&mut app, 'y');
+    assert!(wait_result(&mut app).contains("New item"));
+    app.handle_key(key(KeyCode::Esc));
+    press(&mut app, 'R');
+    assert!(!run_frame(&mut app, 95).contains("待确认"));
+}
+
+#[test]
+fn long_dependency_review_requires_every_page_before_confirming() {
+    let mut source = String::new();
+    for i in 0..22 {
+        source.push_str(&format!("@depends item{i} = [[item{i}]]\n"));
+    }
+    source.push_str("@py\nprint('done')\n@end\n");
+    let (_dir, mut app) = reader_app(&source);
+    for i in 0..22 {
+        fs::write(app.root.join(format!("item{i}.md")), "data").unwrap();
+    }
+    app.handle_key(key(KeyCode::Char('R')));
+    let first = run_frame(&mut app, 95);
+    assert!(
+        first.contains("Enter 继续") && first.contains("item0.md"),
+        "{first}"
+    );
+    app.handle_key(key(KeyCode::Char('y')));
+    assert!(run_frame(&mut app, 95).contains("Enter 继续"));
+    app.handle_key(key(KeyCode::Enter));
+    app.handle_key(key(KeyCode::Char('y')));
+    assert!(!app.root.join(".state/history.jsonl").exists());
+    let last = run_frame(&mut app, 95);
+    assert!(
+        last.contains("y 确认运行") && last.contains("item21.md"),
+        "{last}"
+    );
+    app.handle_key(key(KeyCode::Char('y')));
+    assert!(wait_result(&mut app).contains("done"));
+}

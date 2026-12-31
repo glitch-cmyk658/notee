@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use self::store::{Cache, Entry};
+use crate::depends::Bindings;
 use crate::exec::{merged_inputs, prepare_payload, read_note_in, Prepare, RunOptions, RunPayload};
 use crate::history::HistoryEntry;
 use crate::language::{localized, Language};
@@ -27,6 +28,18 @@ fn digest(field: &str, value: impl Serialize) -> String {
     format!("{:x}", hash.finalize())
 }
 
+pub fn review_id(note: &Path, source: &str) -> String {
+    digest("review", (note.as_os_str().as_encoded_bytes(), source))
+}
+
+pub(crate) fn bindings(root: &Path, note: &Path, lang: Language) -> Bindings {
+    Preview::read(root, note, lang)
+        .verification
+        .filter(|check| check.snapshot.vault == digest("root", root.to_string_lossy()))
+        .map(|check| check.snapshot.bindings)
+        .unwrap_or_default()
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 struct Snapshot {
     source: String,
@@ -34,11 +47,29 @@ struct Snapshot {
     engine: String,
     inputs: String,
     queries: BTreeMap<String, String>,
+    // Older v1 previews have no explicit dependencies.
+    #[serde(default)]
+    vault: String,
+    #[serde(default)]
+    bindings: Bindings,
+    #[serde(default)]
+    depends: BTreeMap<String, String>,
 }
 
 impl Snapshot {
-    fn capture(source: &str, payload: &RunPayload<'_>, python: &str) -> Self {
+    fn capture(root: &Path, source: &str, payload: &RunPayload<'_>, python: &str) -> Self {
         Self {
+            vault: digest("root", root.to_string_lossy()),
+            bindings: payload
+                .depends
+                .iter()
+                .map(|(var, input)| (var.clone(), input.binding.clone()))
+                .collect(),
+            depends: payload
+                .depends
+                .iter()
+                .map(|(var, input)| (var.clone(), digest("depends", (var, &input.value))))
+                .collect(),
             source: digest("source", source),
             note: digest("note", &payload.note),
             engine: digest("engine", (ENGINE, python)),
@@ -52,10 +83,13 @@ impl Snapshot {
     }
 
     fn valid(&self) -> bool {
-        [&self.source, &self.note, &self.engine, &self.inputs]
-            .into_iter()
-            .chain(self.queries.values())
-            .all(|s| s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit()))
+        self.bindings.keys().eq(self.depends.keys())
+            && (self.depends.is_empty() || self.vault.len() == 64)
+            && [&self.source, &self.note, &self.engine, &self.inputs]
+                .into_iter()
+                .chain(self.queries.values())
+                .chain(self.depends.values())
+                .all(|s| s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit()))
     }
 }
 
@@ -126,7 +160,7 @@ impl Recording {
     ) -> Option<Self> {
         let start = || -> io::Result<Self> {
             let entry = Entry::new(root, relative, lang)?;
-            let snapshot = Snapshot::capture(source, payload, &opts.python);
+            let snapshot = Snapshot::capture(root, source, payload, &opts.python);
             let generation = getrandom::u64().map_err(io::Error::other)?;
             let attempt = Attempt {
                 started_at_ms,
@@ -261,7 +295,9 @@ impl Preview {
                 if let Some(snapshot) = cache.snapshot {
                     preview.status = Status::Unverified;
                     preview.message = lang.text("尚未核对", "Not verified").into();
-                    preview.has_queries = !snapshot.queries.is_empty();
+                    // Both kinds of vault lookup can change when another buffer is saved.
+                    preview.has_queries =
+                        !snapshot.queries.is_empty() || !snapshot.depends.is_empty();
                     preview.verification = Some(Verification {
                         root: root.into(),
                         note: note.into(),
@@ -300,6 +336,14 @@ impl Preview {
             Ok(Some(reason)) => (
                 Status::Stale,
                 localized!(lang, "已过期 · {reason}", "Stale · {reason}"),
+            ),
+            Err(NoteeError::Dependency(reason)) => (
+                Status::Unavailable,
+                localized!(
+                    lang,
+                    "依赖不可用 · {reason}",
+                    "Dependency unavailable · {reason}"
+                ),
             ),
             Err(e) => (
                 Status::Unverified,
@@ -374,7 +418,30 @@ impl Verification {
             ));
         }
         let old = &self.snapshot;
+        if !old.depends.is_empty() && old.vault != digest("root", self.root.to_string_lossy()) {
+            return Err(NoteeError::Dependency(
+                lang.text(
+                    "笔记库路径已变，请重新核对绑定",
+                    "Vault moved. Confirm the bindings again.",
+                )
+                .into(),
+            ));
+        }
+        let prepare = |inputs| {
+            prepare_payload(
+                &self.root,
+                &path,
+                &doc,
+                inputs,
+                Prepare::Verify(&old.bindings),
+                lang,
+            )
+        };
+        // Explain retargeted links before a generic source change.
         if old.source != digest("source", &source) {
+            if !doc.depends.is_empty() {
+                prepare(&BTreeMap::new())?;
+            }
             return Ok(Some(
                 lang.text("笔记内容已变", "Note content changed").into(),
             ));
@@ -392,7 +459,17 @@ impl Verification {
         if old.inputs != digest("inputs", &inputs) {
             return Ok(Some(lang.text("参数已变", "Input values changed").into()));
         }
-        let payload = prepare_payload(&self.root, &path, &doc, &inputs, Prepare::Verify, lang)?;
+        let payload = prepare(&inputs)?;
+        for (name, dep) in &payload.depends {
+            if old.depends.get(name) != Some(&digest("depends", (name, &dep.value))) {
+                let path = &dep.binding.path;
+                return Ok(Some(localized!(
+                    lang,
+                    "@depends {name} 的上游笔记 {path:?} 已变化",
+                    "@depends {name} source {path:?} changed"
+                )));
+            }
+        }
         if old.note != digest("note", &payload.note) {
             return Ok(Some(
                 lang.text("路径或笔记元数据已变", "Path or note metadata changed")

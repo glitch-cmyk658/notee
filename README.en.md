@@ -187,6 +187,7 @@ Only open trusted vaults in the TUI. Keep untrusted downloads and shared or sync
 | `@py` ... `@end` | Python block. All blocks in a note share a namespace. |
 | `@property collection="Study" tag="todo","other" status="doing"` | Assign one collection, multiple tags, and custom properties. Later values replace earlier ones for the same key. Tags accumulate without duplicates. |
 | `@input date` / `@input date="2026-12-23"` | Inputs without defaults are required. Pass `--input date=...`. Neovim’s `:ce` discovers required inputs with `notee inspect --json`. |
+| `@depends before = [[Baseline]]` | Read one whole note as a Python dictionary. Confirm its path on first use with [`--bind`](docs/cli.en.md#single-note-inputs). Available in source builds. |
 | `@query todos = collection="Work" tag="todo","other" priority>="P2" status!="done" sort=-priority` | Query the vault and expose the results to Python as `todos`, a `list[dict]`. |
 | `@trigger at 21:30` / `@trigger every day 21:30` / `@trigger cron="30 21 * * *"` | Schedule in local time with `notee daemon`. All inputs need defaults. |
 | `@output result.md` | On success, atomically write stdout relative to the note’s directory. Paths cannot contain `..`. The parent must stay inside the vault after resolving symlinks. |
@@ -195,7 +196,7 @@ Only open trusted vaults in the TUI. Keep untrusted downloads and shared or sync
 
 - Start directives in column zero. Use `\@` at the start of a line for literal text. Unknown directives cause compilation errors. NoteE ignores examples inside Markdown fences made of three backticks or tildes.
 - Separate arguments with whitespace, double-quote values containing spaces, and separate multiple values with commas, as in `tag="a","b"`.
-- Use unique ASCII identifiers across `@input` and `@query`. Python keywords, `__name__`, `__file__`, and `__note__` are reserved. Duplicate names fail during parsing.
+- Use unique ASCII identifiers across `@input`, `@query`, and `@depends`. Python keywords, `__name__`, `__file__`, and `__note__` are reserved. Duplicate names fail during parsing.
 - Errors inside Python blocks point to the original note and line. A syntax error in any block prevents all blocks from running.
 
 ### Queries and properties
@@ -212,7 +213,8 @@ Only open trusted vaults in the TUI. Keep untrusted downloads and shared or sync
 notee                         # Open the terminal UI (same as notee tui)
 notee tui [--root DIR]        # Choose a workspace, browse collections, or read notes
 notee quick [--root DIR]      # Write in Neovim, then choose a workspace and collection
-notee run <note.md> [--input KEY=VALUE ...] [--notify]
+notee run <note.md> [--input KEY=VALUE ...] [--bind NAME=PATH ...] [--notify]
+notee deps <note.md> [--reverse]
 notee preview <note.md> [--input KEY=VALUE ... | --cached]
 notee check <note.md>         # Check syntax without running the note
 notee search QUERY... [--regex] [--collection NAME] [--tag TAG] [--property KEY=VALUE]
@@ -243,7 +245,7 @@ The CLI, settings, and TUI guides are available in English. The remaining detail
 | [docs/roadmap.md](docs/roadmap.md) | Releases, next steps, candidates, and exclusions |
 | [docs/history.md](docs/history.md) | Implementation history, formerly DESIGN §§7.1–7.20 |
 | [docs/testing.md](docs/testing.md) | Test matrix and automated checks |
-| [docs/analysis/reactive-links.md](docs/analysis/reactive-links.md) | Result previews and proposed wiki link dependencies |
+| [docs/analysis/reactive-links.md](docs/analysis/reactive-links.md) | Result previews and wiki link dependencies |
 | [docs/analysis/candidates.md](docs/analysis/candidates.md) | Other proposals and their implementation and runtime costs (unscheduled) |
 | [docs/analysis/performance.md](docs/analysis/performance.md) | Binary size, memory, and `.state` storage measurements and estimates |
 
@@ -265,6 +267,7 @@ cargo build --workspace
 nvim --headless -u NONE --cmd 'set rtp+=./nvim' -l nvim/tests/headless.lua
 nvim --headless -u NONE --cmd 'set rtp+=./nvim' -l nvim/tests/run_headless.lua
 nvim --headless -u NONE --cmd 'set rtp+=./nvim' -l nvim/tests/preview_headless.lua
+nvim --headless -u NONE --cmd 'set rtp+=./nvim' -l nvim/tests/depends_headless.lua
 nvim --headless -u NONE --cmd 'set rtp+=./nvim' -l nvim/tests/complete_headless.lua
 nvim --headless -u NONE --cmd 'set rtp+=./nvim' -l nvim/tests/lsp_headless.lua
 nvim --headless -u NONE --cmd 'set rtp+=./nvim' -l nvim/tests/syntax_headless.lua
