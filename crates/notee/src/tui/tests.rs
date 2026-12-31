@@ -903,7 +903,10 @@ fn session_exit_does_not_resurrect_externally_removed_workspace() {
 #[test]
 fn preview_for_uses_shared_code_block_scanner() {
     let text = "    ```md\n    # Not Preview\n# Title\n````\n# Still code\n````\n@py\nprint(\"x\")\n@end\n\n正文一\n正文二\n正文三\n";
-    assert_eq!(preview_for(text, "Title"), "正文一 · 正文二");
+    assert_eq!(
+        preview_for(crate::language::Language::Chinese, text, "Title"),
+        "正文一 · 正文二"
+    );
 }
 
 #[test]
@@ -924,7 +927,7 @@ fn note_meta_shows_tags_and_custom_properties() {
         required_inputs: Vec::new(),
     };
     assert_eq!(
-        note_meta(&note, 3_600_000),
+        note_meta(crate::language::Language::Chinese, &note, 3_600_000),
         "#期末 · priority=P1 status=doing · 1h"
     );
 }
@@ -1205,7 +1208,7 @@ fn screen_text(buf: &ratatui::buffer::Buffer) -> String {
 fn wait_result(app: &mut App) -> String {
     for _ in 0..200 {
         let frame = run_frame(app, 95);
-        if frame.contains("运行结果") {
+        if frame.contains(app.prefs.language.text("运行结果", "Run result")) {
             return frame;
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
@@ -1399,4 +1402,122 @@ fn agenda_key_preserves_legacy_binding() {
     assert!(run_frame(&mut app, 100).contains("x 今日"));
     app.handle_key(key(KeyCode::Char('x')));
     assert!(app.agenda.is_some());
+}
+
+#[test]
+fn english_ui_preserves_collection_keys_and_note_content() {
+    use crate::language::Language::English;
+    let (_dir, root) = temp_vault();
+    fs::write(
+        root.join("inbox.md"),
+        "@property collection=Inbox status=todo due=2000-01-01\n# 原标题\n",
+    )
+    .unwrap();
+    let prefs = crate::settings::Tui {
+        language: English,
+        ..Default::default()
+    };
+    let mut app = App::new(prefs.into(), root.clone(), Vault::load(&root).unwrap());
+    app.restore_collection(Some("Inbox"));
+    let list = run_frame(&mut app, 80);
+    for label in ["Inbox", "[Inbox]", "原标题", "Agenda", "Quit"] {
+        assert!(list.contains(label), "{list}");
+    }
+    assert_eq!(app.current_collection_key(), "Inbox");
+    type_chars(&mut app, "A");
+    let today = run_frame(&mut app, 80);
+    assert!(
+        today.contains("[Today]") && today.contains("Overdue"),
+        "{today}"
+    );
+    app.handle_key(key(KeyCode::Esc));
+    type_chars(&mut app, "/project:");
+    app.handle_key(key(KeyCode::Enter));
+    assert!(run_frame(&mut app, 80).contains("Missing value for project"));
+    app.handle_key(key(KeyCode::Esc));
+    app.handle_key(key(KeyCode::Enter));
+    assert!(run_frame(&mut app, 80).contains("原标题"));
+    type_chars(&mut app, "R");
+    assert!(run_frame(&mut app, 80).contains("no @py block"));
+}
+
+#[test]
+fn english_run_confirmation_keeps_safety_details() {
+    let (_dir, mut app) = reader_app("@py\nprint(1)\n@end\n");
+    std::rc::Rc::get_mut(&mut app.prefs).unwrap().language = crate::language::Language::English;
+    type_chars(&mut app, "R");
+    assert!(run_frame(&mut app, 22).contains("Enlarge terminal"));
+    type_chars(&mut app, "y");
+    let confirm = run_frame(&mut app, 100);
+    assert!(
+        confirm.contains("without a sandbox") && confirm.contains("y Run"),
+        "{confirm}"
+    );
+}
+
+#[test]
+fn english_inbox_avoids_user_collection_names() {
+    let (_dir, root) = temp_vault();
+    for name in ["[Inbox]", "[[Inbox]]"] {
+        notee_core::add_declared_collection(&root, name).unwrap();
+    }
+    let prefs = crate::settings::Tui {
+        language: crate::language::Language::English,
+        ..Default::default()
+    };
+    let mut app = App::new(prefs.into(), root.clone(), Vault::load(&root).unwrap());
+    app.restore_collection(Some(""));
+    assert_eq!(app.current_collection_key(), "");
+    assert!(app.default_list_status().contains("[[[Inbox]]]"));
+    app.restore_collection(Some("[Inbox]"));
+    assert_eq!(app.current_collection_key(), "[Inbox]");
+    assert!(app.visible.is_empty());
+}
+
+#[test]
+fn english_input_warning_fits_small_terminals() {
+    let (_dir, mut app) = reader_app("@input name\n@py\nprint(name)\n@end\n");
+    std::rc::Rc::get_mut(&mut app.prefs).unwrap().language = crate::language::Language::English;
+    type_chars(&mut app, "R");
+    let prompt = run_frame(&mut app, 40);
+    assert!(
+        prompt.contains("No passwords. Inputs saved in .state."),
+        "{prompt}"
+    );
+}
+
+#[test]
+fn reader_run_uses_ui_language_for_parse_errors() {
+    use crate::language::Language;
+    for (language, prefix) in [
+        (Language::English, "L2: invalid time"),
+        (Language::Chinese, "L2: 无效时间"),
+    ] {
+        let (_dir, mut app) = reader_app("# 🙂\r\n@trigger at 25:99\r\n@unknown\r\n");
+        std::rc::Rc::get_mut(&mut app.prefs).unwrap().language = language;
+        app.handle_key(key(KeyCode::Char('R')));
+        assert!(app.status.starts_with(prefix), "{}", app.status);
+        assert!(app.reader.unwrap().run.is_none());
+    }
+}
+
+#[test]
+fn english_reader_rechecks_source_before_running() {
+    for (replacement, expected) in [
+        (
+            "@py\nprint(2)\n@end\n",
+            "Note changed. Review it again before running.",
+        ),
+        ("@trigger at 25:99\n", "invalid time `25:99`"),
+    ] {
+        let (_dir, mut app) = reader_app("@py\nprint(1)\n@end\n");
+        std::rc::Rc::get_mut(&mut app.prefs).unwrap().language = crate::language::Language::English;
+        app.handle_key(key(KeyCode::Char('R')));
+        run_frame(&mut app, 95);
+        fs::write(app.root.join("c.md"), replacement).unwrap();
+        app.handle_key(key(KeyCode::Char('y')));
+        let result = wait_result(&mut app);
+        assert!(result.contains(expected), "{result}");
+        assert!(!app.root.join(".state/history.jsonl").exists());
+    }
 }

@@ -26,8 +26,14 @@ impl Client {
     }
 
     fn start_with_env(root: Option<&Path>, envs: &[(&str, &str)]) -> Self {
+        Self::start_in(root, envs, "en")
+    }
+
+    fn start_in(root: Option<&Path>, envs: &[(&str, &str)], language: &str) -> Self {
         let mut command = Command::new(env!("CARGO_BIN_EXE_notee"));
-        command.env_remove("NOTEE_PY_LSP");
+        command
+            .env_remove("NOTEE_PY_LSP")
+            .args(["--lang", language]);
         if let Some(root) = root {
             command.env("XDG_CONFIG_HOME", root.join("xdg"));
             command.arg("--root").arg(root);
@@ -256,6 +262,44 @@ fn position(line_no: u32, line: &str, needle: &str, offset: usize) -> Value {
 }
 
 #[test]
+fn diagnostic_language_preserves_ranges_and_user_text() {
+    let vault = setup_vault();
+    let uri = format!("file://{}/mixed.md", vault.path().display());
+    let text = "@错误😀\r\n@input class\r\n@property tag=a,,b\r\n@query bad-name = tag=x\r\n@trigger cron=\"99 * * * *\"\r\n@trigger cron=\"*/00 * * * *\"\r\n@output ../x\r\n@end\r\n@py\r\n";
+    let read = |lang| {
+        let mut client = Client::start_in(Some(vault.path()), &[("NOTEE_PY_LSP", "")], lang);
+        client.initialize(None);
+        let published = client.open(&uri, 1, text);
+        client.shutdown();
+        diagnostics_of(&published).clone()
+    };
+    let mut zh = read("zh-CN");
+    let mut en = read("en");
+    assert_eq!(zh.len(), 9);
+    assert!(zh[5]["message"]
+        .as_str()
+        .unwrap()
+        .contains("步长必须大于 0"));
+    assert!(en[5]["message"]
+        .as_str()
+        .unwrap()
+        .contains("step must be > 0"));
+    assert_eq!(zh[0]["range"]["end"]["character"], 5);
+    assert!(zh[0]["message"]
+        .as_str()
+        .unwrap()
+        .contains("未知指令 `@错误😀`"));
+    assert!(en[0]["message"]
+        .as_str()
+        .unwrap()
+        .contains("unknown directive `@错误😀`"));
+    for (a, b) in zh.iter_mut().zip(&mut en) {
+        assert_ne!(a["message"].take(), b["message"].take());
+    }
+    assert_eq!(zh, en);
+}
+
+#[test]
 fn lsp_initialize_diagnostics_and_lifecycle() {
     let vault = setup_vault();
     let root = vault.path();
@@ -339,6 +383,104 @@ fn lsp_initialize_diagnostics_and_lifecycle() {
 }
 
 #[test]
+fn hover_and_completion_localize_only_descriptions() {
+    let vault = setup_vault();
+    let uri = uri_of(vault.path(), "mixed.md");
+    let property = r#"@property collection="学习😀""#;
+    let links = "😀 [[alpha#Alpha]] [[missing]]";
+    let responses = |lang| {
+        let mut client = Client::start_in(Some(vault.path()), &[("NOTEE_PY_LSP", "")], lang);
+        client.initialize(None);
+        client.open(
+            &uri,
+            1,
+            &format!("{property}\r\n{links}\r\n@\r\n@unknown\r\n"),
+        );
+        let mut request = |method, pos: Value| {
+            client.result(method, json!({"textDocument":{"uri":uri},"position":pos}))
+        };
+        let mut hovers = Vec::new();
+        for (pos, zh, en) in [
+            (
+                position(0, property, "@", 1),
+                "自定义属性",
+                "custom properties",
+            ),
+            (position(1, links, "[[alpha", 2), "第 1 行", "line 1"),
+            (
+                position(1, links, "[[missing", 2),
+                "目标笔记不存在",
+                "Target note does not exist",
+            ),
+            (position(2, "@", "@", 0), "转义", "Escape"),
+            (
+                position(3, "@unknown", "@", 1),
+                "未知指令",
+                "Unknown directive",
+            ),
+        ] {
+            let hover = request("textDocument/hover", pos);
+            let expected = if lang == "en" { en } else { zh };
+            assert!(
+                hover["contents"]["value"]
+                    .as_str()
+                    .unwrap()
+                    .contains(expected),
+                "{hover}"
+            );
+            hovers.push(hover["range"].clone());
+        }
+        let mut completions = Vec::new();
+        for (pos, label, zh, en) in [
+            (position(2, "@", "@", 1), "py", "开始", "Start"),
+            (
+                position(0, property, "collection", 0),
+                "collection",
+                "合集名",
+                "Collection name",
+            ),
+            (
+                position(0, property, "学习", 0),
+                "学习😀",
+                "合集",
+                "Collection",
+            ),
+        ] {
+            let list = request("textDocument/completion", pos);
+            let items = list.as_array().unwrap();
+            let item = items.iter().find(|x| x["label"] == label).unwrap();
+            let expected = if lang == "en" { en } else { zh };
+            assert!(
+                item["detail"].as_str().unwrap().contains(expected),
+                "{item}"
+            );
+            if label == "py" {
+                assert_eq!(items.len(), 7);
+                for (name, zh, en) in [
+                    ("py", "一起编译", "compiles all blocks"),
+                    ("end", "行尾空白", "Trailing whitespace"),
+                    ("input", "默认值", "default"),
+                    ("query", "属性条件", "Filter properties"),
+                    ("property", "自定义属性", "custom properties"),
+                    ("trigger", "本地时区", "Times are local"),
+                    ("output", "相对路径", "relative"),
+                ] {
+                    let entry = items.iter().find(|x| x["label"] == name).unwrap();
+                    let doc = entry["documentation"]["value"].as_str().unwrap();
+                    assert!(doc.contains(if lang == "en" { en } else { zh }), "{doc}");
+                }
+            }
+            for entry in items {
+                completions.push(json!([entry["label"], entry["kind"], entry["textEdit"]]));
+            }
+        }
+        client.shutdown();
+        (hovers, completions)
+    };
+    assert_eq!(responses("zh-CN"), responses("en"));
+}
+
+#[test]
 fn lsp_hover_definition_and_completion_with_overlays() {
     let vault = setup_vault();
     let root = vault.path();
@@ -378,7 +520,7 @@ fn lsp_hover_definition_and_completion_with_overlays() {
     assert!(hover["contents"]["value"]
         .as_str()
         .unwrap()
-        .contains("目标笔记不存在"));
+        .contains("Target note does not exist"));
     let hover = client.result(
         "textDocument/hover",
         json!({"textDocument": {"uri": beta}, "position": position(4, "@trigger at", "@trigger", 2)}),
@@ -503,7 +645,7 @@ fn lsp_hover_definition_and_completion_with_overlays() {
     assert!(hover["contents"]["value"]
         .as_str()
         .unwrap()
-        .contains("第 3 行"));
+        .contains("line 3"));
 
     client.shutdown();
 }
@@ -541,7 +683,7 @@ fn lsp_handles_auto_root_unicode_paths_code_blocks_and_empty_docs() {
     );
     let value = hover["contents"]["value"].as_str().unwrap();
     assert!(value.contains("目标.md"), "{value}");
-    assert!(value.contains("第 3 行"), "{value}");
+    assert!(value.contains("line 3"), "{value}");
 
     let definition = client.result(
         "textDocument/definition",
@@ -565,7 +707,7 @@ fn lsp_handles_auto_root_unicode_paths_code_blocks_and_empty_docs() {
     assert!(missing["contents"]["value"]
         .as_str()
         .unwrap()
-        .contains("目标笔记不存在"));
+        .contains("Target note does not exist"));
 
     // `[[目标]]` inside a fenced code block is not a link: hover/definition
     // return null instead of claiming the index is unavailable.
@@ -654,7 +796,7 @@ fn lsp_ignores_code_directives_strict_link_bounds_and_missing_headings() {
         }),
     );
     if let Some(value) = py_hover.pointer("/contents/value").and_then(Value::as_str) {
-        assert!(!value.contains("自定义属性"), "{value}");
+        assert!(!value.contains("custom properties"), "{value}");
     }
     let py_completion = client.result(
         "textDocument/completion",
@@ -742,7 +884,7 @@ fn lsp_lifecycle_parse_errors_and_notes_outside_root() {
     assert!(hover["contents"]["value"]
         .as_str()
         .unwrap()
-        .contains("不在 NoteE 库内"));
+        .contains("outside the NoteE vault"));
     let value_pos = "@property collection=\"".encode_utf16().count() as u32;
     let completion = client.result(
         "textDocument/completion",
@@ -1039,7 +1181,7 @@ fn lsp_python_proxy_with_basedpyright() {
         .pointer("/contents/value")
         .and_then(Value::as_str)
         .unwrap()
-        .contains("自定义属性"));
+        .contains("custom properties"));
 
     // Fixing the Python error clears Python diagnostics while NoteE updates
     // its own.
@@ -1171,7 +1313,7 @@ while True:
     assert!(warning["params"]["message"]
         .as_str()
         .unwrap()
-        .contains("basedpyright"));
+        .contains("basedpyright) exited or failed to restart"));
 
     let changed = client.change(&uri, 2, "@py\nprint(2)\n@end\n");
     assert!(diagnostics_of(&changed).is_empty());
@@ -1279,7 +1421,7 @@ fn lsp_python_spawn_does_not_block_note_lsp() {
         .pointer("/contents/value")
         .and_then(Value::as_str)
         .unwrap()
-        .contains("自定义属性"));
+        .contains("custom properties"));
     assert!(
         started.elapsed() < Duration::from_secs(2),
         "NoteE LSP was blocked by a hanging Python server: {:?}",
@@ -1300,7 +1442,7 @@ fn lsp_python_spawn_does_not_block_note_lsp() {
 fn lsp_python_proxy_degrades_without_server() {
     let vault = setup_vault();
     let root = vault.path();
-    let mut client = Client::start_with_env(Some(root), &[("NOTEE_PY_LSP", "")]);
+    let mut client = Client::start_in(Some(root), &[("NOTEE_PY_LSP", "")], "zh-CN");
     client.initialize(None);
     let uri = uri_of(root, "nopy.md");
     let text = "@property collection=\"学习\"\n@py\nprint(1)\n@end\n";
@@ -1311,7 +1453,7 @@ fn lsp_python_proxy_degrades_without_server() {
     assert!(warning["params"]["message"]
         .as_str()
         .unwrap()
-        .contains("basedpyright"));
+        .contains("未找到或无法启动 Python 语言服务器（basedpyright"));
 
     // Python requests return null, NoteE hover still works, and the warning
     // is only emitted once per session.

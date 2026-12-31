@@ -4,6 +4,7 @@ pub mod daemon;
 pub mod error;
 pub mod exec;
 pub mod history;
+pub mod language;
 pub mod link_index;
 pub mod links;
 pub mod markdown;
@@ -39,7 +40,8 @@ pub use links::{
     LinkOccurrence, LinkResolution, LinkSpan, ResolutionStatus, WikiLink,
 };
 pub use parser::{
-    directive_lines, note_title, parse_note, parse_note_errors, parse_note_lenient, ParseError,
+    directive_lines, note_title, parse_note, parse_note_errors, parse_note_errors_in,
+    parse_note_lenient, ParseError,
 };
 pub use properties::{
     compare_property_values, is_reserved_property_key, is_valid_property_key, load_property_config,

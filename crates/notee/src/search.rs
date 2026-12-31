@@ -23,16 +23,21 @@ fn parse_property_filters(raw: &[String]) -> Result<BTreeMap<String, String>, No
     let mut filters = BTreeMap::new();
     for item in raw {
         let (key, value) = item.split_once('=').ok_or_else(|| {
-            NoteeError::Invalid(format!("--property expects KEY=VALUE, got `{item}`"))
+            NoteeError::Invalid(message!(
+                "--property 应为 KEY=VALUE，实际为 `{item}`",
+                "--property expects KEY=VALUE, got `{item}`"
+            ))
         })?;
         let key = key.trim();
         if !is_valid_property_key(key) || is_reserved_property_key(key) {
-            return Err(NoteeError::Invalid(format!(
+            return Err(NoteeError::Invalid(message!(
+                "--property 键名 `{key}` 无效（请使用自定义属性名）",
                 "invalid --property key `{key}` (use a custom property name)"
             )));
         }
         if filters.insert(key.to_string(), value.to_string()).is_some() {
-            return Err(NoteeError::Invalid(format!(
+            return Err(NoteeError::Invalid(message!(
+                "--property 的键名 `{key}` 重复",
                 "duplicate --property key `{key}`"
             )));
         }
@@ -55,14 +60,16 @@ pub fn run_search(
 ) -> Result<(), NoteeError> {
     let query = args.query.join(" ").trim().to_string();
     if query.is_empty() {
-        return Err(NoteeError::Invalid(
-            "search query cannot be empty".to_string(),
-        ));
+        return Err(NoteeError::Invalid(message!(
+            "搜索内容不能为空",
+            "search query cannot be empty"
+        )));
     }
     if args.limit == 0 {
-        return Err(NoteeError::Invalid(
-            "--limit must be at least 1".to_string(),
-        ));
+        return Err(NoteeError::Invalid(message!(
+            "--limit 不能小于 1",
+            "--limit must be at least 1"
+        )));
     }
     let properties = parse_property_filters(&args.property)?;
     let options = SearchOptions {
@@ -168,11 +175,18 @@ pub fn run_search(
     }
 
     if hits.is_empty() {
-        println!("（没有匹配的笔记）");
+        println!("{}", tr!("（没有匹配的笔记）", "(No matching notes)"));
     } else {
         for (_, hit) in &hits {
             if hit.matches.is_empty() {
-                println!("{}: (匹配标题/文件名)", hit.path);
+                println!(
+                    "{}",
+                    message!(
+                        "{}: (匹配标题/文件名)",
+                        "{}: (title or filename match)",
+                        hit.path
+                    )
+                );
             } else {
                 for matched in &hit.matches {
                     println!("{}:{}: {}", hit.path, matched.line, matched.text);
@@ -181,13 +195,20 @@ pub fn run_search(
         }
         if total > hits.len() {
             println!(
-                "（共 {total} 篇匹配，显示前 {} 篇；用 --limit 调整）",
-                hits.len()
+                "{}",
+                message!(
+                    "（共 {total} 篇匹配，显示前 {} 篇；用 --limit 调整）",
+                    "({total} matching notes, showing the first {}. Adjust with --limit.)",
+                    hits.len()
+                )
             );
         }
     }
     for warning in &warnings {
-        eprintln!("notee: 警告: {warning}");
+        eprintln!(
+            "{}",
+            message!("notee: 警告: {warning}", "notee: warning: {warning}")
+        );
     }
     Ok(())
 }

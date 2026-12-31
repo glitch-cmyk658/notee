@@ -2,6 +2,7 @@
 -- Run from the repo root:
 --   nvim --headless -u NONE --cmd 'set rtp+=./nvim' -l nvim/tests/headless.lua
 
+local expected = dofile("nvim/tests/language_fixture.lua")
 local failures = {}
 local function check(cond, msg)
     if not cond then
@@ -89,7 +90,7 @@ local function buf_map_desc(bufnr, lhs)
     end
     return nil
 end
-check(buf_map_desc(buf, "<CR>") == "NoteE: 打开链接", "NoteE K mapping installed at attach")
+check(buf_map_desc(buf, "<CR>") == expected("NoteE: 打开链接", "NoteE: Open link"), "NoteE K mapping installed at attach")
 vim.keymap.set("n", "<CR>", function() end, { buffer = buf, desc = "foreign mapping" })
 vim.api.nvim_exec_autocmds("CursorMoved", { buffer = buf })
 check(
@@ -107,7 +108,7 @@ vim.api.nvim_create_autocmd("LspAttach", {
 })
 vim.api.nvim_exec_autocmds("LspAttach", { buffer = buf })
 local restored = vim.wait(1000, function()
-    return buf_map_desc(buf, "<CR>") == "NoteE: 打开链接"
+    return buf_map_desc(buf, "<CR>") == expected("NoteE: 打开链接", "NoteE: Open link")
 end, 10)
 check(
     restored,
@@ -194,7 +195,8 @@ set_cursor_on("[[missing]]", 4)
 local select_calls = {}
 vim.ui.select = function(items, opts, on_choice)
     table.insert(select_calls, { items = items, prompt = opts and opts.prompt })
-    -- 1 = （不归类，放未收纳）
+    check(items[1] == expected("（不归类，放未收纳）", "(Leave in Inbox)"), "localized Inbox choice")
+    check(items[#items] == expected("＋ 新建合集…", "+ New collection…"), "localized new collection choice")
     on_choice(items[1], 1)
 end
 check(links.create_from_cursor(buf) == true, "create_from_cursor returns true")
@@ -369,12 +371,13 @@ for _, win in ipairs(vim.api.nvim_list_wins()) do
     end
 end
 local stats_text = table.concat(stats_lines or {}, "\n")
-check(stats_text:find("笔记 3", 1, true) ~= nil, "stats float shows totals: " .. stats_text)
+check(stats_text:find(expected("笔记 3", "Notes 3"), 1, true) ~= nil, "stats float shows totals: " .. stats_text)
 check(stats_text:find("学习", 1, true) ~= nil, "stats float shows collection")
 check(stats_text:find("a.md:4", 1, true) ~= nil, "stats float lists broken link source")
-check(stats_text:find("解析警告", 1, true) ~= nil, "stats float shows warnings section: " .. stats_text)
+check(stats_text:find(expected("解析警告", "Parse warnings"), 1, true) ~= nil, "stats float shows warnings section: " .. stats_text)
 check(stats_text:find("broken.md", 1, true) ~= nil, "stats float lists skipped note: " .. stats_text)
 if stats_win then
+    check(vim.wo[stats_win].wrap, "long translated statistics wrap inside the float")
     local float_ns = vim.api.nvim_get_namespaces()["notee_float"]
     local stats_marks = float_ns
         and vim.api.nvim_buf_get_extmarks(
@@ -459,7 +462,7 @@ if s_win then
 end
 local qf = vim.fn.getqflist({ title = 1, items = 1 })
 check(
-    type(qf.title) == "string" and qf.title == "NoteE: search Beta",
+    type(qf.title) == "string" and qf.title == expected("NoteE: 搜索 Beta", "NoteE: search Beta"),
     "search sets quickfix title: " .. tostring(qf.title)
 )
 local qf_items = qf.items or {}
@@ -492,7 +495,7 @@ check(search.open(buf, { "meta" }) == true, "search meta-only returns true")
 s_win = find_float()
 s_text = s_win and float_text(s_win) or ""
 check(
-    s_text:find("meta.md  (匹配标题/文件名)", 1, true) ~= nil,
+    s_text:find(expected("meta.md  (匹配标题/文件名)", "meta.md  (title or filename match)"), 1, true) ~= nil,
     "meta-only search row: " .. s_text
 )
 if s_win then
@@ -550,7 +553,7 @@ vim.ui.input = function(opts, cb)
 end
 check(search.open(buf, {}) == true, "search prompt path returns true")
 vim.ui.input = original_input
-check(asked_prompt and asked_prompt:find("搜索", 1, true) ~= nil, "search prompt text shown")
+check(asked_prompt and asked_prompt:find(expected("搜索", "search"), 1, true) ~= nil, "search prompt text shown")
 s_win = find_float()
 check(s_win ~= nil, "prompted search opens float")
 if s_win then

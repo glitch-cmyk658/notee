@@ -78,7 +78,14 @@ impl Report {
                 };
                 writeln!(out, "{icon} {}  {}", item.name, clean(&item.message))?;
             }
-            writeln!(out, "\n{errors} 项错误，{warnings} 项警告")?;
+            writeln!(
+                out,
+                "{}",
+                message!(
+                    "\n{errors} 项错误，{warnings} 项警告",
+                    "\nErrors: {errors}, warnings: {warnings}"
+                )
+            )?;
         }
         Ok(ExitCode::from(u8::from(errors != 0)))
     }
@@ -93,13 +100,20 @@ impl Report {
                 _ => self.add(
                     "python",
                     Warning,
-                    format!("{} 无法确认 Python 3 版本", path.display()),
+                    message!(
+                        "{} 无法确认 Python 3 版本",
+                        "{} could not confirm Python 3 version",
+                        path.display()
+                    ),
                 ),
             },
             None => self.add(
                 "python",
                 Warning,
-                format!("找不到 {python}，无法检查或运行 @py"),
+                message!(
+                    "找不到 {python}，无法检查或运行 @py",
+                    "Cannot find {python} to check or run @py"
+                ),
             ),
         }
         let override_cmd = env::var_os(lsp_py::PY_LSP_ENV);
@@ -107,15 +121,29 @@ impl Report {
             .as_ref()
             .map_or(!py_enabled, |v| v.to_string_lossy().trim().is_empty())
         {
-            self.add("python-lsp", Info, "已禁用");
+            self.add("python-lsp", Info, tr!("已禁用", "Disabled"));
         } else if let Some(cmd) = lsp_py::python_lsp_command() {
             if let Some(path) = lsp_py::find_in_path(&cmd[0]) {
                 self.add("python-lsp", Good, path.display().to_string());
             } else {
-                self.add("python-lsp", Warning, "找不到 NOTEE_PY_LSP 指定的程序");
+                self.add(
+                    "python-lsp",
+                    Warning,
+                    tr!(
+                        "找不到 NOTEE_PY_LSP 指定的程序",
+                        "Executable specified by NOTEE_PY_LSP not found"
+                    ),
+                );
             }
         } else {
-            self.add("python-lsp", Info, "未安装可选的 basedpyright / pyright");
+            self.add(
+                "python-lsp",
+                Info,
+                tr!(
+                    "未安装可选的 basedpyright / pyright",
+                    "Optional basedpyright / pyright not installed"
+                ),
+            );
         }
         if let Some(path) = executable("notify-send") {
             self.add("notify-send", Good, path.display().to_string());
@@ -135,14 +163,40 @@ impl Report {
                 )
             });
             match owner.as_deref() {
-                Some("b true") => self.add("notifications", Good, "桌面通知服务已注册"),
-                Some("b false") => {
-                    self.add("notifications", Info, "桌面通知服务尚未注册，可能按需启动")
-                }
-                _ => self.add("notifications", Info, "无法通过 busctl 确认桌面通知服务"),
+                Some("b true") => self.add(
+                    "notifications",
+                    Good,
+                    tr!(
+                        "桌面通知服务已注册",
+                        "Desktop notification service registered"
+                    ),
+                ),
+                Some("b false") => self.add(
+                    "notifications",
+                    Info,
+                    tr!(
+                        "桌面通知服务尚未注册，可能按需启动",
+                        "Notification service not registered, may start on demand"
+                    ),
+                ),
+                _ => self.add(
+                    "notifications",
+                    Info,
+                    tr!(
+                        "无法通过 busctl 确认桌面通知服务",
+                        "Cannot verify notification service via busctl"
+                    ),
+                ),
             }
         } else {
-            self.add("notify-send", Warning, "未找到 notify-send，桌面通知不可用");
+            self.add(
+                "notify-send",
+                Warning,
+                tr!(
+                    "未找到 notify-send，桌面通知不可用",
+                    "notify-send missing, desktop notifications unavailable"
+                ),
+            );
         }
     }
 
@@ -150,27 +204,53 @@ impl Report {
         use Level::{Error, Info, Ok as Good, Warning};
         self.root = Some(root.to_string_lossy().into_owned());
         if !root.join(".notee").exists() {
-            self.add("marker", Warning, "缺少 .notee 标记，自动发现可能失败");
+            self.add(
+                "marker",
+                Warning,
+                tr!(
+                    "缺少 .notee 标记，自动发现可能失败",
+                    "Missing .notee marker, automatic discovery may fail"
+                ),
+            );
         }
         match timeouts
             .unwrap_or(settings::Timeouts::Default(std::time::Duration::ZERO))
             .for_root(root)
         {
             Ok(_) if timeouts.is_none() => (),
-            Ok(t) => self.add("timeout", Good, format!("执行超时 {} 秒", t.as_secs_f64())),
+            Ok(t) => self.add(
+                "timeout",
+                Good,
+                message!("执行超时 {} 秒", "Execution timeout: {} s", t.as_secs_f64()),
+            ),
             Err(e) => self.add("timeout", Error, e.to_string()),
         }
         match Vault::check_cache(root) {
-            Ok(true) => self.add("cache", Good, "索引格式与版本有效"),
-            Ok(false) => self.add("cache", Info, "尚无索引缓存"),
-            Err(e) => self.add("cache", Warning, format!("vault-index.json 无法使用：{e}")),
+            Ok(true) => self.add(
+                "cache",
+                Good,
+                tr!("索引格式与版本有效", "Valid index format and version"),
+            ),
+            Ok(false) => self.add("cache", Info, tr!("尚无索引缓存", "No cached index yet")),
+            Err(e) => self.add(
+                "cache",
+                Warning,
+                message!(
+                    "vault-index.json 无法使用：{e}",
+                    "Cannot use vault-index.json: {e}"
+                ),
+            ),
         }
         let properties = notee_core::properties_path(root);
         if fs::metadata(&properties).is_ok_and(|meta| !meta.is_file()) {
             self.add(
                 "vault",
                 Error,
-                format!("{} 不是普通文件", properties.display()),
+                message!(
+                    "{} 不是普通文件",
+                    "{} is not a regular file",
+                    properties.display()
+                ),
             );
             return;
         }
@@ -191,8 +271,9 @@ impl Report {
                 self.add(
                     "trigger",
                     Warning,
-                    format!(
+                    message!(
                         "{} 定时执行缺少 @input 默认值：{}",
+                        "{} missing @input defaults for scheduled execution: {}",
                         note.rel_path.display(),
                         note.required_inputs.join(", ")
                     ),
@@ -204,17 +285,21 @@ impl Report {
         self.add(
             "vault",
             Info,
-            format!(
+            message!(
                 "已读取 {} 篇笔记，{} 个链接",
-                index.stats.notes, index.stats.links
+                "Read {} notes and {} links",
+                index.stats.notes,
+                index.stats.links
             ),
         );
         for note in index.notes {
             for link in note.links {
                 let reason = match link.status {
-                    ResolutionStatus::Broken => "坏链",
-                    ResolutionStatus::Ambiguous => "多义链接",
-                    ResolutionStatus::Ok if link.heading_missing => "缺少标题",
+                    ResolutionStatus::Broken => tr!("坏链", "Broken link"),
+                    ResolutionStatus::Ambiguous => tr!("多义链接", "Ambiguous link"),
+                    ResolutionStatus::Ok if link.heading_missing => {
+                        tr!("缺少标题", "Missing heading")
+                    }
                     ResolutionStatus::Ok => continue,
                 };
                 self.add(
@@ -242,19 +327,39 @@ impl Report {
         let inactive = if scheduled { Warning } else { Info };
         match regular_file(&path) {
             Err(e) => self.add("daemon", Warning, e),
-            Ok(false) => self.add("daemon", inactive, "未发现 daemon 心跳"),
+            Ok(false) => self.add(
+                "daemon",
+                inactive,
+                tr!("未发现 daemon 心跳", "No daemon heartbeat"),
+            ),
             Ok(true) => match heartbeat::read_heartbeat_at(&path) {
-                None => self.add("daemon", Warning, "daemon.json 无法读取或格式无效"),
+                None => self.add(
+                    "daemon",
+                    Warning,
+                    tr!(
+                        "daemon.json 无法读取或格式无效",
+                        "Unreadable or invalid daemon.json"
+                    ),
+                ),
                 Some(b) => match now_ms().checked_sub(b.heartbeat_ms) {
-                    None => self.add("daemon", Warning, "心跳时间在未来"),
+                    None => self.add(
+                        "daemon",
+                        Warning,
+                        tr!("心跳时间在未来", "Heartbeat is in the future"),
+                    ),
                     Some(age) => {
                         let fresh = age <= heartbeat::HEARTBEAT_FRESH_MS;
                         self.add(
                             "daemon",
                             if fresh { Good } else { inactive },
-                            format!(
+                            message!(
                                 "心跳{}（{}前）",
-                                if fresh { "正常" } else { "已过期" },
+                                "Heartbeat {} ({} ago)",
+                                if fresh {
+                                    tr!("正常", "fresh")
+                                } else {
+                                    tr!("已过期", "stale")
+                                },
                                 crate::daemon::format_age(age)
                             ),
                         );
@@ -272,7 +377,11 @@ fn regular_file(path: &Path) -> Result<bool, String> {
     match fs::symlink_metadata(path) {
         Ok(m) if m.is_file() => Ok(true),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Ok(_) => Err(format!("{} 不是普通文件", path.display())),
+        Ok(_) => Err(message!(
+            "{} 不是普通文件",
+            "{} is not a regular file",
+            path.display()
+        )),
         Err(e) => Err(format!("{}: {e}", path.display())),
     }
 }
@@ -329,7 +438,11 @@ pub fn run(root: Option<&Path>, python: &str, json_mode: bool) -> ExitCode {
         settings::Timeouts::from_global(&g)
     }) {
         Ok(t) => {
-            report.add("settings", Good, "全局配置有效");
+            report.add(
+                "settings",
+                Good,
+                tr!("全局配置有效", "Valid global settings"),
+            );
             Some(t)
         }
         Err(e) => {
@@ -347,7 +460,11 @@ pub fn run(root: Option<&Path>, python: &str, json_mode: bool) -> ExitCode {
             report.add(
                 "scope",
                 Level::Info,
-                format!("检查 {} 个工作区", scope.roots.len()),
+                message!(
+                    "检查 {} 个工作区",
+                    "Workspaces to check: {}",
+                    scope.roots.len()
+                ),
             );
             for root in scope.roots {
                 report.vault(&root, timeouts);

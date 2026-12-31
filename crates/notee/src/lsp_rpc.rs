@@ -31,7 +31,10 @@ pub(crate) fn read_message(reader: &mut impl BufRead) -> std::io::Result<Option<
     let Some(length) = length else {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
-            "missing Content-Length header",
+            tr!(
+                "缺少 Content-Length 请求头",
+                "missing Content-Length header"
+            ),
         ));
     };
     let mut body = vec![0u8; length];

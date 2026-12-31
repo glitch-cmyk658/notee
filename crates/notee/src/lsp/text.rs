@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use notee_core::parse_note_errors;
+use notee_core::parse_note_errors_in;
 use serde_json::{json, Value};
 
 pub(super) fn initialize_root(params: &Value) -> Option<PathBuf> {
@@ -39,7 +39,7 @@ pub(super) fn position_params(params: &Value) -> Option<(String, u32, u32)> {
 
 /// Convert all parser errors for a note into LSP diagnostics (whole-line ranges).
 pub(super) fn diagnostics_for(text: &str) -> Vec<Value> {
-    let mut errors = parse_note_errors(text);
+    let mut errors = parse_note_errors_in(text, crate::language::current());
     errors.sort_by_key(|error| error.line);
     errors
         .into_iter()

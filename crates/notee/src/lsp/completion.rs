@@ -76,10 +76,10 @@ fn key_suggestions(
             kind: KIND_PROPERTY,
             detail: Some(
                 match key.as_str() {
-                    "collection" => "合集名",
-                    "tag" => "标签",
-                    "sort" => "排序方式",
-                    _ => "属性",
+                    "collection" => tr!("合集名", "Collection name"),
+                    "tag" => tr!("标签", "Tag"),
+                    "sort" => tr!("排序方式", "Sort order"),
+                    _ => tr!("属性", "Property"),
                 }
                 .to_string(),
             ),
@@ -164,8 +164,8 @@ pub(super) fn completions_with(
                 edit_end: kw_end,
                 label: directive.name.to_string(),
                 kind: KIND_KEYWORD,
-                detail: Some(directive.summary.to_string()),
-                documentation: Some(directive.help.to_string()),
+                detail: Some(directive.summary().to_string()),
+                documentation: Some(directive.help().to_string()),
                 new_text: directive.name.to_string(),
             })
             .collect();
@@ -266,10 +266,10 @@ pub(super) fn completions_with(
         return Vec::new();
     }
     let detail = match key {
-        "collection" => "合集",
-        "tag" => "标签",
-        "sort" => "排序",
-        _ => "属性",
+        "collection" => tr!("合集", "Collection"),
+        "tag" => tr!("标签", "Tag"),
+        "sort" => tr!("排序", "Sort"),
+        _ => tr!("属性", "Property"),
     };
 
     // Find the current list item (after the last unquoted comma) and whether

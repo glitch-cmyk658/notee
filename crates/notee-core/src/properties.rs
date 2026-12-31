@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::error::NoteeError;
+use crate::language::{diagnostics, localized, Language};
 
 pub const PROPERTIES_FILE: &str = ".notee-properties.json";
 pub const PROPERTIES_FORMAT_VERSION: u32 = 1;
@@ -64,36 +65,52 @@ pub fn load_property_config(root: &Path) -> Result<PropertyConfig, NoteeError> {
         }
         Err(source) => return Err(NoteeError::io(PROPERTIES_FILE, source)),
     };
+    let language = diagnostics(Language::Chinese);
     let config: PropertyConfig = serde_json::from_slice(&bytes).map_err(|error| {
-        NoteeError::Invalid(format!("属性顺序清单 {PROPERTIES_FILE} 损坏：{error}"))
+        NoteeError::Invalid(localized!(
+            language,
+            "属性顺序清单 {PROPERTIES_FILE} 损坏：{error}",
+            "Corrupt property order file {PROPERTIES_FILE}: {error}"
+        ))
     })?;
     if config.version > PROPERTIES_FORMAT_VERSION {
-        return Err(NoteeError::Invalid(format!(
+        return Err(NoteeError::Invalid(localized!(
+            language,
             "属性顺序清单 {PROPERTIES_FILE} 版本 {} 太新（当前支持 {}）",
-            config.version, PROPERTIES_FORMAT_VERSION
+            "Property order file {PROPERTIES_FILE} version {} is too new (supported version: {})",
+            config.version,
+            PROPERTIES_FORMAT_VERSION
         )));
     }
     for (key, values) in &config.orders {
         if !is_valid_property_key(key) {
-            return Err(NoteeError::Invalid(format!(
-                "属性顺序清单 {PROPERTIES_FILE} 中属性名 `{key}` 非法（需 ASCII 标识符：字母或 _ 开头，后接字母/数字/_/-）"
+            return Err(NoteeError::Invalid(localized!(
+                language,
+                "属性顺序清单 {PROPERTIES_FILE} 中属性名 `{key}` 非法（需 ASCII 标识符：字母或 _ 开头，后接字母/数字/_/-）",
+                "Invalid property name `{key}` in {PROPERTIES_FILE} (start with an ASCII letter or _, followed by ASCII letters, digits, _ or -)"
             )));
         }
         if is_reserved_property_key(key) {
-            return Err(NoteeError::Invalid(format!(
-                "属性顺序清单 {PROPERTIES_FILE} 不能给内置键 `{key}` 声明顺序"
+            return Err(NoteeError::Invalid(localized!(
+                language,
+                "属性顺序清单 {PROPERTIES_FILE} 不能给内置键 `{key}` 声明顺序",
+                "Cannot set an order for built-in key `{key}` in {PROPERTIES_FILE}"
             )));
         }
         if values.is_empty() {
-            return Err(NoteeError::Invalid(format!(
-                "属性顺序清单 {PROPERTIES_FILE} 中 `{key}` 的顺序列表为空"
+            return Err(NoteeError::Invalid(localized!(
+                language,
+                "属性顺序清单 {PROPERTIES_FILE} 中 `{key}` 的顺序列表为空",
+                "Empty order for `{key}` in {PROPERTIES_FILE}"
             )));
         }
         let mut seen = BTreeSet::new();
         for value in values {
             if !seen.insert(value.as_str()) {
-                return Err(NoteeError::Invalid(format!(
-                    "属性顺序清单 {PROPERTIES_FILE} 中 `{key}` 的顺序列表有重复值 `{value}`"
+                return Err(NoteeError::Invalid(localized!(
+                    language,
+                    "属性顺序清单 {PROPERTIES_FILE} 中 `{key}` 的顺序列表有重复值 `{value}`",
+                    "Duplicate value `{value}` in the order for `{key}` in {PROPERTIES_FILE}"
                 )));
             }
         }

@@ -14,6 +14,7 @@ use regex::RegexBuilder;
 use serde::Serialize;
 
 use crate::error::NoteeError;
+use crate::language::{diagnostics, localized, Language};
 use crate::properties::{is_reserved_property_key, is_valid_property_key};
 use crate::vault::{NoteRecord, Vault};
 
@@ -61,9 +62,11 @@ impl Matcher {
     fn build(options: &SearchOptions) -> Result<Self, NoteeError> {
         let query = options.query.trim();
         if query.is_empty() {
-            return Err(NoteeError::Invalid(
-                "search query cannot be empty".to_string(),
-            ));
+            return Err(NoteeError::Invalid(localized!(
+                diagnostics(Language::English),
+                "搜索内容不能为空",
+                "search query cannot be empty"
+            )));
         }
         if options.regex {
             let regex = RegexBuilder::new(query)
@@ -71,7 +74,11 @@ impl Matcher {
                 .multi_line(true)
                 .build()
                 .map_err(|error| {
-                    NoteeError::Invalid(format!("invalid regex `{query}`: {error}"))
+                    NoteeError::Invalid(localized!(
+                        diagnostics(Language::English),
+                        "正则表达式 `{query}` 无效：{error}",
+                        "invalid regex `{query}`: {error}"
+                    ))
                 })?;
             return Ok(Self::Regex(regex));
         }
@@ -80,9 +87,11 @@ impl Matcher {
             .map(|term| term.to_lowercase())
             .collect();
         if terms.is_empty() {
-            return Err(NoteeError::Invalid(
-                "search query cannot be empty".to_string(),
-            ));
+            return Err(NoteeError::Invalid(localized!(
+                diagnostics(Language::English),
+                "搜索内容不能为空",
+                "search query cannot be empty"
+            )));
         }
         Ok(Self::Literal { terms })
     }
@@ -111,7 +120,9 @@ impl Matcher {
 fn validate_options(options: &SearchOptions) -> Result<(), NoteeError> {
     for key in options.properties.keys() {
         if !is_valid_property_key(key) || is_reserved_property_key(key) {
-            return Err(NoteeError::Invalid(format!(
+            return Err(NoteeError::Invalid(localized!(
+                diagnostics(Language::English),
+                "属性筛选键 `{key}` 无效",
                 "invalid property filter key `{key}`"
             )));
         }

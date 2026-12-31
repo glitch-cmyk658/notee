@@ -1,11 +1,13 @@
 # CLI 参考
 
+**简体中文** · [English](cli.en.md)
+
 > 本文件汇总 `notee` 的命令行为、退出码、JSON 契约与内部机器接口。架构与状态模型见 [../DESIGN.md](../DESIGN.md)，daemon 与提醒的运行语义见 [daemon.md](daemon.md)。
 
 ## 命令概览与行为
 
 ```text
-notee [--root DIR] [--python CMD] [--timeout SECS] [<command>]
+notee [--lang auto|zh-CN|en] [--root DIR] [--python CMD] [--timeout SECS] [<command>]
 
 不带子命令直接运行 `notee` 会打开 TUI（等同于 `notee tui`）。常用命令：
 
@@ -24,8 +26,9 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [<command>]
   lsp         在 stdio 上运行语言服务器（nvim 插件自动启动）：实时语法诊断、hover、补全、双链跳转、@py Python 代理
 ```
 
+- `--lang` 临时覆盖[全局语言](settings.md#语言)，适用于终端界面、示例、命令帮助说明、常用命令输出和桌面通知。例如 `notee --lang zh-CN` 打开中文界面，`notee tui --lang en` 打开英文界面。用 `notee demo --lang en` 创建英文示例。`--json` 字段名保持不变，`stdout` 保存所选示例的实际输出。
 - `demo` 在当前目录新建 `notee-demo/`，写入 `.notee` 标记和四篇 Markdown，运行内置的 `board.md`，结果保存在示例库的 `.state/`。不登记工作区，忽略 `NOTEE_ROOT`，不接受 `--root`。支持 `--python`、`--timeout` 和 `--json`（与 `run` 同结构，`command` 为 `demo`）。已有同名路径时返回 1，不覆盖、不执行。Python 启动失败会保留示例，解决问题并核对代码后可用 `notee run notee-demo/board.md` 重跑。
-- `run`/`check` 的 `--root` 默认取笔记祖先里最近的 `.notee` 目录，否则取笔记所在目录；`run` 要求笔记在库内。
+- `run` 和 `check` 从笔记所在目录逐级向上查找最近的 `.notee` 标记，以包含标记的目录为库根。找不到标记时，直接用笔记所在目录作为库根。两条命令都无需预先登记工作区。若显式传入 `--root DIR`，解析符号链接后笔记必须位于该目录内。
 - `lsp`：参见 [Helix 和 Emacs 配置](editors.md)。在 stdin/stdout 上跑 LSP（JSON-RPC 2.0，全量文档同步），给编辑器提供实时语法诊断（一次报全部 NoteE 指令解析错误）、`@` 指令与 `@property`/`@query` 参数补全、指令/双链 hover 和双链跳转定义；并代理 Python 语言服务器为 `@py ... @end` 块提供补全、hover、跳转定义与实时类型/语法诊断（和 NoteE 诊断合并显示，只发布映射回 `@py` 代码行的诊断）。库根取 `--root`/`NOTEE_ROOT`，否则取 LSP 客户端的 `rootUri`/`workspaceFolders`，或从打开的文件向上找 `.notee`。nvim 插件在库内打开笔记时自动用 `notee --root <库> lsp` 启动，一般不用手工运行。Python 服务器优先用 `NOTEE_PY_LSP`（空白分隔命令；空串=禁用），否则仅在全局 `lsp.python` 开启时（默认开启）在 PATH 与 `~/.local/bin` 里找 `basedpyright-langserver` / `pyright-langserver`；找不到时原有功能照常、只提示一次。
 - `remind` 是全局的（存在 `~/.local/state/notee/reminders.json`），不需要在笔记库里，也不受 `--root` 影响；详见 [daemon.md](daemon.md) 的「一行提醒」。
 - `triggers`/`history` **默认作用于所有已登记工作区**，不论 cwd 在哪（库内跑也不会缩窄）；`--root DIR`（或 `NOTEE_ROOT`）只作用于指定库。单库时保持原来的输出/JSON 形状；多库时人类输出按工作区分组/带路径前缀，JSON 顶层多出 `roots`，每条记录带 `root`。`daemon` 默认盯所有登记工作区，`--root`/`NOTEE_ROOT` 只盯单库。
@@ -34,7 +37,7 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [<command>]
 - 工作区登记表在 `~/.config/notee/config.json`，最近使用/上次合集在 `~/.local/state/notee/state.json`（遵循 `XDG_CONFIG_HOME`/`XDG_STATE_HOME`）；daemon 心跳写在各库自己的 `.state/daemon.json`（每个库独立，同一个库同一时间只有一个 daemon 实际执行，另起的 daemon 会靠 `.state/daemon.lock` 跳过该库；不同库可以各跑各的）。配置和状态文件带 `version: 1` 字段（读取兼容缺失/`0`/`1`，`>1` 报错拒绝）；保存时加锁并重新读盘合并外部改动（例如 TUI 开着时另开终端 `notee workspace add` 不会丢），再原子写回。`notee workspace` 每行打印一个绝对路径（方便复制）；`notee workspace add DIR` 登记一个目录（目录里没有 `.notee` 时会自动创建标记），`notee workspace remove DIR` 只移出登记表、不动文件。不再扫描 home 自动发现库；`notee tui --root DIR`、TUI 工作区选择页按 `a` 新建/添加、或 `quick` 收纳进某库时会把打开的库自动登记。
 - 笔记读取/解析失败（包括仍使用已移除 `@notify` 的旧笔记）会被跳过而不是静默吞掉：`links`/`triggers`/`daemon` 的 JSON 与 stderr、TUI 状态栏、触发器浮层都会带 `warnings`/警告。Markdown 围栏代码块、`@py...@end` 和缩进代码块里的 `[[...]]`/`#` 不算链接或标题。
 - 触发器和提醒的投递语义是 at-least-once：先执行/发送成功，才记录已触发（`.state/triggers.json` 或提醒状态）；如果保存状态失败只告警、不记已触发，下一次 tick 可能把同一分钟/同一条提醒再执行或再通知一次。宁可重复，也不静默漏发。
-- `tui` 优先取 `--root` → `NOTEE_ROOT` → cwd 祖先里的 `.notee` 直接进库；三者都没有时打开**工作区选择页**。`quick` 显式给出 `--root`/`NOTEE_ROOT` 时直接写进指定库并跳过工作区选择；否则写完先选工作区再选合集。
+- TUI 优先使用 `--root DIR`，其次使用 `NOTEE_ROOT`，最后才从当前目录向上查找最近的 `.notee` 标记。确定库根后，TUI 会直接打开并自动登记该库。三者都没有时显示**工作区选择页**。`quick` 显式给出 `--root`/`NOTEE_ROOT` 时直接写进指定库并跳过工作区选择；否则写完先选工作区再选合集。
 - 全局 `daemon.notifications` 可设为 `"all"`（默认）、`"failures"` 或 `"off"`，只控制定时笔记的桌面通知，详见[用户配置](settings.md)。
 - 执行超时按 `--timeout` → 库根 `.notee.toml` → 全局 `settings.toml` → 30 秒取值，见[用户配置](settings.md)；超出平台可表示范围（如 `--timeout 1e300`）会返回 `invalid` 错误而不是 panic。Unix 上超时会杀掉整个子进程组，非 Unix 只杀直接子进程。`@py` 输出通过临时文件捕获，不会因孙进程持有 stdout/stderr 而挂起。
 - 退出码：0 成功；1 解析/输入/编译/运行失败，以及直接命令（`remind`/`workspace`/`triggers` 等）校验出的参数错误（如 `remind cancel` 缺编号、取消不存在的编号）；2 clap 层面的命令行用法错误（未知子命令、缺必填位置参数等）。
@@ -67,10 +70,12 @@ notee doctor --json                # 给脚本或 AI 读取
 ## 5. CLI 契约（原 DESIGN §5）
 
 ```text
-notee [--root DIR] [--python CMD] [--timeout SECS] [<command>]
+notee [--lang auto|zh-CN|en] [--root DIR] [--python CMD] [--timeout SECS] [<command>]
 
   不带子命令直接运行 `notee` 打开 TUI（等同 `notee tui`）
 
+  demo
+  doctor
   quick
   remind [17:00 内容 | tomorrow 09:30 内容 | daily 08:00 内容 | cancel <编号>]
   tui
@@ -84,7 +89,8 @@ notee [--root DIR] [--python CMD] [--timeout SECS] [<command>]
   lsp
 
 内部机器接口（clap `hide`，不出现在 --help / README 主流程；供 nvim 插件、测试与包装脚本调用）：
-  --json（所有子命令单行 JSON 输出）
+  --json（支持此选项的命令输出单行 JSON）
+  print-language
   inspect <note.md>
   links [--stdin-note NOTE]
   tui --cwd-file PATH

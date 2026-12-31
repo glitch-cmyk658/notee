@@ -1,7 +1,7 @@
 use std::thread::{self, JoinHandle};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use notee_core::{parse_note, run_reviewed_note, RunOptions, RunReport};
+use notee_core::{exec::run_reviewed_note_in, parser::parse_note_in, RunOptions, RunReport};
 use ratatui::{text::Line, Frame};
 use unicode_width::UnicodeWidthChar;
 
@@ -66,11 +66,14 @@ impl App {
         let Some(reader) = &mut self.reader else {
             return;
         };
-        match parse_note(&reader.text) {
+        match parse_note_in(&reader.text, self.prefs.language) {
             Err(e) => self.set_status(format!("L{}: {}", e.line, e.message), MessageKind::Error),
-            Ok(doc) if doc.blocks.is_empty() => {
-                self.set_status("当前笔记没有 @py 代码块", MessageKind::Info)
-            }
+            Ok(doc) if doc.blocks.is_empty() => self.set_status(
+                self.prefs
+                    .language
+                    .text("当前笔记没有 @py 代码块", "This note has no @py block"),
+                MessageKind::Info,
+            ),
             Ok(doc) => {
                 reader.run = Some(Dialog::Prepare {
                     fields: doc
@@ -125,6 +128,7 @@ impl App {
                         .python
                         .clone()
                         .unwrap_or_else(|| "python3".into());
+                    let lang = self.prefs.language;
                     let timeout = self.prefs.timeout;
                     let inputs = fields
                         .drain(..)
@@ -134,7 +138,7 @@ impl App {
                         let result = crate::settings::Timeouts::load(timeout)
                             .and_then(|t| t.for_root(&root))
                             .and_then(|timeout| {
-                                run_reviewed_note(
+                                run_reviewed_note_in(
                                     &path,
                                     &source,
                                     &RunOptions {
@@ -144,15 +148,20 @@ impl App {
                                         inputs,
                                         trigger: None,
                                     },
+                                    lang,
                                 )
                             });
                         match result {
-                            Ok(report) => format_report(report),
-                            Err(e) => format!("运行失败：{e}"),
+                            Ok(report) => format_report(lang, report),
+                            Err(e) => localized!(lang, "运行失败：{e}", "Run failed: {e}"),
                         }
                     }) {
                         Ok(worker) => Dialog::Running(worker),
-                        Err(e) => Dialog::result(format!("无法启动：{e}")),
+                        Err(e) => Dialog::result(localized!(
+                            self.prefs.language,
+                            "无法启动：{e}",
+                            "Could not start: {e}"
+                        )),
                     };
                 }
             }
@@ -189,9 +198,12 @@ impl App {
             let Some(Dialog::Running(worker)) = reader.run.take() else {
                 unreachable!()
             };
-            reader.run = Some(Dialog::result(
-                worker.join().unwrap_or_else(|_| "运行线程异常退出".into()),
-            ));
+            reader.run = Some(Dialog::result(worker.join().unwrap_or_else(|_| {
+                self.prefs
+                    .language
+                    .text("运行线程异常退出", "Execution thread panicked")
+                    .into()
+            })));
         }
         let Some(dialog) = reader.run.as_mut() else {
             return;
@@ -208,40 +220,73 @@ impl App {
             } => {
                 if let Some((name, value, required)) = fields.get(*index) {
                     let hint = if *required {
-                        "必填"
+                        self.prefs.language.text("必填", "Required")
                     } else {
-                        "已填默认值，可修改"
+                        self.prefs
+                            .language
+                            .text("已填默认值，可修改", "Default value, editable")
                     };
-                    (
-                        format!(" @input {}/{} ", *index + 1, fields.len()),
-                        vec![
-                            format!("{name} · {hint}"),
-                            search_line(value, inner),
-                            "输入会记录到 .state，请勿填写密码".into(),
-                            "Enter 下一步 · Ctrl+U 清空 · Esc 取消".into(),
-                        ],
-                    )
+                    let lang = self.prefs.language;
+                    let mut lines = vec![format!("{name} · {hint}"), search_line(value, inner)];
+                    for line in [
+                        lang.text(
+                            "输入会记录到 .state，请勿填写密码",
+                            "No passwords. Inputs saved in .state.",
+                        ),
+                        lang.text(
+                            "Enter 下一步 · Ctrl+U 清空 · Esc 取消",
+                            "Enter Next · Ctrl+U Clear · Esc Cancel",
+                        ),
+                    ] {
+                        lines.extend(wrap(line, inner));
+                    }
+                    (format!(" @input {}/{} ", *index + 1, fields.len()), lines)
                 } else {
-                    let mut lines = wrap(&format!("笔记：{:?}", reader.path), inner);
+                    let mut lines = wrap(
+                        &localized!(self.prefs.language, "笔记：{:?}", "Note: {:?}", reader.path),
+                        inner,
+                    );
                     if let Some(target) = output {
                         lines.extend(wrap(
-                            &format!("@output 成功时写入或覆盖：{target:?}（相对笔记目录）"),
+                            &localized!(self.prefs.language, "@output 成功时写入或覆盖：{target:?}（相对笔记目录）", "@output will write or overwrite {target:?} on success (relative to the note directory)"),
                             inner,
                         ));
                     }
                     lines.extend(wrap(
-                        "Python 将以当前用户权限执行，无沙箱。仅运行可信笔记。",
+                        self.prefs.language.text("Python 将以当前用户权限执行，无沙箱。仅运行可信笔记。", "Python runs with your permissions, without a sandbox. Only run notes you trust."),
                         inner,
                     ));
-                    lines.push("y 确认运行 · Esc 取消".into());
+                    lines.push(
+                        self.prefs
+                            .language
+                            .text("y 确认运行 · Esc 取消", "y Run · Esc Cancel")
+                            .into(),
+                    );
                     *visible = inner >= 24 && lines.len() + 2 <= height as usize;
                     if !*visible {
-                        lines = vec!["请放大终端或 Esc 取消".into()];
+                        lines = vec![self
+                            .prefs
+                            .language
+                            .text("请放大终端或 Esc 取消", "Enlarge terminal or Esc to cancel")
+                            .into()];
                     }
-                    (" 确认运行 ".into(), lines)
+                    (
+                        self.prefs
+                            .language
+                            .text(" 确认运行 ", " Confirm run ")
+                            .into(),
+                        lines,
+                    )
                 }
             }
-            Dialog::Running(_) => (" 运行中 ".into(), vec!["等待执行结束或超时…".into()]),
+            Dialog::Running(_) => (
+                self.prefs.language.text(" 运行中 ", " Running ").into(),
+                vec![self
+                    .prefs
+                    .language
+                    .text("等待执行结束或超时…", "Waiting for completion or timeout…")
+                    .into()],
+            ),
             Dialog::Result {
                 text,
                 layout,
@@ -257,8 +302,10 @@ impl App {
                 *end = rows.len().saturating_sub(*page);
                 *scroll = (*scroll).min(*end);
                 (
-                    format!(
+                    localized!(
+                        self.prefs.language,
                         " 运行结果 {}/{} · ↑↓ 滚动 · Esc 返回 ",
+                        " Run result {}/{} · ↑↓ Scroll · Esc Back ",
                         *scroll + 1,
                         *end + 1
                     ),
@@ -277,16 +324,16 @@ impl App {
     }
 }
 
-fn format_report(report: RunReport) -> String {
+fn format_report(lang: crate::language::Language, report: RunReport) -> String {
     let mut text = format!("{} · {} ms", report.status.as_str(), report.duration_ms);
     if let Some(error) = report.error {
         text.push_str(&format!("\n{error}"));
     }
     if let Some(path) = report.output_path {
         let status = if report.output_written {
-            "已写入"
+            lang.text("已写入", "written")
         } else {
-            "未写入"
+            lang.text("未写入", "not written")
         };
         text.push_str(&format!("\n@output {status} {}", path.display()));
     }

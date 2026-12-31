@@ -170,7 +170,9 @@ impl App {
         let inner = width.saturating_sub(2) as usize;
         let mut lines = vec![
             Line::from(Span::styled(
-                " 关键词或筛选条件：",
+                self.prefs
+                    .language
+                    .text(" 关键词或筛选条件：", " Keywords or filters"),
                 Style::default().fg(self.prefs.theme.secondary),
             )),
             Line::from(Span::styled(
@@ -178,12 +180,24 @@ impl App {
                 accent_bold(self.prefs.theme.warning),
             )),
             Line::from(Span::styled(
-                fit(" 关键词全部匹配，忽略大小写 · 属性值精确匹配", inner),
+                fit(
+                    self.prefs.language.text(
+                        " 关键词全部匹配，忽略大小写 · 属性值精确匹配",
+                        " All keywords, case-insensitive · Exact property values",
+                    ),
+                    inner,
+                ),
                 Style::default().fg(self.prefs.theme.muted),
             )),
         ];
         lines.push(Line::from(Span::styled(
-            fit(" 示例：tag:工作 collection:项目 status:todo 会议", inner),
+            fit(
+                self.prefs.language.text(
+                    " 示例：tag:工作 collection:项目 status:todo 会议",
+                    " Example: tag:work collection:Projects status:todo meeting",
+                ),
+                inner,
+            ),
             Style::default().fg(self.prefs.theme.muted),
         )));
         if !input.message.is_empty() {
@@ -193,7 +207,9 @@ impl App {
             )));
         }
         lines.push(Line::from(Span::styled(
-            " Enter 搜索 · Esc 取消",
+            self.prefs
+                .language
+                .text(" Enter 搜索 · Esc 取消", " Enter Search · Esc Cancel"),
             Style::default().fg(self.prefs.theme.muted),
         )));
         let height = (lines.len() as u16 + 2).min(area.height);
@@ -202,7 +218,7 @@ impl App {
             self.prefs.theme.popup_bg,
             width,
             height,
-            " 全文搜索 ",
+            self.prefs.language.text(" 全文搜索 ", " Search notes "),
             lines,
         );
     }
@@ -219,12 +235,20 @@ impl App {
             .get(self.tab)
             .and_then(|tab| tab.collection.as_deref())
         {
-            Some(name) => format!("将放入合集：{name}"),
-            None => "将放入未收纳".to_string(),
+            Some(name) => localized!(
+                self.prefs.language,
+                "将放入合集：{name}",
+                "Collection: {name}"
+            ),
+            None => self
+                .prefs
+                .language
+                .text("将放入未收纳", "Save without a collection")
+                .to_string(),
         };
         let mut lines = vec![
             Line::from(Span::styled(
-                " 标题：",
+                self.prefs.language.text(" 标题：", " Title"),
                 Style::default().fg(self.prefs.theme.secondary),
             )),
             Line::from(Span::styled(
@@ -243,7 +267,9 @@ impl App {
             )));
         }
         lines.push(Line::from(Span::styled(
-            " Enter 创建 · Esc 取消",
+            self.prefs
+                .language
+                .text(" Enter 创建 · Esc 取消", " Enter Create · Esc Cancel"),
             Style::default().fg(self.prefs.theme.muted),
         )));
         let height = (lines.len() as u16 + 2).min(area.height);
@@ -252,7 +278,7 @@ impl App {
             self.prefs.theme.popup_bg,
             width,
             height,
-            " 新建笔记 ",
+            self.prefs.language.text(" 新建笔记 ", " New note "),
             lines,
         );
     }
@@ -266,7 +292,7 @@ impl App {
         let inner = width.saturating_sub(2) as usize;
         let mut lines = vec![
             Line::from(Span::styled(
-                " 合集名：",
+                self.prefs.language.text(" 合集名：", " Collection name"),
                 Style::default().fg(self.prefs.theme.secondary),
             )),
             Line::from(Span::styled(
@@ -275,8 +301,10 @@ impl App {
             )),
             Line::from(Span::styled(
                 fit(
-                    &format!(
+                    &localized!(
+                        self.prefs.language,
                         " 空合集也会保留，创建后按 {} 新建笔记",
+                        " Empty collections are kept. Press {} to add a note",
                         self.prefs.keys.get('n')
                     ),
                     inner,
@@ -291,7 +319,9 @@ impl App {
             )));
         }
         lines.push(Line::from(Span::styled(
-            " Enter 创建 · Esc 取消",
+            self.prefs
+                .language
+                .text(" Enter 创建 · Esc 取消", " Enter Create · Esc Cancel"),
             Style::default().fg(self.prefs.theme.muted),
         )));
         let height = (lines.len() as u16 + 2).min(area.height);
@@ -300,7 +330,7 @@ impl App {
             self.prefs.theme.popup_bg,
             width,
             height,
-            " 新建合集 ",
+            self.prefs.language.text(" 新建合集 ", " New collection "),
             lines,
         );
     }
@@ -321,7 +351,9 @@ impl App {
         let mut lines = Vec::new();
         if picker.entries.is_empty() {
             lines.push(Line::from(Span::styled(
-                "  （暂无 @trigger）",
+                self.prefs
+                    .language
+                    .text("  （暂无 @trigger）", "  (No @trigger entries)"),
                 Style::default().fg(self.prefs.theme.muted),
             )));
         }
@@ -348,7 +380,7 @@ impl App {
             lines.push(Line::from(Span::styled(fit(&text, inner), style)));
         }
         if let Some(info) = picker.entries.get(selected) {
-            let mut detail = format!(" 笔记：{}", info.note);
+            let mut detail = localized!(self.prefs.language, " 笔记：{}", " Note: {}", info.note);
             if let Some(message) = &info.message {
                 detail.push_str(" · ");
                 detail.push_str(message);
@@ -365,8 +397,10 @@ impl App {
             self.prefs.theme.popup_bg,
             width,
             height,
-            &format!(
+            &localized!(
+                self.prefs.language,
                 " 触发器 · {}/{} 选择 · Enter 打开 · {} 刷新 · Esc 关闭 ",
+                " Triggers · {}/{} Select · Enter Open · {} Refresh · Esc Close ",
                 self.prefs.keys.get('j'),
                 self.prefs.keys.get('k'),
                 self.prefs.keys.get('r')
@@ -388,12 +422,22 @@ impl App {
         }
         let header_line = if let Some(view) = &self.agenda {
             let tabs = if view.all {
-                "今日   [全部待办]"
+                self.prefs
+                    .language
+                    .text("今日   [全部待办]", "Today   [All tasks]")
             } else {
-                "[今日]   全部待办"
+                self.prefs
+                    .language
+                    .text("[今日]   全部待办", "[Today]   All tasks")
             };
             Line::styled(
-                format!(" {tabs} · {} 项 · {}", self.visible.len(), view.today),
+                localized!(
+                    self.prefs.language,
+                    " {tabs} · {} 项 · {}",
+                    " {tabs} · Tasks: {} · {}",
+                    self.visible.len(),
+                    view.today
+                ),
                 Style::default()
                     .fg(self.prefs.theme.accent)
                     .add_modifier(Modifier::BOLD),
@@ -421,22 +465,38 @@ impl App {
             lines.push(Line::from(""));
             let hint = if let Some(view) = &self.agenda {
                 if view.all {
-                    "  暂无待办 · @property status=\"todo\"".to_owned()
+                    self.prefs
+                        .language
+                        .text(
+                            "  暂无待办 · @property status=\"todo\"",
+                            "  No tasks · @property status=\"todo\"",
+                        )
+                        .to_owned()
                 } else {
-                    "  没有逾期或今天到期的任务".to_owned()
+                    self.prefs
+                        .language
+                        .text(
+                            "  没有逾期或今天到期的任务",
+                            "  No tasks overdue or due today",
+                        )
+                        .to_owned()
                 }
             } else if self
                 .tabs
                 .get(self.tab)
                 .is_some_and(|tab| tab.collection.is_some())
             {
-                format!(
+                localized!(
+                    self.prefs.language,
                     "  这个合集里还没有笔记（按 {} 新建）",
+                    "  Empty collection ({} New note)",
                     self.prefs.keys.get('n')
                 )
             } else {
-                format!(
+                localized!(
+                    self.prefs.language,
                     "  未收纳里还没有笔记（按 {} 新建）",
+                    "  No unfiled notes ({} New note)",
                     self.prefs.keys.get('n')
                 )
             };
@@ -463,7 +523,7 @@ impl App {
                 let meta = if self.agenda.is_some() {
                     String::new()
                 } else {
-                    note_meta(note, now)
+                    note_meta(self.prefs.language, note, now)
                 };
                 let title = fit(&note.title, width_px.saturating_sub(2 + width(&meta) + 1));
                 let head = format!("{}{}  {}", if selected { "▶ " } else { "  " }, title, meta);
@@ -474,8 +534,11 @@ impl App {
                 };
                 lines.push(Line::from(Span::styled(fit(&head, width_px), head_style)));
                 let preview = match &self.agenda {
-                    Some(view) => format!("  {}", view.meta(note)),
-                    None => format!("  {}", preview_for(&note.text, &note.title)),
+                    Some(view) => format!("  {}", view.meta(self.prefs.language, note)),
+                    None => format!(
+                        "  {}",
+                        preview_for(self.prefs.language, &note.text, &note.title)
+                    ),
                 };
                 lines.push(Line::from(Span::styled(
                     fit(&preview, width_px),
@@ -503,17 +566,35 @@ impl App {
         );
         let keys = &self.prefs.keys;
         let help = if self.agenda.is_some() {
-            format!(
+            localized!(
+                self.prefs.language,
                 "←/→ 切换 ↑/↓ 选择 Enter 阅读 {} 编辑 {} 刷新 Esc 返回合集",
+                "←/→ Switch ↑/↓ Select Enter Read {} Edit {} Refresh Esc Back",
                 keys.get('e'),
                 keys.get('r')
             )
         } else {
             let agenda = keys
                 .optional_key('A')
-                .map(|key| format!("{key} 今日/待办 "))
+                .map(|key| localized!(self.prefs.language, "{key} 今日/待办 ", "{key} Agenda "))
                 .unwrap_or_default();
-            format!("{} 搜索 {agenda}←/→ 合集 {}/{} 选择 Enter 阅读 {} 编辑 {} 新建 {} 新合集 {} 触发器 {} 工作区 {} 退出", self.prefs.keys.get('/'), self.prefs.keys.get('j'), self.prefs.keys.get('k'), self.prefs.keys.get('e'), self.prefs.keys.get('n'), self.prefs.keys.get('c'), self.prefs.keys.get('t'), self.prefs.keys.get('w'), self.prefs.keys.get('q'))
+            if width_px < 108 {
+                localized!(
+                    self.prefs.language,
+                    "{} 搜索 {agenda}←/→ 合集 Enter 阅读 {} 编辑 {} 新建 {} 工作区 {} 退出",
+                    "{} Search {agenda}←/→ Tabs Enter Read {} Edit {} New {} Workspaces {} Quit",
+                    keys.get('/'),
+                    keys.get('e'),
+                    keys.get('n'),
+                    keys.get('w'),
+                    keys.get('q')
+                )
+            } else {
+                localized!(self.prefs.language,
+                    "{} 搜索 {agenda}←/→ 合集 {}/{} 选择 Enter 阅读 {} 编辑 {} 新建 {} 新合集 {} 触发器 {} 工作区 {} 退出",
+                    "{} Search {agenda}←/→ Tabs {}/{} Select Enter Read {} Edit {} New {} Collection {} Triggers {} Workspaces {} Quit",
+                    keys.get('/'), keys.get('j'), keys.get('k'), keys.get('e'), keys.get('n'), keys.get('c'), keys.get('t'), keys.get('w'), keys.get('q'))
+            }
         };
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
@@ -536,7 +617,13 @@ impl App {
             return;
         };
         let width_px = body.width as usize;
-        let header_line = format!(" 搜索：{} · {} 篇匹配", search.query, search.hits.len());
+        let header_line = localized!(
+            self.prefs.language,
+            " 搜索：{} · {} 篇匹配",
+            " Search: {} · Matches: {}",
+            search.query,
+            search.hits.len()
+        );
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 fit(&header_line, header.width as usize),
@@ -555,8 +642,10 @@ impl App {
         if search.hits.is_empty() {
             lines.push(Line::from(""));
             lines.push(Line::from(Span::styled(
-                format!(
+                localized!(
+                    self.prefs.language,
                     "  没有匹配的笔记（按 {} 改搜索词，Esc 返回列表）",
+                    "  No matches ({} Change search, Esc Back)",
                     self.prefs.keys.get('/')
                 ),
                 Style::default().fg(self.prefs.theme.muted),
@@ -588,14 +677,23 @@ impl App {
                 };
                 lines.push(Line::from(Span::styled(fit(&head, width_px), head_style)));
                 let snippet = match hit.matches.first() {
-                    Some(first) if hit.matches.len() > 1 => format!(
+                    Some(first) if hit.matches.len() > 1 => localized!(
+                        self.prefs.language,
                         "  L{}: {}（共 {} 行）",
+                        "  L{}: {} (lines matched: {})",
                         first.line,
                         first.text,
                         hit.matches.len()
                     ),
                     Some(first) => format!("  L{}: {}", first.line, first.text),
-                    None => "  （匹配标题/文件名/元数据）".to_string(),
+                    None => self
+                        .prefs
+                        .language
+                        .text(
+                            "  （匹配标题/文件名/元数据）",
+                            "  (Title, file name or metadata match)",
+                        )
+                        .to_string(),
                 };
                 lines.push(Line::from(Span::styled(
                     fit(&snippet, width_px),
@@ -613,8 +711,10 @@ impl App {
             )
         } else if let Some(hit) = search.hits.get(search.selected) {
             (
-                format!(
+                localized!(
+                    self.prefs.language,
                     " 搜索「{}」· {}/{} · {}",
+                    " Search “{}” · {}/{} · {}",
                     search.query,
                     search.selected + 1,
                     search.hits.len(),
@@ -624,7 +724,12 @@ impl App {
             )
         } else {
             (
-                format!(" 搜索「{}」· 0 篇匹配", search.query),
+                localized!(
+                    self.prefs.language,
+                    " 搜索「{}」· 0 篇匹配",
+                    " Search “{}” · No matches",
+                    search.query
+                ),
                 Style::default().fg(self.prefs.theme.muted),
             )
         };
@@ -632,8 +737,10 @@ impl App {
             Paragraph::new(Line::from(Span::styled(fit(&text, width_px), style))),
             status_area,
         );
-        let help = format!(
+        let help = localized!(
+            self.prefs.language,
             "{}/{} 选择 Enter 阅读 {} 编辑 {} 改搜索词 Esc 返回列表 {} 返回",
+            "{}/{} Select Enter Read {} Edit {} Change search Esc List {} Back",
             self.prefs.keys.get('j'),
             self.prefs.keys.get('k'),
             self.prefs.keys.get('e'),
@@ -653,9 +760,21 @@ impl App {
         if let Some(view) = &self.agenda {
             return self.warning_status().unwrap_or_else(|| {
                 if view.all {
-                    " 当前库 · 所有 todo 和 doing 笔记".into()
+                    self.prefs
+                        .language
+                        .text(
+                            " 当前库 · 所有 todo 和 doing 笔记",
+                            " This vault · All todo and doing notes",
+                        )
+                        .into()
                 } else {
-                    " 当前库 · 已逾期和今天到期的待办".into()
+                    self.prefs
+                        .language
+                        .text(
+                            " 当前库 · 已逾期和今天到期的待办",
+                            " This vault · Overdue or due today",
+                        )
+                        .into()
                 }
             });
         }
@@ -664,8 +783,10 @@ impl App {
             .get(self.tab)
             .map(|t| t.name.as_str())
             .unwrap_or("");
-        let base = format!(
+        let base = localized!(
+            self.prefs.language,
             " NoteE · {} · {} · {} 篇",
+            " NoteE · {} · {} · Notes: {}",
             shorten_home(&self.root),
             name,
             self.visible.len()
@@ -726,7 +847,7 @@ impl App {
             )
         };
         let header_width = header.width as usize;
-        let right = format!("{links} 链接 ");
+        let right = localized!(self.prefs.language, "{links} 链接 ", "Links: {links} ");
         let left = fit(
             &format!(" {title} · {rel}"),
             header_width.saturating_sub(width(&right)),
@@ -774,15 +895,17 @@ impl App {
             Paragraph::new(Line::from(Span::styled(fit(&status, width_px), style))),
             status_area,
         );
-        let help = format!(
+        let help = localized!(
+            self.prefs.language,
             "{}/{} 滚动 PgUp/PgDn 翻页 {} 编辑 {}{} 触发器 {} 工作区 {} 列表",
+            "{}/{} Scroll PgUp/PgDn Page {} Edit {}{} Triggers {} Workspaces {} List",
             self.prefs.keys.get('j'),
             self.prefs.keys.get('k'),
             self.prefs.keys.get('e'),
             self.prefs
                 .keys
                 .run_key()
-                .map(|key| format!("{key} 运行 "))
+                .map(|key| localized!(self.prefs.language, "{key} 运行 ", "{key} Run "))
                 .unwrap_or_default(),
             self.prefs.keys.get('t'),
             self.prefs.keys.get('w'),
@@ -816,10 +939,10 @@ pub(super) fn now_ms() -> u128 {
         .unwrap_or(0)
 }
 
-pub(super) fn format_age(mtime_ms: u128, now: u128) -> String {
+pub(super) fn format_age(lang: crate::language::Language, mtime_ms: u128, now: u128) -> String {
     let secs = now.saturating_sub(mtime_ms) / 1000;
     match secs {
-        0..=59 => "刚刚".to_string(),
+        0..=59 => lang.text("刚刚", "just now").to_string(),
         60..=3599 => format!("{}m", secs / 60),
         3600..=86_399 => format!("{}h", secs / 3600),
         86_400..=2_591_999 => format!("{}d", secs / 86_400),
@@ -828,7 +951,7 @@ pub(super) fn format_age(mtime_ms: u128, now: u128) -> String {
     }
 }
 
-pub(super) fn note_meta(note: &NoteRecord, now: u128) -> String {
+pub(super) fn note_meta(lang: crate::language::Language, note: &NoteRecord, now: u128) -> String {
     let mut parts = Vec::new();
     if !note.tags.is_empty() {
         parts.push(
@@ -848,11 +971,11 @@ pub(super) fn note_meta(note: &NoteRecord, now: u128) -> String {
                 .join(" "),
         );
     }
-    parts.push(format_age(note.mtime_ms, now));
+    parts.push(format_age(lang, note.mtime_ms, now));
     parts.join(" · ")
 }
 
-pub(super) fn preview_for(text: &str, title: &str) -> String {
+pub(super) fn preview_for(lang: crate::language::Language, text: &str, title: &str) -> String {
     let mut parts = Vec::new();
     for (_, raw) in content_lines(text) {
         let trimmed = raw.trim();
@@ -866,7 +989,7 @@ pub(super) fn preview_for(text: &str, title: &str) -> String {
         }
     }
     if parts.is_empty() {
-        "(空笔记)".to_string()
+        lang.text("(空笔记)", "(Empty note)").to_string()
     } else {
         parts.join(" · ")
     }

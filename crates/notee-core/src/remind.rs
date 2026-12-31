@@ -4,6 +4,7 @@
 //! stores a time + text in `~/.local/state/notee/reminders.json`, and the
 //! regular daemon delivers desktop notifications when they are due.
 
+use crate::language::Language;
 use serde::{Deserialize, Serialize};
 
 use crate::ast::Trigger;
@@ -191,9 +192,21 @@ fn format_ymd((year, month, day): (i32, u32, u32)) -> String {
 /// - `tomorrow 09:30 交作业` / `明天 09:30 交作业`
 /// - `daily 08:00 吃药` / `每天 08:00 吃药`
 pub fn parse_remind_words(words: &[String], now_ms: u64) -> Result<NewReminder, NoteeError> {
+    parse_remind_words_in(words, now_ms, Language::Chinese)
+}
+
+pub fn parse_remind_words_in(
+    words: &[String],
+    now_ms: u64,
+    lang: Language,
+) -> Result<NewReminder, NoteeError> {
     if words.is_empty() {
         return Err(NoteeError::Invalid(
-            "缺少提醒时间和内容；用法：notee remind 17:00 内容".to_string(),
+            lang.text(
+                "缺少提醒时间和内容；用法：notee remind 17:00 内容",
+                "Expected time and text, e.g. notee remind 17:00 Take a break",
+            )
+            .to_string(),
         ));
     }
     let first = words[0].trim();
@@ -205,14 +218,24 @@ pub fn parse_remind_words(words: &[String], now_ms: u64) -> Result<NewReminder, 
     };
     let Some(time_token) = rest.first() else {
         return Err(NoteeError::Invalid(
-            "缺少时间；用法：notee remind daily 08:00 吃药".to_string(),
+            lang.text(
+                "缺少时间；用法：notee remind daily 08:00 吃药",
+                "Missing time, e.g. notee remind daily 08:00 Breakfast",
+            )
+            .to_string(),
         ));
     };
     let Some((hour, minute)) = parse_time(time_token.trim()) else {
-        return Err(NoteeError::Invalid(format!(
-            "看不懂时间 “{}”，请用 24 小时制 HH:MM，比如 17:00",
-            time_token.trim()
-        )));
+        return Err(NoteeError::Invalid(match lang {
+            Language::Chinese => format!(
+                "看不懂时间 “{}”，请用 24 小时制 HH:MM，比如 17:00",
+                time_token.trim()
+            ),
+            Language::English => format!(
+                "Invalid time “{}”. Use 24-hour HH:MM, e.g. 17:00",
+                time_token.trim()
+            ),
+        }));
     };
     let text = rest[1..]
         .iter()
@@ -222,7 +245,11 @@ pub fn parse_remind_words(words: &[String], now_ms: u64) -> Result<NewReminder, 
         .join(" ");
     if text.is_empty() {
         return Err(NoteeError::Invalid(
-            "提醒内容不能为空，比如：notee remind 17:00 吃药".to_string(),
+            lang.text(
+                "提醒内容不能为空，比如：notee remind 17:00 吃药",
+                "Missing reminder text, e.g. notee remind 17:00 Take a break",
+            )
+            .to_string(),
         ));
     }
     let time = canonical_time(hour, minute);
@@ -238,13 +265,26 @@ pub fn parse_remind_words(words: &[String], now_ms: u64) -> Result<NewReminder, 
     let now_local = local_time(epoch_secs(now_ms));
     let date = if mode == "tomorrow" {
         let tomorrow = shift_local_date(now_local.year, now_local.month, now_local.day, 1)
-            .ok_or_else(|| NoteeError::Invalid(format!("无法计算明天 {time} 的时间")))?;
-        local_datetime_ms(tomorrow.0, tomorrow.1, tomorrow.2, hour, minute)
-            .ok_or_else(|| NoteeError::Invalid(format!("无法计算明天 {time} 的时间")))?;
+            .ok_or_else(|| {
+                NoteeError::Invalid(match lang {
+                    Language::Chinese => format!("无法计算明天 {time} 的时间"),
+                    Language::English => format!("Cannot calculate tomorrow at {time}"),
+                })
+            })?;
+        local_datetime_ms(tomorrow.0, tomorrow.1, tomorrow.2, hour, minute).ok_or_else(|| {
+            NoteeError::Invalid(match lang {
+                Language::Chinese => format!("无法计算明天 {time} 的时间"),
+                Language::English => format!("Cannot calculate tomorrow at {time}"),
+            })
+        })?;
         format_ymd(tomorrow)
     } else {
-        let target = next_run_ms(&trigger, now_ms)
-            .ok_or_else(|| NoteeError::Invalid(format!("无法计算 {time} 的下一次提醒时间")))?;
+        let target = next_run_ms(&trigger, now_ms).ok_or_else(|| {
+            NoteeError::Invalid(match lang {
+                Language::Chinese => format!("无法计算 {time} 的下一次提醒时间"),
+                Language::English => format!("Cannot calculate next reminder at {time}"),
+            })
+        })?;
         date_of_ms(target)
     };
     Ok(NewReminder {
@@ -257,8 +297,12 @@ pub fn parse_remind_words(words: &[String], now_ms: u64) -> Result<NewReminder, 
 
 /// Human-friendly schedule label relative to `now_ms`.
 pub fn schedule_label(reminder: &Reminder, now_ms: u64) -> String {
+    schedule_label_in(reminder, now_ms, Language::Chinese)
+}
+
+pub fn schedule_label_in(reminder: &Reminder, now_ms: u64, lang: Language) -> String {
     match reminder.kind {
-        ReminderKind::Daily => format!("每天 {}", reminder.time),
+        ReminderKind::Daily => format!("{} {}", lang.text("每天", "Daily"), reminder.time),
         ReminderKind::Once => {
             let Some(date) = reminder.date.as_deref() else {
                 return reminder.time.clone();
@@ -272,11 +316,11 @@ pub fn schedule_label(reminder: &Reminder, now_ms: u64) -> String {
                 .map(format_ymd)
                 .unwrap_or_default();
             if date == today {
-                format!("今天 {}", reminder.time)
+                format!("{} {}", lang.text("今天", "Today"), reminder.time)
             } else if date == tomorrow {
-                format!("明天 {}", reminder.time)
+                format!("{} {}", lang.text("明天", "Tomorrow"), reminder.time)
             } else if date == yesterday {
-                format!("昨天 {}", reminder.time)
+                format!("{} {}", lang.text("昨天", "Yesterday"), reminder.time)
             } else if date.starts_with(&today[..today.len().min(5)]) {
                 let month_day = date.get(5..).unwrap_or(date);
                 format!("{month_day} {}", reminder.time)

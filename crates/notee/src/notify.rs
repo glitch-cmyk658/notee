@@ -25,9 +25,12 @@ pub fn notify_reminder(text: &str, schedule: &str, late_minutes: u64) -> bool {
 
 fn reminder_notification(text: &str, schedule: &str, late_minutes: u64) -> (String, String) {
     let body = if late_minutes > 0 {
-        format!("补发 · 定时提醒 · {schedule}")
+        message!(
+            "补发 · 定时提醒 · {schedule}",
+            "Late · Reminder · {schedule}"
+        )
     } else {
-        format!("定时提醒 · {schedule}")
+        message!("定时提醒 · {schedule}", "Reminder · {schedule}")
     };
     (text.to_string(), body)
 }
@@ -66,15 +69,21 @@ fn notification_for(run: &TriggerRun) -> (String, String) {
         run.title.clone()
     };
     let Some(report) = run.report.as_ref() else {
-        let reason = run.error.as_deref().unwrap_or("执行失败");
-        return (summary, format!("运行失败：{reason}"));
+        let reason = run
+            .error
+            .as_deref()
+            .unwrap_or(tr!("执行失败", "execution failed"));
+        return (
+            summary,
+            message!("运行失败：{reason}", "Run failed: {reason}"),
+        );
     };
     let body = if !report.ok {
         let reason = report
             .error
             .clone()
-            .unwrap_or_else(|| format!("状态：{}", report.status.as_str()));
-        format!("运行失败：{reason}")
+            .unwrap_or_else(|| message!("状态：{}", "status: {}", report.status.as_str()));
+        message!("运行失败：{reason}", "Run failed: {reason}")
     } else if let Some(line) = report
         .stdout
         .lines()
@@ -87,12 +96,12 @@ fn notification_for(run: &TriggerRun) -> (String, String) {
         .as_ref()
         .and_then(|path| path.file_name())
     {
-        format!("已写入 {}", name.to_string_lossy())
+        message!("已写入 {}", "Wrote {}", name.to_string_lossy())
     } else {
-        format!("定时提醒 · {}", run.trigger)
+        message!("定时提醒 · {}", "Reminder · {}", run.trigger)
     };
     if run.late_minutes > 0 {
-        (summary, format!("补发 · {body}"))
+        (summary, message!("补发 · {body}", "Late · {body}"))
     } else {
         (summary, body)
     }

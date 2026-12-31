@@ -28,7 +28,7 @@ root=$tmp/$name
 install -Dm755 "$binary" "$root/bin/notee"
 # Never copy the working tree wholesale (local .state, notes, etc.).
 cp --parents install.sh scripts/install.py packaging/notee.svg packaging/notee-daemon.service \
-  LICENSE-APACHE LICENSE-MIT examples/tasks/{board,demo,docs,release}.md "$root"
+  nvim/lua/notee/language.lua LICENSE-APACHE LICENSE-MIT examples/{tasks,tasks-en}/{board,demo,docs,release}.md "$root"
 git ls-files -z -- 'nvim/lua/notee/*.lua' | xargs -0 -r cp --parents -t "$root"
 tar -C "$tmp" -czf "$tmp/$archive" "$name"
 (
@@ -47,9 +47,11 @@ tar -C "$tmp" -czf "$tmp/$archive" "$name"
   test -s "$HOME/.local/share/systemd/user/notee-daemon.service"
   ./install.sh >/dev/null
   test -s "$HOME/.local/share/nvim/site/pack/notee/start/notee/lua/notee/init.lua"
+  test -s "$HOME/.local/share/nvim/site/pack/notee/start/notee/lua/notee/language.lua"
   notee check examples/tasks/board.md
   notee run examples/tasks/board.md | grep -Fx '还有 2 项待办'
-  (cd "$HOME" && notee demo | grep -Fx '还有 2 项待办')
+  (cd "$HOME" && notee demo --lang zh-CN | grep -Fx '还有 2 项待办')
+  (cd "$tmp" && notee --lang en demo | grep -Fx 'Open tasks: 2')
   ./install.sh --uninstall >/dev/null
   test ! -e "$HOME/.local/bin/notee"
   test -s examples/tasks/demo.md

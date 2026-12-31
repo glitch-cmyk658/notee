@@ -60,18 +60,18 @@ fn diagnostics_cover_every_error_with_line_ranges() {
     assert!(diagnostics[0]["message"]
         .as_str()
         .unwrap()
-        .contains("unknown directive"));
+        .contains("未知指令"));
     assert!(
         diagnostics[1]["message"]
             .as_str()
             .unwrap()
-            .contains("invalid time")
+            .contains("无效时间")
             || diagnostics[1]["message"].as_str().unwrap().contains("cron")
     );
     assert!(diagnostics[2]["message"]
         .as_str()
         .unwrap()
-        .contains("invalid input name"));
+        .contains("无效的输入名"));
 }
 
 #[test]
@@ -82,7 +82,7 @@ fn diagnostics_report_unclosed_code_block_at_its_start_line() {
     assert!(diagnostics[0]["message"]
         .as_str()
         .unwrap()
-        .contains("unclosed `@py`"));
+        .contains("`@py` 代码块未闭合"));
 }
 
 #[test]

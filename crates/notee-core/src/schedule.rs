@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ast::Trigger;
 use crate::error::NoteeError;
+use crate::language::{diagnostics, localized, Language};
 
 pub const TRIGGER_STATE_FILE: &str = "triggers.json";
 
@@ -109,17 +110,23 @@ pub struct Cron {
 
 impl Cron {
     pub fn parse(expr: &str) -> Result<Self, String> {
+        Self::parse_in(expr, Language::English)
+    }
+
+    pub(crate) fn parse_in(expr: &str, language: Language) -> Result<Self, String> {
         let fields: Vec<&str> = expr.split_whitespace().collect();
         if fields.len() != 5 {
-            return Err(format!(
+            return Err(localized!(
+                language,
+                "无效的 cron 表达式 `{expr}`（需要 5 个字段：分、时、日、月、星期）",
                 "invalid cron `{expr}` (expected 5 fields: minute hour day month weekday)"
             ));
         }
-        let minutes = parse_cron_field(fields[0], 0, 59)?;
-        let hours = parse_cron_field(fields[1], 0, 23)? as u32;
-        let days_of_month = parse_cron_field(fields[2], 1, 31)? as u32;
-        let months = parse_cron_field(fields[3], 1, 12)? as u16;
-        let mut days_of_week = parse_cron_field(fields[4], 0, 7)?;
+        let minutes = parse_cron_field(language, fields[0], 0, 59)?;
+        let hours = parse_cron_field(language, fields[1], 0, 23)? as u32;
+        let days_of_month = parse_cron_field(language, fields[2], 1, 31)? as u32;
+        let months = parse_cron_field(language, fields[3], 1, 12)? as u16;
+        let mut days_of_week = parse_cron_field(language, fields[4], 0, 7)?;
         // Cron accepts both 0 and 7 for Sunday.
         if days_of_week & (1 << 7) != 0 {
             days_of_week = (days_of_week & !(1 << 7)) | 1;
@@ -179,38 +186,66 @@ fn digits(s: &str) -> Option<u32> {
         .flatten()
 }
 
-fn parse_cron_field(field: &str, min: u32, max: u32) -> Result<u64, String> {
+fn parse_cron_field(language: Language, field: &str, min: u32, max: u32) -> Result<u64, String> {
     let mut bits: u64 = 0;
     for part in field.split(',') {
         if part.is_empty() {
-            return Err(format!("empty item in cron field `{field}`"));
+            return Err(localized!(
+                language,
+                "cron 字段 `{field}` 中有空项",
+                "empty item in cron field `{field}`"
+            ));
         }
         let (base, raw_step) = part
             .split_once('/')
             .map_or((part, None), |(b, s)| (b, Some(s)));
         let step = match raw_step {
             None => 1,
-            Some("0") => return Err(format!("cron step must be > 0 in field `{field}`")),
-            Some(step) => digits(step)
-                .ok_or_else(|| format!("invalid cron step `{step}` in field `{field}`"))?,
+            Some(step) => digits(step).ok_or_else(|| {
+                localized!(
+                    language,
+                    "cron 字段 `{field}` 的步长 `{step}` 无效",
+                    "invalid cron step `{step}` in field `{field}`"
+                )
+            })?,
         };
+        if step == 0 {
+            return Err(localized!(
+                language,
+                "cron 字段 `{field}` 的步长必须大于 0",
+                "cron step must be > 0 in field `{field}`"
+            ));
+        }
         let (start, end) = if base == "*" {
             (min, max)
         } else if let Some((a, b)) = base.split_once('-') {
             let (Some(a), Some(b)) = (digits(a), digits(b)) else {
-                return Err(format!("invalid cron range `{base}` in field `{field}`"));
+                return Err(localized!(
+                    language,
+                    "cron 字段 `{field}` 的范围 `{base}` 无效",
+                    "invalid cron range `{base}` in field `{field}`"
+                ));
             };
             if a < min || b > max || a > b {
-                return Err(format!(
+                return Err(localized!(
+                    language,
+                    "cron 字段 `{field}` 的范围 `{base}` 超出限制（{min}-{max}）",
                     "cron range `{base}` out of bounds for field `{field}` ({min}-{max})"
                 ));
             }
             (a, b)
         } else {
-            let value = digits(base)
-                .ok_or_else(|| format!("invalid cron value `{base}` in field `{field}`"))?;
+            let value = digits(base).ok_or_else(|| {
+                localized!(
+                    language,
+                    "cron 字段 `{field}` 的值 `{base}` 无效",
+                    "invalid cron value `{base}` in field `{field}`"
+                )
+            })?;
             if value < min || value > max {
-                return Err(format!(
+                return Err(localized!(
+                    language,
+                    "cron 字段 `{field}` 的值 `{base}` 超出限制（{min}-{max}）",
                     "cron value `{base}` out of bounds for field `{field}` ({min}-{max})"
                 ));
             }
@@ -342,7 +377,9 @@ impl TriggerState {
             return Ok(Self::default());
         }
         serde_json::from_str(&text).map_err(|error| {
-            NoteeError::Invalid(format!(
+            NoteeError::Invalid(localized!(
+                diagnostics(Language::English),
+                "触发器状态文件 `{}` 无效：{error}",
                 "invalid trigger state `{}`: {error}",
                 path.display()
             ))
@@ -352,7 +389,11 @@ impl TriggerState {
     pub fn save(&self, root: &Path) -> Result<(), NoteeError> {
         let path = Self::path(root);
         let mut bytes = serde_json::to_vec_pretty(self).map_err(|error| {
-            NoteeError::Invalid(format!("failed to serialize trigger state: {error}"))
+            NoteeError::Invalid(localized!(
+                diagnostics(Language::English),
+                "序列化触发器状态失败：{error}",
+                "failed to serialize trigger state: {error}"
+            ))
         })?;
         bytes.push(b'\n');
         crate::exec::atomic_write(&path, &bytes)

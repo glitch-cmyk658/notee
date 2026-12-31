@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::error::NoteeError;
+use crate::language::{diagnostics, localized, Language};
 
 pub const HISTORY_FILE: &str = "history.jsonl";
 pub const HISTORY_MAX_ENTRIES: usize = 500;
@@ -108,7 +109,11 @@ pub fn append_history(root: &Path, entry: &HistoryEntry) -> Result<(), NoteeErro
         .map_err(|source| NoteeError::io(parent.display().to_string(), source))?;
     let _lock = lock_history(&path)?;
     let mut line = serde_json::to_string(entry).map_err(|error| {
-        NoteeError::Invalid(format!("failed to serialize history entry: {error}"))
+        NoteeError::Invalid(localized!(
+            diagnostics(Language::English),
+            "序列化执行历史记录失败：{error}",
+            "failed to serialize history entry: {error}"
+        ))
     })?;
     line.push('\n');
     let mut options = OpenOptions::new();

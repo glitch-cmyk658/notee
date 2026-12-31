@@ -15,10 +15,11 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::error::NoteeError;
+use crate::language::{diagnostics, localized, Language};
 
 pub const COLLECTIONS_FILE: &str = ".notee-collections.json";
 pub const COLLECTIONS_FORMAT_VERSION: u32 = 1;
-const MAX_COLLECTION_NAME_CHARS: usize = 60;
+pub const MAX_COLLECTION_NAME_CHARS: usize = 60;
 const COLLECTIONS_LOCK_FILE: &str = "collections.lock";
 
 /// Reserved tab name for notes without `@property collection`.
@@ -43,23 +44,37 @@ pub fn collections_path(root: &Path) -> PathBuf {
 
 /// Trim and validate a collection name entered by the user.
 pub fn normalize_collection_name(raw: &str) -> Result<String, NoteeError> {
+    normalize_collection_name_in(raw, diagnostics(Language::Chinese))
+}
+
+pub fn normalize_collection_name_in(raw: &str, language: Language) -> Result<String, NoteeError> {
     let name = raw.trim();
     if name.is_empty() {
-        return Err(NoteeError::Invalid("合集名不能为空".to_string()));
+        return Err(NoteeError::Invalid(localized!(
+            language,
+            "合集名不能为空",
+            "Enter a collection name"
+        )));
     }
     if name == INBOX_COLLECTION_NAME {
-        return Err(NoteeError::Invalid(format!(
-            "「{INBOX_COLLECTION_NAME}」是保留名称，不能用作合集名"
+        return Err(NoteeError::Invalid(localized!(
+            language,
+            "「{INBOX_COLLECTION_NAME}」是保留名称，不能用作合集名",
+            "“{INBOX_COLLECTION_NAME}” is reserved"
         )));
     }
     if name.chars().any(|ch| ch.is_control()) {
-        return Err(NoteeError::Invalid(
-            "合集名不能包含换行或控制字符".to_string(),
-        ));
+        return Err(NoteeError::Invalid(localized!(
+            language,
+            "合集名不能包含换行或控制字符",
+            "Remove line breaks and control characters from the collection name"
+        )));
     }
     if name.chars().count() > MAX_COLLECTION_NAME_CHARS {
-        return Err(NoteeError::Invalid(format!(
-            "合集名太长（最多 {MAX_COLLECTION_NAME_CHARS} 个字符）"
+        return Err(NoteeError::Invalid(localized!(
+            language,
+            "合集名太长（最多 {MAX_COLLECTION_NAME_CHARS} 个字符）",
+            "Use at most {MAX_COLLECTION_NAME_CHARS} characters for the collection name"
         )));
     }
     Ok(name.to_string())
@@ -94,12 +109,19 @@ pub fn load_declared_collections(root: &Path) -> Result<Vec<String>, NoteeError>
         return Ok(Vec::new());
     }
     let list: CollectionList = serde_json::from_str(&text).map_err(|error| {
-        NoteeError::Invalid(format!("合集清单 {COLLECTIONS_FILE} 损坏：{error}"))
+        NoteeError::Invalid(localized!(
+            diagnostics(Language::Chinese),
+            "合集清单 {COLLECTIONS_FILE} 损坏：{error}",
+            "Corrupt collection manifest {COLLECTIONS_FILE}: {error}"
+        ))
     })?;
     if list.version > COLLECTIONS_FORMAT_VERSION {
-        return Err(NoteeError::Invalid(format!(
+        return Err(NoteeError::Invalid(localized!(
+            diagnostics(Language::Chinese),
             "合集清单 {COLLECTIONS_FILE} 版本 {} 太新（当前支持 {}）",
-            list.version, COLLECTIONS_FORMAT_VERSION
+            "Collection manifest {COLLECTIONS_FILE} version {} is too new (supported version: {})",
+            list.version,
+            COLLECTIONS_FORMAT_VERSION
         )));
     }
     Ok(clean_names(list.collections))
@@ -143,8 +165,13 @@ fn write_declared_collections(root: &Path, collections: &[String]) -> Result<(),
         version: COLLECTIONS_FORMAT_VERSION,
         collections: clean_names(collections.iter().cloned()),
     };
-    let mut bytes = serde_json::to_vec_pretty(&list)
-        .map_err(|error| NoteeError::Invalid(format!("合集清单序列化失败：{error}")))?;
+    let mut bytes = serde_json::to_vec_pretty(&list).map_err(|error| {
+        NoteeError::Invalid(localized!(
+            diagnostics(Language::Chinese),
+            "合集清单序列化失败：{error}",
+            "Failed to serialize collection manifest: {error}"
+        ))
+    })?;
     bytes.push(b'\n');
     crate::exec::atomic_write(&path, &bytes)
         .map_err(|source| NoteeError::io(COLLECTIONS_FILE, source))

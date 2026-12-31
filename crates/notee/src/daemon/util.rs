@@ -53,6 +53,12 @@ pub(super) fn emit_warning(json_mode: bool, message: &str, seen: &mut BTreeSet<S
     if json_mode {
         println!("{}", json!({"event": "warning", "message": message}));
     } else {
-        eprintln!("notee daemon: 警告: {message}");
+        eprintln!(
+            "{}",
+            message!(
+                "notee daemon: 警告: {message}",
+                "notee daemon: warning: {message}"
+            )
+        );
     }
 }

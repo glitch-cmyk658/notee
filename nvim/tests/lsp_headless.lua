@@ -18,7 +18,9 @@ if vim.uv.fs_stat(repo_debug .. "/notee") then
 end
 
 local root = vim.fn.tempname()
-vim.fn.mkdir(root, "p")
+vim.env.XDG_CONFIG_HOME = root .. "/config"
+vim.fn.mkdir(vim.env.XDG_CONFIG_HOME .. "/notee", "p")
+vim.fn.writefile({'language = "en"'}, vim.env.XDG_CONFIG_HOME .. "/notee/settings.toml")
 vim.fn.writefile({}, root .. "/.notee")
 vim.cmd("filetype plugin indent on")
 

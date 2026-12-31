@@ -67,18 +67,18 @@ impl Agenda {
         tasks.into_iter().map(|(_, _, i)| i).collect()
     }
 
-    pub fn meta(&self, note: &NoteRecord) -> String {
+    pub fn meta(&self, lang: crate::language::Language, note: &NoteRecord) -> String {
         let label = match due(note.properties.get("due")) {
-            Due::Date(d) if d < self.today.as_str() => format!("逾期 {d}"),
-            Due::Date(d) if d == self.today => "今天到期".into(),
+            Due::Date(d) if d < self.today.as_str() => localized!(lang, "逾期 {d}", "Overdue {d}"),
+            Due::Date(d) if d == self.today => lang.text("今天到期", "Due today").into(),
             Due::Date(d) => d.to_owned(),
-            Due::Invalid => "日期无效".into(),
-            Due::Missing => "无日期".into(),
+            Due::Invalid => lang.text("日期无效", "Invalid date").into(),
+            Due::Missing => lang.text("无日期", "No date").into(),
         };
         let status = if note.properties["status"] == "doing" {
-            "进行中"
+            lang.text("进行中", "In progress")
         } else {
-            "待办"
+            lang.text("待办", "To do")
         };
         format!("{label} · {status} · {}", note.rel_path.display())
     }

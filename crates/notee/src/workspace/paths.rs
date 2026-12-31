@@ -9,9 +9,10 @@ pub fn home_dir() -> Result<PathBuf, NoteeError> {
         .filter(|home| !home.is_empty())
         .map(PathBuf::from)
         .ok_or_else(|| {
-            NoteeError::Invalid(
-                "HOME is not set; cannot locate the NoteE workspace registry".to_string(),
-            )
+            NoteeError::Invalid(message!(
+                "未设置 HOME，无法定位 NoteE 工作区登记表",
+                "HOME is not set; cannot locate the NoteE workspace registry"
+            ))
         })
 }
 

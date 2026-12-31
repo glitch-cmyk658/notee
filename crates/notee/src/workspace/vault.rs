@@ -31,7 +31,8 @@ pub fn resolve_vault_root(explicit: Option<&Path>) -> Result<PathBuf, NoteeError
         let canonical = fs::canonicalize(root)
             .map_err(|source| NoteeError::io(root.display().to_string(), source))?;
         if !canonical.is_dir() {
-            return Err(NoteeError::Invalid(format!(
+            return Err(NoteeError::Invalid(message!(
+                "笔记库根路径不是目录：{}",
                 "vault root is not a directory: {}",
                 canonical.display()
             )));
@@ -43,7 +44,8 @@ pub fn resolve_vault_root(explicit: Option<&Path>) -> Result<PathBuf, NoteeError
     }
     let cwd = env::current_dir().map_err(|source| NoteeError::io(".".to_string(), source))?;
     vault_ancestor(&cwd).ok_or_else(|| {
-        NoteeError::Invalid(format!(
+        NoteeError::Invalid(message!(
+            "当前不在 NoteE 笔记库中（从 {} 向上未找到 .notee 标记），请使用 --root DIR 或设置 NOTEE_ROOT",
             "not inside a NoteE vault (no .notee marker found from {}); pass --root DIR or set NOTEE_ROOT",
             cwd.display()
         ))
@@ -75,11 +77,21 @@ pub fn registered_scope() -> Result<Scope, NoteeError> {
         if entry.valid {
             roots.push(fs::canonicalize(&entry.path).unwrap_or_else(|_| entry.path.clone()));
         } else {
-            warnings.push(format!("跳过不存在的工作区：{}", entry.path.display()));
+            warnings.push(message!(
+                "跳过不存在的工作区：{}",
+                "Skipping missing workspace: {}",
+                entry.path.display()
+            ));
         }
     }
     if entries.is_empty() {
-        warnings.push("还没有登记任何工作区；用 `notee workspace add <路径>` 添加".to_string());
+        warnings.push(
+            tr!(
+                "还没有登记任何工作区；用 `notee workspace add <路径>` 添加",
+                "No workspaces registered. Use `notee workspace add <path>` to add one."
+            )
+            .to_string(),
+        );
     }
     Ok(Scope { roots, warnings })
 }
@@ -131,7 +143,11 @@ pub fn prepare_workspace(
     let created_dir = if path.is_dir() {
         false
     } else if path.exists() {
-        return Err(NoteeError::Invalid(format!("不是目录：{}", path.display())));
+        return Err(NoteeError::Invalid(message!(
+            "不是目录：{}",
+            "Not a directory: {}",
+            path.display()
+        )));
     } else if create_missing {
         fs::create_dir_all(&path)
             .map_err(|source| NoteeError::io(path.display().to_string(), source))?;
@@ -144,8 +160,9 @@ pub fn prepare_workspace(
     let canonical = fs::canonicalize(&path)
         .map_err(|source| NoteeError::io(path.display().to_string(), source))?;
     if !canonical.is_dir() {
-        return Err(NoteeError::Invalid(format!(
+        return Err(NoteeError::Invalid(message!(
             "不是目录：{}",
+            "Not a directory: {}",
             canonical.display()
         )));
     }

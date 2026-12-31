@@ -45,20 +45,24 @@ pub(super) fn daemon_view(scope_roots: &[PathBuf], now: u64) -> DaemonView {
 
 pub(crate) fn format_age(ms: u64) -> String {
     if ms < 60_000 {
-        format!("{} 秒", ms / 1000)
+        message!("{} 秒", "{} s", ms / 1000)
     } else if ms < 3_600_000 {
-        format!("{} 分钟", ms / 60_000)
+        message!("{} 分钟", "{} min", ms / 60_000)
     } else if ms < 86_400_000 {
-        format!("{} 小时", ms / 3_600_000)
+        message!("{} 小时", "{} h", ms / 3_600_000)
     } else {
-        format!("{} 天", ms / 86_400_000)
+        message!("{} 天", "{} d", ms / 86_400_000)
     }
 }
 
 pub(super) fn daemon_status_line(view: &DaemonView, scope_roots: &[PathBuf], now: u64) -> String {
     if view.alive {
         let beat = view.heartbeat_ms.unwrap_or(now);
-        let status = format!("运行中（心跳 {}前）", format_age(now.saturating_sub(beat)));
+        let status = message!(
+            "运行中（心跳 {}前）",
+            "running (heartbeat {} ago)",
+            format_age(now.saturating_sub(beat))
+        );
         if view.watching {
             return format!("daemon: {status}");
         }
@@ -72,20 +76,20 @@ pub(super) fn daemon_status_line(view: &DaemonView, scope_roots: &[PathBuf], now
             })
             .map(|root| shorten_home(root))
             .collect();
-        return format!(
+        return message!(
             "daemon: {status}，但没有监听：{} —— 这些库的 @trigger 不会触发",
-            missing.join("、")
+            "daemon: {status}, but @trigger will not run in unwatched vaults: {}",
+            missing.join(tr!("、", ", "))
         );
     }
     match view.heartbeat_ms {
         Some(beat) if beat > now => {
-            "daemon: 未运行（心跳时间在未来，检查系统时钟）—— @trigger 不会自动触发".to_string()
+            tr!("daemon: 未运行（心跳时间在未来，检查系统时钟）—— @trigger 不会自动触发","daemon: not running (future heartbeat, check system clock). @trigger will not run automatically.").to_string()
         }
-        Some(beat) => format!(
-            "daemon: 未运行（最后心跳 {}前）—— @trigger 不会自动触发",
+        Some(beat) => message!("daemon: 未运行（最后心跳 {}前）—— @trigger 不会自动触发","daemon: not running (last heartbeat {} ago). @trigger will not run automatically.",
             format_age(now.saturating_sub(beat))
         ),
-        None => "daemon: 未运行（没有心跳）—— @trigger 不会自动触发".to_string(),
+        None => tr!("daemon: 未运行（没有心跳）—— @trigger 不会自动触发","daemon: not running (no heartbeat). @trigger will not run automatically.").to_string(),
     }
 }
 
@@ -172,16 +176,17 @@ pub(super) fn trigger_line(
         line.push_str(&format!("  — {message}"));
     }
     if let Some((entry, manual, late)) = last_run {
-        let mut last = format!(
+        let mut last = message!(
             "上次 {} {}",
+            "last run {} {}",
             format_local_minute(entry.started_at_ms),
             entry.status
         );
         if late {
-            last.push_str("（补发）");
+            last.push_str(tr!("（补发）", " (late)"));
         }
         if manual {
-            last.push_str("（手动）");
+            last.push_str(tr!("（手动）", " (manual)"));
         }
         line.push_str(&format!("  · {last}"));
     }

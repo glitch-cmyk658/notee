@@ -235,8 +235,13 @@ impl Registry {
 
 fn read_json<T: DeserializeOwned + Default>(path: &Path) -> Result<T, NoteeError> {
     match fs::read_to_string(path) {
-        Ok(text) => serde_json::from_str(&text)
-            .map_err(|e| NoteeError::Invalid(format!("invalid {}: {e}", path.display()))),
+        Ok(text) => serde_json::from_str(&text).map_err(|e| {
+            NoteeError::Invalid(message!(
+                "文件 {} 无效：{e}",
+                "invalid {}: {e}",
+                path.display()
+            ))
+        }),
         Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
         Err(source) => Err(NoteeError::io(path.display().to_string(), source)),
     }
@@ -244,7 +249,8 @@ fn read_json<T: DeserializeOwned + Default>(path: &Path) -> Result<T, NoteeError
 
 fn validate_version(path: &Path, version: u32) -> Result<(), NoteeError> {
     if version > WORKSPACE_FORMAT_VERSION {
-        return Err(NoteeError::Invalid(format!(
+        return Err(NoteeError::Invalid(message!(
+            "不支持版本 {version}（文件 {}，仅支持版本 {WORKSPACE_FORMAT_VERSION}）",
             "unsupported version {version} in {} (only version {WORKSPACE_FORMAT_VERSION} is supported)",
             path.display()
         )));

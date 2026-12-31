@@ -1,3 +1,4 @@
+local tr = require("notee.language").text
 local M = {}
 
 M.config = {
@@ -68,12 +69,12 @@ end
 
 local function define_commands()
   local cmds = {
-    NoteeRun = { "run", "run_current", "NoteE: compile and run current note" },
-    NoteeCheck = { "run", "check_current", "NoteE: syntax-check current note without running" },
-    NoteeClear = { "run", "clear", "NoteE: clear output panel and quickfix" },
-    NoteeBacklinks = { "links", "toggle_backlinks", "NoteE: toggle backlinks for current note" },
-    NoteeLinks = { "links", "open_stats", "NoteE: show vault wikilink statistics" },
-    NoteeSearch = { "search", "open", "NoteE: full-text search current vault", nargs = "*" },
+    NoteeRun = { "run", "run_current", tr("NoteE: 编译并运行当前笔记", "NoteE: compile and run current note") },
+    NoteeCheck = { "run", "check_current", tr("NoteE: 检查当前笔记语法，不运行", "NoteE: syntax-check current note without running") },
+    NoteeClear = { "run", "clear", tr("NoteE: 清空输出面板和 quickfix", "NoteE: clear output panel and quickfix") },
+    NoteeBacklinks = { "links", "toggle_backlinks", tr("NoteE: 切换当前笔记的反向链接", "NoteE: toggle backlinks for current note") },
+    NoteeLinks = { "links", "open_stats", tr("NoteE: 显示笔记库链接统计", "NoteE: show vault wikilink statistics") },
+    NoteeSearch = { "search", "open", tr("NoteE: 全文搜索当前笔记库", "NoteE: full-text search current vault"), nargs = "*" },
   }
   for name, spec in pairs(cmds) do
     vim.api.nvim_create_user_command(name, function(opts)
@@ -93,6 +94,7 @@ function M.setup(opts)
   if opts then
     M.config = vim.tbl_deep_extend("force", M.config, opts)
   end
+  require("notee.language").setup(M.config.bin or "notee")
   set_highlights()
   define_commands()
   require("notee.complete").setup()
@@ -235,22 +237,22 @@ function M.apply_keymaps(buf)
     if not links.jump_at_cursor(buf) then
       feed("<CR>")
     end
-  end, { buffer = buf, desc = "NoteE: 打开链接" })
+  end, { buffer = buf, desc = tr("NoteE: 打开链接", "NoteE: Open link") })
   vim.keymap.set("n", "gd", function()
     if not links.jump_at_cursor(buf) then
       fallback("gd", function()
         pcall(vim.lsp.buf.definition)
       end)()
     end
-  end, { buffer = buf, desc = "NoteE: 跳转链接" })
+  end, { buffer = buf, desc = tr("NoteE: 跳转链接", "NoteE: Follow link") })
   vim.keymap.set("n", "n", function()
     if not links.create_from_cursor(buf) then
       feed("n")
     end
-  end, { buffer = buf, desc = "NoteE: 未解析链接新建笔记" })
+  end, { buffer = buf, desc = tr("NoteE: 未解析链接新建笔记", "NoteE: Create note from unresolved link") })
   vim.keymap.set("n", "<C-b>", function()
     links.toggle_backlinks(buf)
-  end, { buffer = buf, desc = "NoteE: 反向链接" })
+  end, { buffer = buf, desc = tr("NoteE: 反向链接", "NoteE: Backlinks") })
 end
 
 return M

@@ -55,7 +55,10 @@ pub(super) fn try_vault_lock(
         Ok(None) => {
             warnings.push(prefixed_warning(
                 root,
-                "另一个 notee daemon 正在处理该库，本次跳过",
+                tr!(
+                    "另一个 notee daemon 正在处理该库，本次跳过",
+                    "Skipping vault already handled by another notee daemon"
+                ),
                 multi,
             ));
             None
@@ -63,7 +66,10 @@ pub(super) fn try_vault_lock(
         Err(error) => {
             warnings.push(prefixed_warning(
                 root,
-                &format!("无法获取 daemon 锁，本次跳过：{error}"),
+                &message!(
+                    "无法获取 daemon 锁，本次跳过：{error}",
+                    "Skipping vault, cannot acquire daemon lock: {error}"
+                ),
                 multi,
             ));
             None
@@ -79,12 +85,19 @@ pub(crate) fn read_heartbeat_at(path: &Path) -> Option<DaemonHeartbeat> {
 
 pub(super) fn write_heartbeat_at(path: &Path, beat: &DaemonHeartbeat) -> Result<(), NoteeError> {
     let parent = path.parent().ok_or_else(|| {
-        NoteeError::Invalid(format!("invalid heartbeat path: {}", path.display()))
+        NoteeError::Invalid(message!(
+            "心跳文件路径无效：{}",
+            "invalid heartbeat path: {}",
+            path.display()
+        ))
     })?;
     fs::create_dir_all(parent)
         .map_err(|source| NoteeError::io(parent.display().to_string(), source))?;
     let text = serde_json::to_string_pretty(beat).map_err(|error| {
-        NoteeError::Invalid(format!("failed to serialize daemon heartbeat: {error}"))
+        NoteeError::Invalid(message!(
+            "序列化守护进程心跳失败：{error}",
+            "failed to serialize daemon heartbeat: {error}"
+        ))
     })?;
     let tmp = parent.join(format!(".{HEARTBEAT_FILE}.tmp-{}", std::process::id()));
     fs::write(&tmp, format!("{text}\n"))

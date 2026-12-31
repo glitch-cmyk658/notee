@@ -73,11 +73,15 @@ pub fn run_history(root: Option<&Path>, limit: usize, json_mode: bool) -> Result
         return Ok(());
     }
     if entries.is_empty() {
-        println!("（暂无执行历史）");
+        println!("{}", tr!("（暂无执行历史）", "(No run history)"));
     } else {
         for (workspace_root, entry) in entries {
             let time = format_local_ms(entry.started_at_ms);
-            let trigger = entry.trigger.as_deref().unwrap_or("manual");
+            let trigger = entry
+                .trigger
+                .as_deref()
+                .unwrap_or(tr!("手动", "manual"))
+                .replace("（补发）", tr!("（补发）", " (late)"));
             let note = if multi {
                 workspace_note(workspace_root, &entry.note)
             } else {
@@ -95,7 +99,10 @@ pub fn run_history(root: Option<&Path>, limit: usize, json_mode: bool) -> Result
         }
     }
     for warning in &warnings {
-        eprintln!("notee: 警告: {warning}");
+        eprintln!(
+            "{}",
+            message!("notee: 警告: {warning}", "notee: warning: {warning}")
+        );
     }
     Ok(())
 }

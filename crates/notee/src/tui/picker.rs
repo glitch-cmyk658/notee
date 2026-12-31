@@ -131,7 +131,11 @@ impl PickerState {
             KeyCode::Enter => {
                 let path = input.path.trim().to_string();
                 if path.is_empty() {
-                    input.message = "路径不能为空".to_string();
+                    input.message = self
+                        .prefs
+                        .language
+                        .text("路径不能为空", "Enter a path")
+                        .to_string();
                     self.adding = Some(input);
                 } else {
                     self.adding = Some(input);
@@ -160,20 +164,23 @@ impl PickerState {
         let body = chunks[1];
         let width_px = body.width.max(1) as usize;
         self.body_height = body.height.max(1) as usize;
+        let heading = self
+            .prefs
+            .language
+            .text("NoteE · 工作区", "NoteE · Workspaces");
+        let count = localized!(
+            self.prefs.language,
+            "{} 个工作区 ",
+            "Total: {} ",
+            self.entries.len()
+        );
+        let gap = width_px.saturating_sub(1 + crate::ui::width(heading) + crate::ui::width(&count));
         frame.render_widget(
             Paragraph::new(Line::from(vec![
                 Span::raw(" "),
-                Span::styled("NoteE · 工作区", accent_bold(self.prefs.theme.accent)),
-                Span::raw(
-                    " ".repeat(
-                        (chunks[0].width as usize)
-                            .saturating_sub(17 + self.entries.len().to_string().len() + 5),
-                    ),
-                ),
-                Span::styled(
-                    format!("{} 个工作区 ", self.entries.len()),
-                    Style::default().fg(self.prefs.theme.muted),
-                ),
+                Span::styled(heading, accent_bold(self.prefs.theme.accent)),
+                Span::raw(" ".repeat(gap)),
+                Span::styled(count, Style::default().fg(self.prefs.theme.muted)),
             ])),
             chunks[0],
         );
@@ -189,11 +196,18 @@ impl PickerState {
         if self.entries.is_empty() {
             lines.push(Line::from(""));
             lines.push(Line::from(Span::styled(
-                "  还没有登记工作区",
+                self.prefs
+                    .language
+                    .text("  还没有登记工作区", "  No workspaces yet"),
                 Style::default().fg(self.prefs.theme.muted),
             )));
             lines.push(Line::from(Span::styled(
-                format!("  按 {} 新建/添加工作区", self.prefs.keys.get('a')),
+                localized!(
+                    self.prefs.language,
+                    "  按 {} 新建/添加工作区",
+                    "  Press {} to add a workspace",
+                    self.prefs.keys.get('a')
+                ),
                 Style::default().fg(self.prefs.theme.muted),
             )));
         } else {
@@ -212,8 +226,16 @@ impl PickerState {
                     Style::default()
                 };
                 let meta = match (entry.notes, entry.collections) {
-                    (Some(notes), Some(collections)) => format!("{notes} 篇 · {collections} 合集"),
-                    _ => "未统计".to_string(),
+                    (Some(notes), Some(collections)) => localized!(
+                        self.prefs.language,
+                        "{notes} 篇 · {collections} 合集",
+                        "Notes: {notes} · Collections: {collections}"
+                    ),
+                    _ => self
+                        .prefs
+                        .language
+                        .text("未统计", "No counts yet")
+                        .to_string(),
                 };
                 let path_text = shorten_home(&entry.path);
                 let head = format!(
@@ -231,19 +253,36 @@ impl PickerState {
                 };
                 lines.push(Line::from(Span::styled(fit(&head, width_px), style)));
                 let detail = if !entry.valid {
-                    "  目录不存在或已移动".to_string()
+                    self.prefs
+                        .language
+                        .text("  目录不存在或已移动", "  Directory missing or moved")
+                        .to_string()
                 } else if entry.last_opened_ms == 0 {
-                    "  还没打开过".to_string()
+                    self.prefs
+                        .language
+                        .text("  还没打开过", "  Never opened")
+                        .to_string()
                 } else {
-                    let age = format_age(entry.last_opened_ms as u128, now);
-                    let opened = if age == "刚刚" {
-                        "上次打开 刚刚".into()
+                    let age = format_age(self.prefs.language, entry.last_opened_ms as u128, now);
+                    let opened = if now.saturating_sub(entry.last_opened_ms as u128) < 60_000 {
+                        self.prefs
+                            .language
+                            .text("上次打开 刚刚", "Opened just now")
+                            .into()
                     } else {
-                        format!("上次打开 {age} 前")
+                        localized!(self.prefs.language, "上次打开 {age} 前", "Opened {age} ago")
                     };
                     match entry.last_collection.as_deref() {
-                        Some("") => format!("  {opened} · 未收纳"),
-                        Some(name) if !name.is_empty() => format!("  {opened} · 合集 {name}"),
+                        Some("") => localized!(
+                            self.prefs.language,
+                            "  {opened} · 未收纳",
+                            "  {opened} · No collection"
+                        ),
+                        Some(name) if !name.is_empty() => localized!(
+                            self.prefs.language,
+                            "  {opened} · 合集 {name}",
+                            "  {opened} · Collection {name}"
+                        ),
                         _ => format!("  {opened}"),
                     }
                 };
@@ -261,7 +300,12 @@ impl PickerState {
 
         let (text, style) = if self.status.is_empty() {
             (
-                format!(" NoteE · 工作区 · {} 个", self.entries.len()),
+                localized!(
+                    self.prefs.language,
+                    " NoteE · 工作区 · {} 个",
+                    " NoteE · Workspaces · {}",
+                    self.entries.len()
+                ),
                 Style::default().fg(self.prefs.theme.muted),
             )
         } else {
@@ -275,12 +319,19 @@ impl PickerState {
             chunks[2],
         );
         let extra = if self.from_vault {
-            "  Esc 返回"
+            self.prefs.language.text("  Esc 返回", "  Esc Back")
         } else {
-            &format!("  {} 退出", self.prefs.keys.get('q'))
+            &localized!(
+                self.prefs.language,
+                "  {} 退出",
+                "  {} Quit",
+                self.prefs.keys.get('q')
+            )
         };
-        let help = format!(
+        let help = localized!(
+            self.prefs.language,
             "{}/{} 选择  Enter 打开  {} 新建/添加工作区{extra}",
+            "{}/{} Select  Enter Open  {} Add workspace{extra}",
             self.prefs.keys.get('j'),
             self.prefs.keys.get('k'),
             self.prefs.keys.get('a')
@@ -299,7 +350,13 @@ impl PickerState {
             let inner = width.saturating_sub(2) as usize;
             let mut lines = vec![
                 Line::from(Span::styled(
-                    fit(" 目录路径（支持 ~；不存在会自动创建并加 .notee）：", inner),
+                    fit(
+                        self.prefs.language.text(
+                            " 目录路径（支持 ~；不存在会自动创建并加 .notee）：",
+                            " Path (~ supported, creates directory and .notee if missing)",
+                        ),
+                        inner,
+                    ),
                     Style::default().fg(self.prefs.theme.muted),
                 )),
                 Line::from(Span::styled(
@@ -314,7 +371,9 @@ impl PickerState {
                 )));
             }
             lines.push(Line::from(Span::styled(
-                " Enter 确认 · Esc 取消",
+                self.prefs
+                    .language
+                    .text(" Enter 确认 · Esc 取消", " Enter Confirm · Esc Cancel"),
                 Style::default().fg(self.prefs.theme.muted),
             )));
             let height = (lines.len() as u16 + 2).min(area.height);
@@ -323,7 +382,9 @@ impl PickerState {
                 self.prefs.theme.popup_bg,
                 width,
                 height,
-                " 新建 / 添加工作区 ",
+                self.prefs
+                    .language
+                    .text(" 新建 / 添加工作区 ", " Add workspace "),
                 lines,
             );
         }

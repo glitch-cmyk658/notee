@@ -108,7 +108,10 @@ impl PyServer {
         let mut parts = python_lsp_command().ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::NotFound,
-                "no Python language server found (basedpyright-langserver/pyright-langserver)",
+                tr!(
+                    "找不到 Python 语言服务器（basedpyright-langserver/pyright-langserver）",
+                    "no Python language server found (basedpyright-langserver/pyright-langserver)"
+                ),
             )
         })?;
         let program = parts.remove(0);
@@ -118,14 +121,18 @@ impl PyServer {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()?;
-        let stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::BrokenPipe, "missing stdin"))?;
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::BrokenPipe, "missing stdout"))?;
+        let stdin = child.stdin.take().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                tr!("无法获取标准输入", "missing stdin"),
+            )
+        })?;
+        let stdout = child.stdout.take().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                tr!("无法获取标准输出", "missing stdout"),
+            )
+        })?;
         let root_uri = crate::lsp::path_to_uri(root);
         let folder_name = root
             .file_name()
@@ -172,7 +179,10 @@ impl PyServer {
             let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
                 return Err(io::Error::new(
                     io::ErrorKind::TimedOut,
-                    "python language server initialize timed out",
+                    tr!(
+                        "Python 语言服务器初始化超时",
+                        "python language server initialize timed out"
+                    ),
                 ));
             };
             let frame = match rx.recv_timeout(remaining) {
@@ -180,13 +190,19 @@ impl PyServer {
                 Err(RecvTimeoutError::Timeout) => {
                     return Err(io::Error::new(
                         io::ErrorKind::TimedOut,
-                        "python language server initialize timed out",
+                        tr!(
+                            "Python 语言服务器初始化超时",
+                            "python language server initialize timed out"
+                        ),
                     ));
                 }
                 Err(RecvTimeoutError::Disconnected) => {
                     return Err(io::Error::new(
                         io::ErrorKind::UnexpectedEof,
-                        "python language server closed during initialize",
+                        tr!(
+                            "Python 语言服务器在初始化期间关闭",
+                            "python language server closed during initialize"
+                        ),
                     ));
                 }
             };
@@ -196,7 +212,8 @@ impl PyServer {
                         message.get("method").is_none() && message.get("id") == Some(&json!(1));
                     if is_initialize_response {
                         if let Some(error) = message.get("error") {
-                            return Err(io::Error::other(format!(
+                            return Err(io::Error::other(message!(
+                                "Python 语言服务器初始化失败：{error}",
                                 "python language server initialize failed: {error}"
                             )));
                         }
@@ -210,7 +227,10 @@ impl PyServer {
                 None => {
                     return Err(io::Error::new(
                         io::ErrorKind::UnexpectedEof,
-                        "python language server closed during initialize",
+                        tr!(
+                            "Python 语言服务器在初始化期间关闭",
+                            "python language server closed during initialize"
+                        ),
                     ))
                 }
             }

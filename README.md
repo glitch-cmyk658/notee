@@ -1,5 +1,7 @@
 # <img src="packaging/notee.svg" width="40" height="40" align="absmiddle" alt=""> NoteE
 
+**简体中文** · [English](README.en.md)
+
 **让你的 Markdown 笔记自己干活。**
 
 ![NoteE 桌面演示：浏览任务，在 Neovim 中标记完成，再运行看板查看剩余待办。](docs/assets/desktop.gif)
@@ -50,14 +52,16 @@ cd notee
 ./install.sh
 export PATH="$HOME/.local/bin:$PATH"
 cd ..
-notee demo
+notee demo --lang zh-CN
 ```
 
-`notee demo` 会在当前目录新建 `notee-demo/`，写入三篇任务笔记和一篇看板，立即用 Python 运行[内置看板](examples/tasks/board.md)。你会看到两项待办。示例库不会登记到工作区，也不会启动后台服务。建议在个人笔记库外试用。
+`notee demo` 会在当前目录新建 `notee-demo/`，写入三篇任务笔记和一篇看板，立即用 Python 运行内置看板（[中文](examples/tasks/board.md) / [English](examples/tasks-en/board.md)）。你会看到两项待办。示例库不会登记到工作区，也不会启动后台服务。建议在个人笔记库外试用。
+
+终端界面、示例、常用命令和桌面通知默认跟随系统语言，中文环境生成中文笔记，其他环境生成英文笔记。上面的 `--lang zh-CN` 让本次演示使用中文。用 `notee --lang zh-CN` 或 `notee --lang en` 打开指定语言的界面，也可以在[全局配置](docs/settings.md#语言)里指定语言。
 
 已有同名文件或目录时，命令会停止，保留你的修改。要再看结果，请确认看板代码可信后运行 `notee run notee-demo/board.md`。
 
-只想试跑？在仓库根目录执行 `cargo run --locked -p notee -- demo` 即可，无需安装。
+只想试跑？在仓库根目录执行 `cargo run --locked -p notee -- demo --lang zh-CN` 即可，无需安装。
 
 ### 完成一项任务
 
@@ -88,6 +92,19 @@ notee demo
 
 ## Linux 安装与卸载
 
+### Arch Linux（x86_64）
+
+目前尚未发布到 AUR。发布后可用 `paru -S notee-bin` 安装预编译版，或用 `paru -S notee` 从源码编译，二选一。
+
+现在可以在仓库根目录用 Rust、Python 和 Arch 的 `base-devel` 构建本地包。第一条命令会编译当前工作区并生成两份 PKGBUILD。第二条命令用刚编译的二进制文件打包并安装。
+
+```bash
+./scripts/arch.sh
+(cd target/arch/local/notee-bin && makepkg -Cfsi)
+```
+
+要测试源码包，把第二条命令中的 `notee-bin` 换成 `notee`。两种包均安装到 `/usr`，包含桌面入口、图标、Neovim 插件和默认未启用的 systemd 用户服务。若之前用 `install.sh` 安装过，请先按原安装方式卸载，避免旧版本优先加载。用 `paru -R notee-bin` 或 `paru -R notee` 卸载对应的 Arch 包。
+
 ### 预编译安装包
 
 从 [GitHub Releases](https://github.com/glitch-cmyk658/notee/releases) 下载同一版本的 `linux-x86_64.tar.gz` 和 `.tar.gz.sha256` 两个附件，放在空目录里。适用于 Linux x86_64（在 Ubuntu 24.04 上构建，使用 glibc），需要 Bash 和 Python 3.9+，无需 Rust。旧系统或其他架构请从源码安装。
@@ -107,7 +124,7 @@ sha256sum -c "$pkg.tar.gz.sha256" &&
 ```bash
 export PATH="$HOME/.local/bin:$PATH"
 cd ..
-notee demo
+notee demo --lang zh-CN
 ```
 
 ### 安装选项
@@ -146,13 +163,15 @@ notee demo
 
 ## 用户配置
 
-用 `~/.config/notee/settings.toml` 设置 TUI 编辑器、快捷键、界面颜色、默认执行超时、定时笔记通知和 Python 语言服务开关。耗时较长的报表库可以在库根的 `.notee.toml` 单独加长超时。两份文件均可省略，详见[配置示例与优先级](docs/settings.md)。
+用 `~/.config/notee/settings.toml` 设置语言、TUI 编辑器、快捷键、界面颜色、默认执行超时、定时笔记通知和 Python 语言服务开关。耗时较长的报表库可以在库根的 `.notee.toml` 单独加长超时。两份文件均可省略，详见[配置示例与优先级](docs/settings.md)。
 
 ## 安全模型
 
 NoteE 里的 Python 以你当前用户权限运行，没有沙箱；`@output` 路径限制和 `--timeout` 只是防误操作与可靠性保护，不是安全边界。手动 `notee run` / nvim `:ce` 是显式触发，但**启用 `notee daemon` 就等于把已登记工作区里带 `@trigger` 且所有 `@input` 都有默认值的笔记交给它定时自动执行**（网络、文件、子进程都不受限）。
 
-所以只把你完全信任的目录登记成工作区：`notee workspace add`、`notee tui --root DIR`、TUI 工作区选择页的 `a` 和 `quick` 收纳都会自动登记。别人发来的、网上下载的或同步盘里来源不明的笔记，不要放进已登记库，也不要用 `notee tui --root DIR` 打开（会自动登记）；目前没有按工作区或按笔记的“信任标记/武装”机制。
+**用 TUI 打开笔记库会自动登记该库。** 在库根目录或其子目录运行 `notee` 或 `notee tui`，以及通过 `NOTEE_ROOT` 或 `--root DIR` 指定 TUI 打开的库，都会触发登记。使用 `notee workspace add`、在工作区选择页按 `a` 添加目录或用 `quick` 收纳笔记也会登记工作区。
+
+只用 TUI 打开完全信任的库。不要把来源不明的下载、共享或同步笔记放进已登记的库。NoteE 不会逐个工作区或逐篇笔记再询问你是否信任。
 
 ## 语法速查
 
@@ -203,6 +222,7 @@ notee lsp                     # stdio 语言服务器（nvim 插件自动启动�
 |---|---|
 | [DESIGN.md](DESIGN.md) | 架构、核心模型、语法、执行链路、状态模型与安全边界 |
 | [docs/cli.md](docs/cli.md) | 完整 CLI 参考、退出码、JSON 契约与内部机器接口 |
+| [docs/settings.md](docs/settings.md) | 语言、编辑器、快捷键、执行超时与配置优先级 |
 | [docs/tui.md](docs/tui.md) | TUI、阅读器、全文搜索与 `notee quick` |
 | [docs/nvim.md](docs/nvim.md) | nvim 插件、宿主配置 API 与 `notee lsp` |
 | [docs/editors.md](docs/editors.md) | Helix 和 Emacs 的 LSP 配置与验证步骤 |

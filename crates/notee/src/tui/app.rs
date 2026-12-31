@@ -51,12 +51,18 @@ impl App {
     pub(super) fn parse_warning_status(&self) -> Option<String> {
         let first = self.parse_warnings.first()?;
         if self.parse_warnings.len() > 1 {
-            Some(format!(
+            Some(localized!(
+                self.prefs.language,
                 "笔记解析警告：{first}（共 {} 条）",
+                "Note parse warnings: {first} ({} total)",
                 self.parse_warnings.len()
             ))
         } else {
-            Some(format!("笔记解析警告：{first}"))
+            Some(localized!(
+                self.prefs.language,
+                "笔记解析警告：{first}",
+                "Note parse warning: {first}"
+            ))
         }
     }
 
@@ -72,7 +78,11 @@ impl App {
                 self.collection_warning = None;
             }
             Err(error) => {
-                self.collection_warning = Some(format!("合集清单读取失败：{error}"));
+                self.collection_warning = Some(localized!(
+                    self.prefs.language,
+                    "合集清单读取失败：{error}",
+                    "Failed to read collections: {error}"
+                ));
             }
         }
     }
@@ -87,6 +97,11 @@ impl App {
             .filter_map(|note| note_collection(note).map(str::to_owned))
             .collect();
         names.extend(self.declared_collections.iter().cloned());
+        // The synthetic tab has no collection key. Never reserve a translated name.
+        let inbox = crate::language::inbox_label(
+            self.prefs.language.text("未收纳", "[Inbox]"),
+            |label| names.contains(label),
+        );
         let mut tabs: Vec<Tab> = names
             .into_iter()
             .map(|name| Tab {
@@ -95,7 +110,7 @@ impl App {
             })
             .collect();
         tabs.push(Tab {
-            name: "未收纳".to_string(),
+            name: inbox,
             collection: None,
         });
         self.tabs = tabs;
@@ -399,11 +414,15 @@ impl App {
             KeyCode::Enter => {
                 let query = input.query.trim().to_string();
                 if query.is_empty() {
-                    input.message = "搜索词不能为空".to_string();
+                    input.message = self
+                        .prefs
+                        .language
+                        .text("搜索词不能为空", "Enter a search term")
+                        .to_string();
                     self.search_input = Some(input);
                     return Action::None;
                 }
-                match super::search::search(&self.vault, &query) {
+                match super::search::search(self.prefs.language, &self.vault, &query) {
                     Ok(hits) => {
                         self.search = Some(SearchState {
                             query,
@@ -478,7 +497,12 @@ impl App {
                         self.clear_status();
                     } else {
                         self.set_status(
-                            format!("笔记不存在：{}", hit.rel_path),
+                            localized!(
+                                self.prefs.language,
+                                "笔记不存在：{}",
+                                "Note missing: {}",
+                                hit.rel_path
+                            ),
                             MessageKind::Error,
                         );
                     }
@@ -555,7 +579,7 @@ impl App {
         let name = if existed {
             existing.to_string()
         } else {
-            notee_core::normalize_collection_name(raw)?
+            notee_core::collections::normalize_collection_name_in(raw, self.prefs.language)?
         };
         if !existed {
             notee_core::add_declared_collection(&self.root, &name)?;
@@ -574,10 +598,16 @@ impl App {
             self.refresh_visible(None);
         }
         let message = if existed {
-            format!("合集已存在，已切换到：{name}")
+            localized!(
+                self.prefs.language,
+                "合集已存在，已切换到：{name}",
+                "Switched to existing collection: {name}"
+            )
         } else {
-            format!(
+            localized!(
+                self.prefs.language,
                 "已创建合集：{name}（按 {} 新建笔记）",
+                "Created collection: {name} ({} New note)",
                 self.prefs.keys.get('n')
             )
         };
@@ -590,13 +620,25 @@ impl App {
             .tabs
             .get(self.tab)
             .and_then(|tab| tab.collection.clone());
-        let path = note_file::create_note(&self.root, title, collection.as_deref())?;
+        let path = note_file::create_note(
+            self.prefs.language,
+            &self.root,
+            title,
+            collection.as_deref(),
+        )?;
         let vault = Vault::load(&self.root)?;
         self.replace_vault(vault);
         self.rebuild_tabs();
         self.refresh_visible(Some(&path));
         let rel = relative_to(&self.root, &path);
-        self.set_status(format!("已创建笔记：{rel}"), MessageKind::Info);
+        self.set_status(
+            localized!(
+                self.prefs.language,
+                "已创建笔记：{rel}",
+                "Created note: {rel}"
+            ),
+            MessageKind::Info,
+        );
         Ok(())
     }
 
@@ -607,7 +649,14 @@ impl App {
 
     fn show_trigger_warning(&mut self, warnings: &[String]) {
         if let Some(warning) = warnings.first() {
-            self.set_status(format!("触发器警告：{warning}"), MessageKind::Warn);
+            self.set_status(
+                localized!(
+                    self.prefs.language,
+                    "触发器警告：{warning}",
+                    "Trigger warning: {warning}"
+                ),
+                MessageKind::Warn,
+            );
         } else {
             self.clear_status();
         }
@@ -619,7 +668,14 @@ impl App {
                 self.trigger_picker = Some(TriggerPicker::new(entries));
                 self.show_trigger_warning(&warnings);
             }
-            Err(error) => self.set_status(format!("读取触发器失败：{error}"), MessageKind::Error),
+            Err(error) => self.set_status(
+                localized!(
+                    self.prefs.language,
+                    "读取触发器失败：{error}",
+                    "Failed to read triggers: {error}"
+                ),
+                MessageKind::Error,
+            ),
         }
     }
 
@@ -646,9 +702,14 @@ impl App {
                     picker.entries = entries;
                     self.show_trigger_warning(&warnings);
                 }
-                Err(error) => {
-                    self.set_status(format!("读取触发器失败：{error}"), MessageKind::Error)
-                }
+                Err(error) => self.set_status(
+                    localized!(
+                        self.prefs.language,
+                        "读取触发器失败：{error}",
+                        "Failed to read triggers: {error}"
+                    ),
+                    MessageKind::Error,
+                ),
             },
             KeyCode::Enter => {
                 if let Some(info) = picker.entries.get(picker.selected).cloned() {
@@ -684,7 +745,15 @@ impl App {
                 ));
                 self.clear_status();
             }
-            None => self.set_status(format!("笔记不存在：{}", info.note), MessageKind::Error),
+            None => self.set_status(
+                localized!(
+                    self.prefs.language,
+                    "笔记不存在：{}",
+                    "Note missing: {}",
+                    info.note
+                ),
+                MessageKind::Error,
+            ),
         }
     }
 
@@ -750,14 +819,21 @@ impl App {
         match Vault::load(&self.root) {
             Ok(vault) => self.replace_vault(vault),
             Err(error) => {
-                self.set_status(format!("重新加载笔记库失败：{error}"), MessageKind::Error);
+                self.set_status(
+                    localized!(
+                        self.prefs.language,
+                        "重新加载笔记库失败：{error}",
+                        "Failed to reload vault: {error}"
+                    ),
+                    MessageKind::Error,
+                );
                 return;
             }
         }
         self.rebuild_tabs();
         self.refresh_visible(selected_path.as_deref());
         if let Some(query) = self.search.as_ref().map(|state| state.query.clone()) {
-            match super::search::search(&self.vault, &query) {
+            match super::search::search(self.prefs.language, &self.vault, &query) {
                 Ok(hits) => {
                     if let Some(search) = self.search.as_mut() {
                         search.hits = hits;
@@ -793,19 +869,36 @@ impl App {
                 return;
             }
         }
-        self.set_status("已重新加载", MessageKind::Info);
+        self.set_status(
+            self.prefs.language.text("已重新加载", "Reloaded"),
+            MessageKind::Info,
+        );
     }
 
     fn report_missing_note(&mut self, path: &Path, was_reader: bool) {
         if path.exists() {
-            let warning = self
-                .warning_status()
-                .unwrap_or_else(|| "笔记解析失败，已跳过".to_string());
+            let warning = self.warning_status().unwrap_or_else(|| {
+                self.prefs
+                    .language
+                    .text("笔记解析失败，已跳过", "Could not parse note, skipped")
+                    .to_string()
+            });
             self.set_status(warning, MessageKind::Warn);
         } else if was_reader {
-            self.set_status("笔记已被删除，已返回列表", MessageKind::Warn);
+            self.set_status(
+                self.prefs
+                    .language
+                    .text("笔记已被删除，已返回列表", "Note deleted, returned to list"),
+                MessageKind::Warn,
+            );
         } else {
-            self.set_status("笔记已被删除，已从列表移除", MessageKind::Warn);
+            self.set_status(
+                self.prefs.language.text(
+                    "笔记已被删除，已从列表移除",
+                    "Deleted note removed from list",
+                ),
+                MessageKind::Warn,
+            );
         }
     }
 
@@ -819,7 +912,12 @@ impl App {
         };
         let max_scroll = rows.saturating_sub(self.body_height);
         if max_scroll == 0 {
-            self.set_status("整篇笔记已全部显示，无需滚动", MessageKind::Info);
+            self.set_status(
+                self.prefs
+                    .language
+                    .text("整篇笔记已全部显示，无需滚动", "Entire note visible"),
+                MessageKind::Info,
+            );
             return;
         }
         let current = current.min(max_scroll);
@@ -827,9 +925,9 @@ impl App {
         if next == current {
             self.set_status(
                 if delta > 0 {
-                    "已到底部"
+                    self.prefs.language.text("已到底部", "At bottom")
                 } else {
-                    "已在顶部"
+                    self.prefs.language.text("已在顶部", "At top")
                 },
                 MessageKind::Info,
             );

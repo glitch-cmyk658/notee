@@ -1,3 +1,5 @@
+use crate::language::{diagnostics, localized, Language};
+
 #[derive(Debug, thiserror::Error)]
 pub enum NoteeError {
     #[error("{path}:{line}: {message}")]
@@ -12,15 +14,17 @@ pub enum NoteeError {
     Invalid(String),
     #[error("{path}: {message}")]
     Note { path: String, message: String },
-    #[error("io error ({path}): {source}")]
+    #[error("{} ({path}): {source}", language.text("读写错误", "io error"))]
     Io {
+        language: Language,
         path: String,
         #[source]
         source: std::io::Error,
     },
-    #[error("python interpreter `{python}` not found")]
+    #[error("{}", localized!(*language, "找不到 Python 解释器 `{python}`", "python interpreter `{python}` not found"))]
     PythonNotFound {
         python: String,
+        language: Language,
         #[source]
         source: std::io::Error,
     },
@@ -28,7 +32,16 @@ pub enum NoteeError {
 
 impl NoteeError {
     pub fn io(path: impl std::fmt::Display, source: std::io::Error) -> Self {
+        Self::io_in(diagnostics(Language::English), path, source)
+    }
+
+    pub(crate) fn io_in(
+        language: Language,
+        path: impl std::fmt::Display,
+        source: std::io::Error,
+    ) -> Self {
         Self::Io {
+            language,
             path: path.to_string(),
             source,
         }

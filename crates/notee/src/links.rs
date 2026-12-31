@@ -26,7 +26,7 @@ fn print_index(index: &LinkIndex, header: Option<&str>) {
     }
     let stats = &index.stats;
     println!(
-        "笔记 {} · 链接 {} · 已解析 {} · 坏链 {} · 多义 {} · 缺标题 {} · 孤儿 {}",
+        "{}",message!("笔记 {} · 链接 {} · 已解析 {} · 坏链 {} · 多义 {} · 缺标题 {} · 孤儿 {}","Notes {} · Links {} · Resolved {} · Broken {} · Ambiguous {} · Missing headings {} · Orphans {}",
         stats.notes,
         stats.links,
         stats.resolved,
@@ -34,16 +34,24 @@ fn print_index(index: &LinkIndex, header: Option<&str>) {
         stats.ambiguous,
         stats.missing_heading,
         stats.orphans
-    );
+    ));
+    let inbox = crate::language::inbox_label(tr!("（未收纳）", "[Inbox]"), |label| {
+        stats.collections.iter().any(|c| c.name == label)
+    });
     for c in &stats.collections {
-        let name = if c.name.is_empty() {
-            "（未收纳）"
-        } else {
-            &c.name
-        };
+        let name = if c.name.is_empty() { &inbox } else { &c.name };
         println!(
-            "  {}  {} 篇  {} 链接  坏链 {}  多义 {}  缺标题 {}",
-            name, c.notes, c.links, c.broken, c.ambiguous, c.missing_heading
+            "{}",
+            message!(
+                "  {}  {} 篇  {} 链接  坏链 {}  多义 {}  缺标题 {}",
+                "  {}  Notes {}  Links {}  Broken {}  Ambiguous {}  Missing headings {}",
+                name,
+                c.notes,
+                c.links,
+                c.broken,
+                c.ambiguous,
+                c.missing_heading
+            )
         );
     }
     for broken in &stats.broken_links {
@@ -67,8 +75,9 @@ pub fn run_links(
                     .join(note)
             };
             let ancestor = workspace::vault_ancestor(&note_abs).ok_or_else(|| {
-                NoteeError::Invalid(format!(
+                NoteeError::Invalid(message!(
                     "links --stdin-note 找不到笔记所在的 NoteE 库：{}",
+                    "links --stdin-note could not find the vault for {}",
                     note.display()
                 ))
             })?;
@@ -82,7 +91,10 @@ pub fn run_links(
         let index = build_index(root, stdin_note)?;
         if json_mode {
             let mut payload = serde_json::to_value(&index).map_err(|e| {
-                NoteeError::Invalid(format!("failed to serialize links output: {e}"))
+                NoteeError::Invalid(message!(
+                    "序列化链接信息失败：{e}",
+                    "failed to serialize links output: {e}"
+                ))
             })?;
             if let Some(object) = payload.as_object_mut() {
                 object.insert("ok".into(), json!(true));
@@ -96,7 +108,10 @@ pub fn run_links(
         }
         print_index(&index, None);
         for warning in &index.warnings {
-            eprintln!("notee: 警告: {warning}");
+            eprintln!(
+                "{}",
+                message!("notee: 警告: {warning}", "notee: warning: {warning}")
+            );
         }
         return Ok(());
     }
@@ -135,7 +150,10 @@ pub fn run_links(
         print_index(index, Some(&shorten_home(workspace_root)));
     }
     for warning in &warnings {
-        eprintln!("notee: 警告: {warning}");
+        eprintln!(
+            "{}",
+            message!("notee: 警告: {warning}", "notee: warning: {warning}")
+        );
     }
     Ok(())
 }

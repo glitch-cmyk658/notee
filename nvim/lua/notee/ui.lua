@@ -1,3 +1,4 @@
+local tr = require("notee.language").text
 -- Shared floating-window and navigation helpers for the Notee nvim plugin.
 local M = {}
 
@@ -107,7 +108,7 @@ function M.open_float(title, lines, filetype, wr, hr, cap)
   for _, lhs in ipairs({ "q", "<Esc>" }) do
     vim.keymap.set("n", lhs, function()
       M.close_float(s)
-    end, { buffer = buf, nowait = true, desc = "NoteE: 关闭浮窗" })
+    end, { buffer = buf, nowait = true, desc = tr("NoteE: 关闭浮窗", "NoteE: Close window") })
   end
   return s
 end

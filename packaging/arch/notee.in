@@ -1,0 +1,30 @@
+pkgname=notee
+pkgver=@VERSION@
+pkgrel=1
+pkgdesc='Local Markdown notebook with a terminal UI and executable Python blocks'
+arch=('x86_64')
+url='https://github.com/glitch-cmyk658/notee'
+license=('MIT OR Apache-2.0')
+depends=('glibc' 'libgcc' 'python')
+optdepends=('neovim>=0.10: editor plugin and quick capture'
+            'libnotify: desktop notifications')
+makedepends=('cargo')
+source=("notee-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('@SHA256@')
+_root="notee-$pkgver"
+_binary=target/release/notee
+
+prepare() {
+  cd "$_root"
+  cargo fetch --locked --target x86_64-unknown-linux-gnu
+}
+
+build() {
+  cd "$_root"
+  cargo build --frozen --release --target-dir target -p notee
+}
+
+check() {
+  cd "$_root"
+  cargo test --frozen --release --target-dir target --workspace
+}

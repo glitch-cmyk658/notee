@@ -1,3 +1,4 @@
+local tr = require("notee.language").text
 -- Full-text search inside Neovim: runs `notee search --json` for the current
 -- vault, shows matches in a floating list, and fills the quickfix list.
 local M = {}
@@ -60,14 +61,14 @@ local function parse_args(fargs)
       flags[#flags + 1] = arg
     elseif VALUE_FLAGS[arg] then
       if fargs[i + 1] == nil then
-        return nil, ("选项 %s 缺少值"):format(arg)
+        return nil, tr("选项 %s 缺少值", "Missing value for %s"):format(arg)
       end
       flags[#flags + 1], flags[#flags + 2] = arg, fargs[i + 1]
       i = i + 1
     elseif arg:match("^%-%-[%w%-]+=") then
       flags[#flags + 1] = arg
     elseif arg:sub(1, 1) == "-" then
-      return nil, ("未知选项 `%s`（搜索以 - 开头的词请加 `--`）"):format(arg)
+      return nil, tr("未知选项 `%s`（搜索以 - 开头的词请加 `--`）", "Unknown option `%s` (use `--` before a query starting with -)"):format(arg)
     else
       words[#words + 1] = arg
     end
@@ -79,7 +80,7 @@ end
 local function run_cli(root, args)
   local bin = cfg().bin or "notee"
   if vim.fn.executable(bin) ~= 1 then
-    return nil, ("找不到可执行文件 `%s`（检查 PATH）"):format(bin)
+    return nil, tr("找不到可执行文件 `%s`（检查 PATH）", "Executable `%s` not found (check PATH)"):format(bin)
   end
   local argv = { bin, "--root", root, "--json", "search" }
   vim.list_extend(argv, args.flags)
@@ -88,15 +89,15 @@ local function run_cli(root, args)
     return vim.system(argv, { text = true }):wait()
   end)
   if not ok then
-    return nil, "无法启动 notee: " .. tostring(result)
+    return nil, tr("无法启动 notee: ", "Could not start notee: ") .. tostring(result)
   end
   local decoded_ok, data = pcall(vim.json.decode, result.stdout or "")
   if not decoded_ok or type(data) ~= "table" then
-    return nil, "search 输出无法解析: "
-      .. ((result.stderr and result.stderr ~= "") and result.stderr or ("exit " .. tostring(result.code)))
+    return nil, tr("search 输出无法解析: ", "Could not parse search output: ")
+      .. ((result.stderr and result.stderr ~= "") and result.stderr or (tr("退出码 ", "exit ") .. tostring(result.code)))
   end
   if data.ok ~= true then
-    return nil, error_text(data) or result.stderr or ("exit " .. tostring(result.code))
+    return nil, error_text(data) or result.stderr or (tr("退出码 ", "exit ") .. tostring(result.code))
   end
   data.warnings = type(data.warnings) == "table" and data.warnings or {}
   return data
@@ -107,7 +108,7 @@ end
 local function snippet_segments(text, query, plain)
   local shown = fit(text, 90)
   if #shown == 0 then
-    return { { "(空行)", "NoteeMeta" } }
+    return { { tr("(空行)", "(empty line)"), "NoteeMeta" } }
   end
   if not plain then
     return { { shown } }
@@ -175,10 +176,10 @@ local function build_rows(data, root)
       or vim.fn.fnamemodify(path, ":~:.")
     local matches = type(hit.matches) == "table" and hit.matches or {}
     if #matches == 0 then
-      rows[#rows + 1] = { path = path, line = 1, text = "(匹配标题/文件名)" }
+      rows[#rows + 1] = { path = path, line = 1, text = tr("(匹配标题/文件名)", "(title or filename match)") }
       lines[#lines + 1] = {
         { rel, "NoteePath" },
-        { "  (匹配标题/文件名)", "NoteeMeta" },
+        { tr("  (匹配标题/文件名)", "  (title or filename match)"), "NoteeMeta" },
       }
     else
       for _, matched in ipairs(matches) do
@@ -208,13 +209,13 @@ local function set_quickfix(query, rows)
       text = row.text,
     }
   end
-  vim.fn.setqflist({}, "r", { title = "NoteE: search " .. query, items = items })
+  vim.fn.setqflist({}, "r", { title = tr("NoteE: 搜索 ", "NoteE: search ") .. query, items = items })
 end
 
 function M.search_root(root, args)
   local data, err = run_cli(root, args)
   if not data then
-    echo("NoteE: 搜索失败：" .. (err or "unknown error"), "WarningMsg")
+    echo(tr("NoteE: 搜索失败：", "NoteE: Search failed: ") .. (err or tr("未知错误", "unknown error")), "WarningMsg")
     return false
   end
   local rows, lines, notes = build_rows(data, root)
@@ -223,20 +224,20 @@ function M.search_root(root, args)
 
   local body = {}
   if #rows == 0 then
-    body[#body + 1] = { { "（没有匹配的笔记）", "NoteeMeta" } }
+    body[#body + 1] = { { tr("（没有匹配的笔记）", "(no matching notes)"), "NoteeMeta" } }
   else
     vim.list_extend(body, lines)
   end
   local warnings = data.warnings or {}
   if #warnings > 0 then
     body[#body + 1] = ""
-    body[#body + 1] = { { ("警告（%d）"):format(#warnings), "NoteeHeading" } }
+    body[#body + 1] = { { tr("警告（%d）", "Warnings (%d)"):format(#warnings), "NoteeHeading" } }
     for _, warning in ipairs(warnings) do
       body[#body + 1] = { { "  " .. fit(warning, 100), "NoteeWarning" } }
     end
   end
   body[#body + 1] = ""
-  body[#body + 1] = { { "j/k 选择 · Enter 跳转 · q 关闭", "NoteeHint" } }
+  body[#body + 1] = { { tr("j/k 选择 · Enter 跳转 · q 关闭", "j/k select · Enter jump · q close"), "NoteeHint" } }
 
   if open_float_state then
     ui.close_float(open_float_state)
@@ -244,8 +245,8 @@ function M.search_root(root, args)
   end
   local short_query = fit(query, 40)
   local title = #rows == 0
-    and (" NoteE 搜索 · %s · 没有匹配 "):format(short_query)
-    or (" NoteE 搜索 · %s · %d 篇 / %d 处 "):format(short_query, notes, #rows)
+    and tr(" NoteE 搜索 · %s · 没有匹配 ", " NoteE search · %s · no matches "):format(short_query)
+    or tr(" NoteE 搜索 · %s · %d 篇 / %d 处 ", " NoteE search · %s · notes %d / matches %d "):format(short_query, notes, #rows)
   local s = ui.open_float(title, body, "notee-search", 0.85, 0.7, 110)
   open_float_state = s
   pcall(function()
@@ -263,9 +264,9 @@ function M.search_root(root, args)
         ui.jump_to(row.path, row.line)
       end)
     end
-  end, { buffer = s.buf, nowait = true, desc = "NoteE: 跳到搜索结果" })
+  end, { buffer = s.buf, nowait = true, desc = tr("NoteE: 跳到搜索结果", "NoteE: Jump to search result") })
   if #rows == 0 then
-    echo(("NoteE: 没有匹配「%s」"):format(query))
+    echo(tr("NoteE: 没有匹配「%s」", "NoteE: No matches for “%s”"):format(query))
   end
   return true
 end
@@ -275,7 +276,7 @@ function M.open(buf, fargs)
   local root = vim.b[buf].notee_root
     or require("notee.links").find_vault(vim.api.nvim_buf_get_name(buf))
   if not root then
-    echo("NoteE: 当前 buffer 不在 NoteE 笔记库内", "WarningMsg")
+    echo(tr("NoteE: 当前 buffer 不在 NoteE 笔记库内", "NoteE: Current buffer is outside a NoteE vault"), "WarningMsg")
     return false
   end
   local args, err = parse_args(fargs or {})
@@ -284,11 +285,11 @@ function M.open(buf, fargs)
     return false
   end
   if args.query == "" then
-    vim.ui.input({ prompt = "NoteE 搜索：" }, function(input)
+    vim.ui.input({ prompt = tr("NoteE 搜索：", "NoteE search: ") }, function(input)
       local query = trim(input or "")
       if query == "" then
         if input ~= nil then
-          echo("NoteE: 搜索词不能为空", "WarningMsg")
+          echo(tr("NoteE: 搜索词不能为空", "NoteE: Enter a search query"), "WarningMsg")
         end
         return
       end

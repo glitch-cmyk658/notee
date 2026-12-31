@@ -81,7 +81,13 @@ fn handle_vault_done(
             if json_mode {
                 println!("{}", json!({"event": "error", "message": message}));
             } else {
-                eprintln!("notee daemon: 错误: {message}");
+                eprintln!(
+                    "{}",
+                    message!(
+                        "notee daemon: 错误: {message}",
+                        "notee daemon: error: {message}"
+                    )
+                );
             }
         }
     }
@@ -91,7 +97,11 @@ fn handle_vault_done(
         &heartbeat_path(&root),
         &heartbeat_for(finished, evaluated_ms),
     ) {
-        let message = format!("写入 daemon 心跳失败（{}）：{error}", shorten_home(&root));
+        let message = message!(
+            "写入 daemon 心跳失败（{}）：{error}",
+            "Failed to write daemon heartbeat ({}): {error}",
+            shorten_home(&root)
+        );
         emit_warning(json_mode, &message, seen_warnings);
     }
 }
@@ -183,10 +193,22 @@ pub fn run_daemon(
             }
         } else {
             for warning in &warnings {
-                eprintln!("notee daemon: 警告: {warning}");
+                eprintln!(
+                    "{}",
+                    message!(
+                        "notee daemon: 警告: {warning}",
+                        "notee daemon: warning: {warning}"
+                    )
+                );
             }
             if fired.is_empty() {
-                println!("notee daemon: 当前分钟没有到期的 @trigger");
+                println!(
+                    "{}",
+                    tr!(
+                        "notee daemon: 当前分钟没有到期的 @trigger",
+                        "notee daemon: no @trigger due this minute"
+                    )
+                );
             } else {
                 for (workspace_root, run) in &fired {
                     print_fired_human(run, workspace_root, multi);
@@ -203,7 +225,10 @@ pub fn run_daemon(
         // and reports the error.
         Err(error) if fixed.is_none() => (
             Scope::default(),
-            Some(format!("读取工作区登记表失败：{error}")),
+            Some(message!(
+                "读取工作区登记表失败：{error}",
+                "Failed to read workspace registry: {error}"
+            )),
         ),
         Err(error) => return Err(error),
     };
@@ -302,7 +327,10 @@ pub fn run_daemon(
             let scope = match scope_for_fixed(fixed.as_ref()) {
                 Ok(scope) => scope,
                 Err(error) => {
-                    let message = format!("读取工作区登记表失败：{error}");
+                    let message = message!(
+                        "读取工作区登记表失败：{error}",
+                        "Failed to read workspace registry: {error}"
+                    );
                     emit_warning(json_mode, &message, &mut seen_warnings);
                     Scope {
                         roots: watched_roots.clone(),
@@ -324,7 +352,14 @@ pub fn run_daemon(
                         })
                     );
                 } else {
-                    println!("notee daemon: 现在监听 {} 个工作区", watched_roots.len());
+                    println!(
+                        "{}",
+                        message!(
+                            "notee daemon: 现在监听 {} 个工作区",
+                            "notee daemon: watching {} workspaces",
+                            watched_roots.len()
+                        )
+                    );
                     for root in &watched_roots {
                         println!("  {}", shorten_home(root));
                     }
@@ -356,8 +391,11 @@ pub fn run_daemon(
                 if let Err(error) =
                     write_heartbeat_at(&heartbeat_path(root), &heartbeat_for(now, evaluated_ms))
                 {
-                    let message =
-                        format!("写入 daemon 心跳失败（{}）：{error}", shorten_home(root));
+                    let message = message!(
+                        "写入 daemon 心跳失败（{}）：{error}",
+                        "Failed to write daemon heartbeat ({}): {error}",
+                        shorten_home(root)
+                    );
                     emit_warning(json_mode, &message, &mut seen_warnings);
                 }
                 let since_ms = last_evaluated
@@ -447,7 +485,12 @@ fn print_fired_human(run: &TriggerRun, root: &Path, show_root: bool) {
         run.note.clone()
     };
     let trigger = if run.late_minutes > 0 {
-        format!("{} · 补发 {} 分钟", run.trigger, run.late_minutes)
+        message!(
+            "{} · 补发 {} 分钟",
+            "{} · {} min late",
+            run.trigger,
+            run.late_minutes
+        )
     } else {
         run.trigger.clone()
     };
@@ -460,12 +503,21 @@ fn print_fired_human(run: &TriggerRun, root: &Path, show_root: bool) {
                 report.duration_ms
             );
             if let Some(error) = &report.error {
-                println!("  error: {error}");
+                println!("{}", message!("  错误：{error}", "  error: {error}"));
             }
         }
         None => {
-            let error = run.error.as_deref().unwrap_or("unknown error");
-            println!("{time}  run {note} [{trigger}] → 未执行: {error}");
+            let error = run
+                .error
+                .as_deref()
+                .unwrap_or(tr!("未知错误", "unknown error"));
+            println!(
+                "{}",
+                message!(
+                    "{time}  run {note} [{trigger}] → 未执行: {error}",
+                    "{time}  run {note} [{trigger}] → skipped: {error}"
+                )
+            );
         }
     }
 }

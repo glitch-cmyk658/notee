@@ -244,7 +244,7 @@ impl Server {
         let response = json!({
             "jsonrpc": "2.0",
             "id": pending.client_id,
-            "error": {"code": -32800, "message": "request cancelled"}
+            "error": {"code": -32800, "message": tr!("请求已取消", "request cancelled")}
         });
         write_message(writer, &response)
     }
@@ -594,7 +594,7 @@ fn py_missing_warning() -> Value {
         "method": "window/showMessage",
         "params": {
             "type": 2,
-            "message": "NoteE: 未找到或无法启动 Python 语言服务器（basedpyright-langserver / pyright-langserver），@py 代码补全与实时诊断不可用。可运行 `uv tool install basedpyright` 后重开编辑器，或用 NOTEE_PY_LSP 指定命令。"
+            "message": tr!("NoteE: 未找到或无法启动 Python 语言服务器（basedpyright-langserver / pyright-langserver），@py 代码补全与实时诊断不可用。可运行 `uv tool install basedpyright` 后重开编辑器，或用 NOTEE_PY_LSP 指定命令。", "NoteE: Could not start basedpyright-langserver or pyright-langserver. @py completions and live diagnostics are unavailable. Run `uv tool install basedpyright` and reopen the editor, or set NOTEE_PY_LSP.")
         }
     })
 }
@@ -605,7 +605,7 @@ fn py_exit_warning() -> Value {
         "method": "window/showMessage",
         "params": {
             "type": 2,
-            "message": "NoteE: Python 语言服务器（basedpyright）已退出或多次重启失败，@py 代码补全与实时诊断已降级；重新打开编辑器可重试，或用 NOTEE_PY_LSP 指定命令。"
+            "message": tr!("NoteE: Python 语言服务器（basedpyright）已退出或多次重启失败，@py 代码补全与实时诊断已降级；重新打开编辑器可重试，或用 NOTEE_PY_LSP 指定命令。", "NoteE: The Python language server (basedpyright) exited or failed to restart. @py completions and live diagnostics are degraded. Reopen the editor to retry, or set NOTEE_PY_LSP.")
         }
     })
 }

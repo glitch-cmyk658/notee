@@ -2,12 +2,16 @@ use notee_core::{
     is_reserved_property_key, is_valid_property_key, search_vault, SearchHit, SearchOptions, Vault,
 };
 
-pub(super) fn search(vault: &Vault, query: &str) -> Result<Vec<SearchHit>, String> {
-    search_vault(vault, &parse(query)?).map_err(|error| error.to_string())
+pub(super) fn search(
+    lang: crate::language::Language,
+    vault: &Vault,
+    query: &str,
+) -> Result<Vec<SearchHit>, String> {
+    search_vault(vault, &parse(lang, query)?).map_err(|error| error.to_string())
 }
 
 // Consume one bare word or a double-quoted value, leaving the separator intact.
-fn word(input: &mut &str) -> Result<String, String> {
+fn word(lang: crate::language::Language, input: &mut &str) -> Result<String, String> {
     let Some(rest) = input.strip_prefix('"') else {
         let end = input.find(char::is_whitespace).unwrap_or(input.len());
         let (value, tail) = input.split_at(end);
@@ -21,7 +25,9 @@ fn word(input: &mut &str) -> Result<String, String> {
             '"' => {
                 *input = chars.as_str();
                 if !input.is_empty() && !input.starts_with(char::is_whitespace) {
-                    return Err("双引号后需要空格".into());
+                    return Err(lang
+                        .text("双引号后需要空格", "Add a space after the closing quote")
+                        .into());
                 }
                 return Ok(value);
             }
@@ -29,10 +35,10 @@ fn word(input: &mut &str) -> Result<String, String> {
             _ => value.push(ch),
         }
     }
-    Err("缺少结束双引号".into())
+    Err(lang.text("缺少结束双引号", "Missing closing quote").into())
 }
 
-fn parse(mut input: &str) -> Result<SearchOptions, String> {
+fn parse(lang: crate::language::Language, mut input: &str) -> Result<SearchOptions, String> {
     let mut options = SearchOptions::default();
     let mut terms = Vec::new();
     while !input.is_empty() {
@@ -45,26 +51,40 @@ fn parse(mut input: &str) -> Result<SearchOptions, String> {
             is_valid_property_key(key) && !value.starts_with("//") && !value.starts_with(':')
         });
         let Some((key, _)) = filter else {
-            let term = word(&mut input)?;
+            let term = word(lang, &mut input)?;
             if term.trim().is_empty() {
-                return Err("搜索词不能为空".into());
+                return Err(lang.text("搜索词不能为空", "Enter a search term").into());
             }
             terms.push(term);
             continue;
         };
         input = &input[key.len() + 1..];
         let quoted = input.starts_with('"');
-        let value = word(&mut input)?;
+        let value = word(lang, &mut input)?;
         if value.is_empty() && (!quoted || key == "tag") {
-            return Err(format!("{key} 缺少筛选值"));
+            return Err(localized!(
+                lang,
+                "{key} 缺少筛选值",
+                "Missing value for {key}"
+            ));
         }
         match key {
             "tag" => options.tags.push(value),
             "collection" => options.collections.push(value),
-            _ if is_reserved_property_key(key) => return Err(format!("{key} 是保留字段")),
+            _ if is_reserved_property_key(key) => {
+                return Err(localized!(
+                    lang,
+                    "{key} 是保留字段",
+                    "{key} is a reserved field"
+                ))
+            }
             _ => {
                 if options.properties.insert(key.into(), value).is_some() {
-                    return Err(format!("属性 {key} 重复"));
+                    return Err(localized!(
+                        lang,
+                        "属性 {key} 重复",
+                        "Duplicate property {key}"
+                    ));
                 }
             }
         }
@@ -79,9 +99,11 @@ mod tests {
 
     #[test]
     fn mixed_terms_and_filters() {
-        let opts =
-            parse(r#"计划 tag:甲 tag:乙 collection:"team A" owner:"小 王" project:NoteE 复盘"#)
-                .unwrap();
+        let opts = parse(
+            crate::language::Language::English,
+            r#"计划 tag:甲 tag:乙 collection:"team A" owner:"小 王" project:NoteE 复盘"#,
+        )
+        .unwrap();
         assert_eq!(opts.query, "计划 复盘");
         assert_eq!(opts.tags, ["甲", "乙"]);
         assert_eq!(opts.collections, ["team A"]);
@@ -91,14 +113,19 @@ mod tests {
 
     #[test]
     fn literals_and_escapes() {
-        let opts = parse(r#"12:30 https://example.org:90/a 说明:内容 "project:NoteE" std::fs owner:"a\"b\\c" collection:"""#).unwrap();
+        let opts = parse(crate::language::Language::English, r#"12:30 https://example.org:90/a 说明:内容 "project:NoteE" std::fs owner:"a\"b\\c" collection:"""#).unwrap();
         assert_eq!(
             opts.query,
             "12:30 https://example.org:90/a 说明:内容 project:NoteE std::fs"
         );
         assert_eq!(opts.properties["owner"], "a\"b\\c");
         assert_eq!(opts.collections, [""]);
-        assert_eq!(parse(r#"owner:"""#).unwrap().properties["owner"], "");
+        assert_eq!(
+            parse(crate::language::Language::English, r#"owner:"""#)
+                .unwrap()
+                .properties["owner"],
+            ""
+        );
     }
 
     #[test]
@@ -113,7 +140,10 @@ mod tests {
             "collection:",
             "tag:\"\"",
         ] {
-            assert!(parse(input).is_err(), "{input}");
+            assert!(
+                parse(crate::language::Language::English, input).is_err(),
+                "{input}"
+            );
         }
     }
 }

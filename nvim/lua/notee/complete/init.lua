@@ -1,3 +1,4 @@
+local tr = require("notee.language").text
 -- Public NoteE wikilink/LSP completion API and blink.cmp keymap integration.
 -- Parsing lives in `complete.context`, item building in `complete.items`.
 
@@ -80,23 +81,23 @@ function M.apply_keymaps(buf)
       feed(lhs)
     end, { buffer = buf, desc = "NoteE: " .. desc })
   end
-  map("<Tab>", blink.select_and_accept, "接受补全 / Tab")
-  map("<S-Tab>", blink.select_prev, "上一个补全项")
-  map("<C-n>", blink.select_next, "下一个补全项")
-  map("<C-p>", blink.select_prev, "上一个补全项")
+  map("<Tab>", blink.select_and_accept, tr("接受补全 / Tab", "Accept completion / Tab"))
+  map("<S-Tab>", blink.select_prev, tr("上一个补全项", "Previous completion"))
+  map("<C-n>", blink.select_next, tr("下一个补全项", "Next completion"))
+  map("<C-p>", blink.select_prev, tr("上一个补全项", "Previous completion"))
   local function nav(fn)
     return function()
       fn()
       return true
     end
   end
-  map("<Down>", nav(blink.select_next), "下一个补全项")
-  map("<Up>", nav(blink.select_prev), "上一个补全项")
-  map("<C-y>", blink.select_and_accept, "接受补全")
+  map("<Down>", nav(blink.select_next), tr("下一个补全项", "Next completion"))
+  map("<Up>", nav(blink.select_prev), tr("上一个补全项", "Previous completion"))
+  map("<C-y>", blink.select_and_accept, tr("接受补全", "Accept completion"))
   map("<CR>", function()
     return blink.selected_item() ~= nil and blink.accept()
-  end, "换行 / 接受选中补全")
-  map("<C-e>", blink.hide, "关闭补全")
+  end, tr("换行 / 接受选中补全", "New line / accept selected completion"))
+  map("<C-e>", blink.hide, tr("关闭补全", "Close completion"))
   vim.keymap.set("i", "<C-space>", function()
     if not blink.available() then
       return
@@ -106,7 +107,7 @@ function M.apply_keymaps(buf)
     elseif M.lsp_active_at(buf) then
       blink.show()
     end
-  end, { buffer = buf, desc = "NoteE: 打开链接/指令补全" })
+  end, { buffer = buf, desc = tr("NoteE: 打开链接/指令补全", "NoteE: Show link and directive completions") })
 end
 
 return M

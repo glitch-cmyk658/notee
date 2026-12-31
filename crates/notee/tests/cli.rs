@@ -16,12 +16,20 @@ fn write(path: &Path, content: &str) {
 #[cfg(unix)]
 fn without_installed_icon(bin_dir: &Path) -> std::path::PathBuf {
     let exe = bin_dir.join("notee");
-    fs::copy(env!("CARGO_BIN_EXE_notee"), &exe).unwrap();
+    // A concurrent fork in the test runner can inherit a writable descriptor
+    // until exec and make the copied binary fail with ETXTBSY on Linux.
+    assert!(Command::new("cp")
+        .arg(env!("CARGO_BIN_EXE_notee"))
+        .arg(&exe)
+        .status()
+        .unwrap()
+        .success());
     exe
 }
 
 fn run_notee(root: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_notee"))
+        .args(["--lang", "zh-CN"])
         .arg("--root")
         .arg(root)
         .args(args)
@@ -84,7 +92,7 @@ fn cli_check_syntax_error_reports_and_exits_nonzero() {
     assert_eq!(output.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("SyntaxError"), "stderr: {stderr}");
-    assert!(stderr.contains("notee: python compile check failed"));
+    assert!(stderr.contains("notee: Python 编译检查失败"));
 
     let output = run_notee(root, &["--json", "check", note.to_str().unwrap()]);
     assert_eq!(output.status.code(), Some(1));
@@ -110,7 +118,7 @@ fn cli_run_forwards_stdout_and_returns_one_on_runtime_error() {
     assert_eq!(String::from_utf8_lossy(&output.stdout), "out\n");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("RuntimeError: nope"));
-    assert!(stderr.contains("notee: python exited with status 1"));
+    assert!(stderr.contains("notee: Python 退出，状态码为 1"));
 
     let output = run_notee(root, &["--json", "run", note.to_str().unwrap()]);
     assert_eq!(output.status.code(), Some(1));
@@ -521,6 +529,7 @@ fn cli_daemon_notifies_every_triggered_note() {
         std::env::var("PATH").unwrap_or_default()
     );
     let output = Command::new(&standalone)
+        .args(["--lang", "zh-CN"])
         .arg("--root")
         .arg(root)
         .args(["--json", "daemon", "--once"])
@@ -585,15 +594,23 @@ fn cli_quick_requires_interactive_terminal() {
     let dir = tempdir().unwrap();
     let root = dir.path();
     write(&root.join(".notee"), "");
-    let output = run_notee(root, &["quick"]);
-    assert_eq!(output.status.code(), Some(1));
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("interactive terminal"), "stderr: {stderr}");
+    for (lang, expected) in [("zh-CN", "交互式终端"), ("en", "interactive terminal")] {
+        let output = Command::new(env!("CARGO_BIN_EXE_notee"))
+            .args(["--lang", lang, "--root"])
+            .arg(root)
+            .arg("quick")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(expected), "stderr: {stderr}");
+    }
     assert!(!root.join(".state").join("quick-draft.md").exists());
 }
 
 fn run_global(config: &Path, state: &Path, cwd: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_notee"))
+        .args(["--lang", "zh-CN"])
         .args(args)
         .current_dir(cwd)
         .env("XDG_CONFIG_HOME", config)
@@ -689,7 +706,7 @@ fn cli_search_reports_matches_filters_regex_and_limit() {
     let bad_prop = run_notee(root, &["search", "项目", "--property", "bad"]);
     assert_eq!(bad_prop.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&bad_prop.stderr);
-    assert!(stderr.contains("--property expects KEY=VALUE"), "{stderr}");
+    assert!(stderr.contains("--property 应为 KEY=VALUE"), "{stderr}");
     let reserved_prop = run_notee(root, &["--json", "search", "项目", "--property", "sort=x"]);
     assert_eq!(reserved_prop.status.code(), Some(1));
     let reserved_json: Value = serde_json::from_slice(&reserved_prop.stdout).unwrap();
@@ -1269,7 +1286,7 @@ fn cli_workspace_version_field_is_restored_and_future_versions_rejected() {
         json["error"]["message"]
             .as_str()
             .unwrap()
-            .contains("version 99"),
+            .contains("不支持版本 99"),
         "json: {json}"
     );
     let untouched: Value =
@@ -1301,7 +1318,7 @@ fn cli_workspace_version_field_is_restored_and_future_versions_rejected() {
         json["error"]["message"]
             .as_str()
             .unwrap()
-            .contains("version 2"),
+            .contains("不支持版本 2"),
         "json: {json}"
     );
 }
@@ -1344,7 +1361,7 @@ fn cli_workspace_add_rejects_future_version_before_creating_marker() {
         json["error"]["message"]
             .as_str()
             .unwrap()
-            .contains("version 99"),
+            .contains("不支持版本 99"),
         "json: {json}"
     );
     assert!(
@@ -1400,6 +1417,7 @@ fn cli_rejects_extreme_timeout_without_panicking() {
 #[test]
 fn cli_help_lists_human_commands_and_hides_internal_interface() {
     let help = Command::new(env!("CARGO_BIN_EXE_notee"))
+        .args(["--lang", "en"])
         .arg("--help")
         .output()
         .unwrap();
@@ -1465,7 +1483,10 @@ fn cli_help_lists_human_commands_and_hides_internal_interface() {
 
 #[test]
 fn cli_bare_invocation_requires_interactive_terminal_for_tui() {
+    let config = tempfile::tempdir().unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_notee"))
+        .env("XDG_CONFIG_HOME", config.path())
+        .env("LC_ALL", "zh_CN.UTF-8")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -1653,6 +1674,7 @@ fn cli_run_notify_times_out_without_failing_the_note() {
     fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
     let start = Instant::now();
     let output = Command::new(env!("CARGO_BIN_EXE_notee"))
+        .args(["--lang", "zh-CN"])
         .current_dir(root)
         .args(["run", "hello.md", "--notify"])
         .env("PATH", format!("{}:/usr/bin:/bin", root.display()))
@@ -1691,6 +1713,7 @@ fn cli_run_notify_uses_desktop_notification_without_consuming_triggers() {
         std::env::var("PATH").unwrap_or_default()
     );
     let output = Command::new(&standalone)
+        .args(["--lang", "zh-CN"])
         .arg("--root")
         .arg(root)
         .args(["run", note.to_str().unwrap(), "--notify"])
@@ -1729,6 +1752,7 @@ fn cli_run_notify_uses_desktop_notification_without_consuming_triggers() {
     );
     write(&log, "");
     let output = Command::new(env!("CARGO_BIN_EXE_notee"))
+        .args(["--lang", "zh-CN"])
         .arg("--root")
         .arg(root)
         .args(["run", bad.to_str().unwrap(), "--notify"])
@@ -1750,6 +1774,7 @@ fn cli_run_notify_uses_desktop_notification_without_consuming_triggers() {
     );
     write(&log, "");
     let output = Command::new(env!("CARGO_BIN_EXE_notee"))
+        .args(["--lang", "zh-CN"])
         .arg("--root")
         .arg(root)
         .args(["run", ephemeral.to_str().unwrap(), "--notify"])
@@ -1771,6 +1796,7 @@ fn cli_run_notify_uses_desktop_notification_without_consuming_triggers() {
     let missing = root.join("missing.md");
     write(&log, "");
     let output = Command::new(env!("CARGO_BIN_EXE_notee"))
+        .args(["--lang", "zh-CN"])
         .arg("--root")
         .arg(root)
         .args(["run", missing.to_str().unwrap(), "--notify"])
@@ -1784,6 +1810,7 @@ fn cli_run_notify_uses_desktop_notification_without_consuming_triggers() {
     assert!(logged.contains("missing.md"), "log: {logged}");
     write(&log, "");
     let output = Command::new(env!("CARGO_BIN_EXE_notee"))
+        .args(["--lang", "zh-CN"])
         .arg("--root")
         .arg(root)
         .args([
@@ -1805,6 +1832,7 @@ fn cli_run_notify_uses_desktop_notification_without_consuming_triggers() {
     write(&log, "");
     write(&root.join(".notee.toml"), "[execution]\ntimeout_secs = 0");
     let output = Command::new(env!("CARGO_BIN_EXE_notee"))
+        .args(["--lang", "zh-CN"])
         .arg("--root")
         .arg(root)
         .args(["run", note.to_str().unwrap(), "--notify"])
@@ -1824,6 +1852,7 @@ fn cli_run_notify_uses_desktop_notification_without_consuming_triggers() {
     fs::write(&fake, "#!/bin/sh\nexit 1\n").unwrap();
     fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_notee"))
+        .args(["--lang", "zh-CN"])
         .arg("--root")
         .arg(root)
         .args(["run", note.to_str().unwrap(), "--notify"])
@@ -1891,6 +1920,7 @@ fn cli_daemon_catches_up_missed_trigger_and_writes_heartbeat() {
         std::env::var("PATH").unwrap_or_default()
     );
     let mut child = Command::new(env!("CARGO_BIN_EXE_notee"))
+        .args(["--lang", "zh-CN"])
         .args(["daemon"])
         .current_dir(&cwd)
         .env("PATH", &path)
@@ -2002,6 +2032,7 @@ fn cli_daemon_ignores_future_heartbeat_and_runs_current_minute() {
         std::env::var("PATH").unwrap_or_default()
     );
     let mut child = Command::new(env!("CARGO_BIN_EXE_notee"))
+        .args(["--lang", "zh-CN"])
         .args(["daemon"])
         .current_dir(&cwd)
         .env("PATH", &path)
@@ -2420,6 +2451,7 @@ fn cli_remind_daemon_notifies_catches_up_and_does_not_repeat() {
 
     let spawn_daemon = |json: bool| {
         let mut command = Command::new(&standalone);
+        command.args(["--lang", "zh-CN"]);
         if json {
             command.arg("--json");
         }
@@ -2654,6 +2686,7 @@ fn cli_remind_daemon_retries_failed_notifications_and_survives_bad_registry() {
 
     let spawn = || {
         Command::new(env!("CARGO_BIN_EXE_notee"))
+            .args(["--lang", "zh-CN"])
             .args(["--json", "daemon"])
             .current_dir(&cwd)
             .env("PATH", &path)

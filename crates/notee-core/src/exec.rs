@@ -12,7 +12,8 @@ use tempfile::NamedTempFile;
 use crate::ast::{Document, PropertyCondition};
 use crate::error::NoteeError;
 use crate::history::{append_history, truncate_history_output, HistoryEntry};
-use crate::parser::{note_title, parse_note};
+use crate::language::{diagnostics, localized, Language};
+use crate::parser::{note_title, parse_note_in};
 use crate::schedule::trigger_display;
 use crate::vault::Vault;
 
@@ -146,22 +147,36 @@ pub fn resolve_root(
     note: &Path,
     explicit_root: Option<&Path>,
 ) -> Result<(PathBuf, PathBuf), NoteeError> {
-    let note_abs = canonical_note(note)?;
+    let language = diagnostics(Language::English);
+    let note_abs = canonical_note(note, language)?;
     let root = if let Some(root) = explicit_root {
         let root_abs = fs::canonicalize(root).map_err(|source| NoteeError::Note {
             path: root.display().to_string(),
-            message: format!("cannot open vault root: {source}"),
+            message: localized!(
+                language,
+                "无法打开笔记库根目录：{source}",
+                "cannot open vault root: {source}"
+            ),
         })?;
         if !root_abs.is_dir() {
             return Err(NoteeError::Note {
                 path: root_abs.display().to_string(),
-                message: "vault root is not a directory".to_string(),
+                message: localized!(
+                    language,
+                    "笔记库根路径不是目录",
+                    "vault root is not a directory"
+                ),
             });
         }
         if !note_abs.starts_with(&root_abs) {
             return Err(NoteeError::Note {
                 path: note_abs.display().to_string(),
-                message: format!("note is outside vault root `{}`", root_abs.display()),
+                message: localized!(
+                    language,
+                    "笔记位于笔记库根目录 `{}` 之外",
+                    "note is outside vault root `{}`",
+                    root_abs.display()
+                ),
             });
         }
         root_abs
@@ -186,15 +201,19 @@ pub fn resolve_root(
     Ok((root, note_abs))
 }
 
-fn canonical_note(note: &Path) -> Result<PathBuf, NoteeError> {
+fn canonical_note(note: &Path, language: Language) -> Result<PathBuf, NoteeError> {
     let note_abs = fs::canonicalize(note).map_err(|source| NoteeError::Note {
         path: note.display().to_string(),
-        message: format!("cannot open note: {source}"),
+        message: localized!(
+            language,
+            "无法打开笔记：{source}",
+            "cannot open note: {source}"
+        ),
     })?;
     if !note_abs.is_file() {
         return Err(NoteeError::Note {
             path: note_abs.display().to_string(),
-            message: "not a regular file".to_string(),
+            message: localized!(language, "不是普通文件", "not a regular file"),
         });
     }
     Ok(note_abs)
@@ -202,10 +221,17 @@ fn canonical_note(note: &Path) -> Result<PathBuf, NoteeError> {
 
 /// Canonicalize and parse a note.
 pub fn read_note(note: &Path) -> Result<(PathBuf, String, Document), NoteeError> {
-    let note_abs = canonical_note(note)?;
+    read_note_in(note, diagnostics(Language::English))
+}
+
+fn read_note_in(
+    note: &Path,
+    language: Language,
+) -> Result<(PathBuf, String, Document), NoteeError> {
+    let note_abs = canonical_note(note, language)?;
     let source = fs::read_to_string(&note_abs)
-        .map_err(|source| NoteeError::io(note_abs.display().to_string(), source))?;
-    let document = parse_note(&source).map_err(|error| NoteeError::Parse {
+        .map_err(|source| NoteeError::io_in(language, note_abs.display(), source))?;
+    let document = parse_note_in(&source, language).map_err(|error| NoteeError::Parse {
         path: note_abs.display().to_string(),
         line: error.line,
         message: error.message,
@@ -215,7 +241,15 @@ pub fn read_note(note: &Path) -> Result<(PathBuf, String, Document), NoteeError>
 
 /// Parse a note and syntax-check all `@py` blocks without executing code.
 pub fn check_note(note: &Path, opts: &CheckOptions) -> Result<CheckReport, NoteeError> {
-    let (note_abs, _source, doc) = read_note(note)?;
+    check_note_in(note, opts, diagnostics(Language::English))
+}
+
+pub fn check_note_in(
+    note: &Path,
+    opts: &CheckOptions,
+    language: Language,
+) -> Result<CheckReport, NoteeError> {
+    let (note_abs, _source, doc) = read_note_in(note, language)?;
     if doc.blocks.is_empty() {
         return Ok(CheckReport {
             ok: true,
@@ -235,18 +269,28 @@ pub fn check_note(note: &Path, opts: &CheckOptions) -> Result<CheckReport, Notee
         "queries": {},
         "blocks": blocks_payload(&doc),
     });
-    let python = run_python(note_dir, &payload, &opts.python, opts.timeout)?;
+    let python = run_python(note_dir, &payload, &opts.python, opts.timeout, language)?;
     let ok = !python.timed_out && python.exit_code == Some(0);
     let error = (!ok).then(|| {
         if python.timed_out {
-            format!(
+            localized!(
+                language,
+                "编译检查超时（{}）",
                 "compile check timed out after {}",
                 format_timeout(opts.timeout)
             )
         } else if let Some(code) = python.exit_code {
-            format!("python compile check failed (exit code {code})")
+            localized!(
+                language,
+                "Python 编译检查失败（退出码 {code}）",
+                "python compile check failed (exit code {code})"
+            )
         } else {
-            "python compile check terminated by signal".to_string()
+            localized!(
+                language,
+                "Python 编译检查被信号终止",
+                "python compile check terminated by signal"
+            )
         }
     });
     Ok(CheckReport {
@@ -263,7 +307,11 @@ pub fn check_note(note: &Path, opts: &CheckOptions) -> Result<CheckReport, Notee
 /// Parse a note and return its metadata without executing Python or querying
 /// the vault.
 pub fn inspect_note(note: &Path) -> Result<NoteInfo, NoteeError> {
-    let (note_abs, _source, doc) = read_note(note)?;
+    inspect_note_in(note, diagnostics(Language::English))
+}
+
+pub fn inspect_note_in(note: &Path, language: Language) -> Result<NoteInfo, NoteeError> {
+    let (note_abs, _source, doc) = read_note_in(note, language)?;
     Ok(NoteInfo {
         note: note_abs.display().to_string(),
         title: note_title(&doc, &note_abs),
@@ -300,7 +348,15 @@ pub fn inspect_note(note: &Path) -> Result<NoteInfo, NoteeError> {
 
 /// Compile and run a note's `@py` blocks once.
 pub fn run_note(note: &Path, opts: &RunOptions) -> Result<RunReport, NoteeError> {
-    run_loaded(read_note(note)?, opts)
+    run_note_in(note, opts, diagnostics(Language::English))
+}
+
+pub fn run_note_in(
+    note: &Path,
+    opts: &RunOptions,
+    language: Language,
+) -> Result<RunReport, NoteeError> {
+    run_loaded(read_note_in(note, language)?, opts, language)
 }
 
 /// Run only the exact file and source reviewed in the reader. Execute the same
@@ -310,32 +366,71 @@ pub fn run_reviewed_note(
     source: &str,
     opts: &RunOptions,
 ) -> Result<RunReport, NoteeError> {
-    let loaded = read_note(note)?;
+    run_reviewed_note_in(note, source, opts, diagnostics(Language::Chinese))
+}
+
+pub fn run_reviewed_note_in(
+    note: &Path,
+    source: &str,
+    opts: &RunOptions,
+    language: Language,
+) -> Result<RunReport, NoteeError> {
+    run_reviewed_loaded(read_note_in(note, language)?, note, source, opts, language)
+}
+
+fn run_reviewed_loaded(
+    loaded: (PathBuf, String, Document),
+    note: &Path,
+    source: &str,
+    opts: &RunOptions,
+    language: Language,
+) -> Result<RunReport, NoteeError> {
     if loaded.0 != note || loaded.1 != source {
-        return Err(NoteeError::Invalid("笔记已变化，请重新核对后再运行".into()));
+        return Err(NoteeError::Invalid(
+            language
+                .text(
+                    "笔记已变化，请重新核对后再运行",
+                    "Note changed. Review it again before running.",
+                )
+                .into(),
+        ));
     }
-    run_loaded(loaded, opts)
+    run_loaded(loaded, opts, language)
 }
 
 fn run_loaded(
     (note_abs, _, doc): (PathBuf, String, Document),
     opts: &RunOptions,
+    language: Language,
 ) -> Result<RunReport, NoteeError> {
     let root_abs = fs::canonicalize(&opts.root).map_err(|source| NoteeError::Note {
         path: opts.root.display().to_string(),
-        message: format!("cannot open vault root: {source}"),
+        message: localized!(
+            language,
+            "无法打开笔记库根目录：{source}",
+            "cannot open vault root: {source}"
+        ),
     })?;
     if !root_abs.is_dir() {
         return Err(NoteeError::Note {
             path: root_abs.display().to_string(),
-            message: "vault root is not a directory".to_string(),
+            message: localized!(
+                language,
+                "笔记库根路径不是目录",
+                "vault root is not a directory"
+            ),
         });
     }
     let rel_note = note_abs
         .strip_prefix(&root_abs)
         .map_err(|_| NoteeError::Note {
             path: note_abs.display().to_string(),
-            message: format!("note is outside vault root `{}`", root_abs.display()),
+            message: localized!(
+                language,
+                "笔记位于笔记库根目录 `{}` 之外",
+                "note is outside vault root `{}`",
+                root_abs.display()
+            ),
         })?
         .to_path_buf();
 
@@ -356,7 +451,9 @@ fn run_loaded(
         .map(|decl| decl.name.as_str())
         .collect();
     if !missing.is_empty() {
-        return Err(NoteeError::Input(format!(
+        return Err(NoteeError::Input(localized!(
+            language,
+            "缺少必填输入：{}（请使用 --input name=value）",
             "missing required input(s): {} (pass --input name=value)",
             missing.join(", ")
         )));
@@ -368,7 +465,9 @@ fn run_loaded(
         .map(String::as_str)
         .collect();
     if !unknown.is_empty() {
-        return Err(NoteeError::Input(format!(
+        return Err(NoteeError::Input(localized!(
+            language,
+            "未知输入：{}",
             "unknown input(s): {}",
             unknown.join(", ")
         )));
@@ -380,14 +479,20 @@ fn run_loaded(
         for query in &doc.queries {
             let results = vault.query(&query.filter, Some(&note_abs));
             let value = serde_json::to_value(&results).map_err(|error| {
-                NoteeError::Invalid(format!("failed to serialize query results: {error}"))
+                NoteeError::Invalid(localized!(
+                    language,
+                    "序列化查询结果失败：{error}",
+                    "failed to serialize query results: {error}"
+                ))
             })?;
             queries.insert(query.var.clone(), value);
         }
     }
 
     let output_target = match &doc.output {
-        Some(relative) => Some(resolve_output_target(&root_abs, &note_abs, relative)?),
+        Some(relative) => Some(resolve_output_target(
+            &root_abs, &note_abs, relative, language,
+        )?),
         None => None,
     };
     let note_dir = note_abs.parent().unwrap_or_else(|| Path::new("."));
@@ -419,7 +524,7 @@ fn run_loaded(
             duration_ms: 0,
         }
     } else {
-        run_python(note_dir, &payload, &opts.python, opts.timeout)?
+        run_python(note_dir, &payload, &opts.python, opts.timeout, language)?
     };
     let PythonResult {
         stdout: stdout_bytes,
@@ -442,14 +547,24 @@ fn run_loaded(
     let mut error = if ok {
         None
     } else if timed_out {
-        Some(format!(
+        Some(localized!(
+            language,
+            "执行超时（{}）",
             "execution timed out after {}",
             format_timeout(opts.timeout)
         ))
     } else {
         Some(match exit_code {
-            Some(code) => format!("python exited with status {code}"),
-            None => "python terminated by signal".to_string(),
+            Some(code) => localized!(
+                language,
+                "Python 退出，状态码为 {code}",
+                "python exited with status {code}"
+            ),
+            None => localized!(
+                language,
+                "Python 进程被信号终止",
+                "python terminated by signal"
+            ),
         })
     };
 
@@ -461,7 +576,11 @@ fn run_loaded(
                 Err(source) => {
                     ok = false;
                     status = RunStatus::Error;
-                    error = Some(format!("failed to write @output {relative}: {source}"));
+                    error = Some(localized!(
+                        language,
+                        "写入 @output {relative} 失败：{source}",
+                        "failed to write @output {relative}: {source}"
+                    ));
                 }
             }
         }
@@ -489,11 +608,16 @@ fn run_loaded(
         output_written,
         error: error.clone(),
     };
-    let mut state_bytes = serde_json::to_vec_pretty(&entry)
-        .map_err(|e| NoteeError::Invalid(format!("failed to serialize state: {e}")))?;
+    let mut state_bytes = serde_json::to_vec_pretty(&entry).map_err(|e| {
+        NoteeError::Invalid(localized!(
+            language,
+            "序列化执行状态失败：{e}",
+            "failed to serialize state: {e}"
+        ))
+    })?;
     state_bytes.push(b'\n');
     atomic_write(&state_path, &state_bytes)
-        .map_err(|source| NoteeError::io(state_path.display(), source))?;
+        .map_err(|source| NoteeError::io_in(language, state_path.display(), source))?;
     let history_entry = HistoryEntry {
         stdout: truncate_history_output(&entry.stdout),
         stderr: truncate_history_output(&entry.stderr),
@@ -503,7 +627,7 @@ fn run_loaded(
         // History is derived data: the execution already ran and its state
         // file is written, so a log failure must not turn the run into an
         // error (a daemon would otherwise retry the trigger and run it again).
-        eprintln!("notee: 警告: 写入执行历史失败（不影响本次运行结果）：{error}");
+        eprintln!("{}", localized!(language,"notee: 警告: 写入执行历史失败（不影响本次运行结果）：{error}", "notee: warning: failed to write execution history (run result unaffected): {error}"));
     }
     Ok(RunReport {
         ok,
@@ -546,28 +670,40 @@ fn run_python(
     payload: &serde_json::Value,
     python: &str,
     timeout: Duration,
+    language: Language,
 ) -> Result<PythonResult, NoteeError> {
-    let mut payload_file = NamedTempFile::new()
-        .map_err(|source| NoteeError::io("temporary payload file".to_string(), source))?;
+    let temp_file = |label: &str| {
+        NamedTempFile::new().map_err(|source| NoteeError::io_in(language, label, source))
+    };
+    let mut payload_file = temp_file(language.text("临时执行数据文件", "temporary payload file"))?;
     let payload_bytes = serde_json::to_vec(payload).map_err(|source| {
-        NoteeError::Invalid(format!("failed to serialize execution payload: {source}"))
+        NoteeError::Invalid(localized!(
+            language,
+            "序列化执行数据失败：{source}",
+            "failed to serialize execution payload: {source}"
+        ))
     })?;
     payload_file
         .write_all(&payload_bytes)
         .and_then(|_| payload_file.flush())
-        .map_err(|source| NoteeError::io(payload_file.path().display().to_string(), source))?;
+        .map_err(|source| NoteeError::io_in(language, payload_file.path().display(), source))?;
 
     // Capture output through regular temp files instead of pipes. With pipes,
     // a background descendant that inherits stdout/stderr keeps the write end
     // open after Python exits, so joining reader threads blocks forever and
     // makes the timeout ineffective. Reading a regular file after `wait`
     // returns whatever was written so far and never waits for EOF.
-    let stdout_file = NamedTempFile::new()
-        .map_err(|source| NoteeError::io("temporary stdout file".to_string(), source))?;
-    let stderr_file = NamedTempFile::new()
-        .map_err(|source| NoteeError::io("temporary stderr file".to_string(), source))?;
-    let stdout_handle = reopen_temp(&stdout_file, "temporary stdout file")?;
-    let stderr_handle = reopen_temp(&stderr_file, "temporary stderr file")?;
+    let capture = |label: &str| -> Result<_, NoteeError> {
+        let file = temp_file(label)?;
+        let handle = file
+            .reopen()
+            .map_err(|source| NoteeError::io_in(language, label, source))?;
+        Ok((file, handle))
+    };
+    let (stdout_file, stdout_handle) =
+        capture(language.text("标准输出临时文件", "temporary stdout file"))?;
+    let (stderr_file, stderr_handle) =
+        capture(language.text("标准错误临时文件", "temporary stderr file"))?;
 
     let mut command = Command::new(python);
     command
@@ -589,7 +725,9 @@ fn run_python(
 
     let started = Instant::now();
     let deadline = started.checked_add(timeout).ok_or_else(|| {
-        NoteeError::Invalid(format!(
+        NoteeError::Invalid(localized!(
+            language,
+            "执行超时时间 {} 超出当前平台支持的范围",
             "execution timeout {} is too large for this platform",
             format_timeout(timeout)
         ))
@@ -598,13 +736,18 @@ fn run_python(
         if source.kind() == std::io::ErrorKind::NotFound {
             NoteeError::PythonNotFound {
                 python: python.to_string(),
+                language,
                 source,
             }
         } else {
-            NoteeError::io(format!("spawn `{python}`"), source)
+            NoteeError::io_in(
+                language,
+                localized!(language, "启动 `{python}`", "spawn `{python}`"),
+                source,
+            )
         }
     })?;
-    let (status, timed_out) = wait_with_timeout(child, python, deadline)?;
+    let (status, timed_out) = wait_with_timeout(child, python, deadline, language)?;
 
     let stdout = fs::read(stdout_file.path()).unwrap_or_default();
     let stderr = fs::read(stderr_file.path()).unwrap_or_default();
@@ -618,11 +761,6 @@ fn run_python(
     })
 }
 
-fn reopen_temp(file: &NamedTempFile, label: &str) -> Result<fs::File, NoteeError> {
-    file.reopen()
-        .map_err(|source| NoteeError::io(label.to_string(), source))
-}
-
 /// Run a command in its own Unix process group and return None on timeout.
 /// The caller must arrange non-blocking stdio (no undrained pipes).
 pub fn status_until(
@@ -634,11 +772,16 @@ pub fn status_until(
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
+    let language = diagnostics(Language::English);
     let program = command.get_program().to_string_lossy().into_owned();
-    let child = command
-        .spawn()
-        .map_err(|source| NoteeError::io(format!("spawn `{program}`"), source))?;
-    let (status, timed_out) = wait_with_timeout(child, &program, deadline)?;
+    let child = command.spawn().map_err(|source| {
+        NoteeError::io_in(
+            language,
+            localized!(language, "启动 `{program}`", "spawn `{program}`"),
+            source,
+        )
+    })?;
+    let (status, timed_out) = wait_with_timeout(child, &program, deadline, language)?;
     Ok((!timed_out).then_some(status))
 }
 
@@ -650,6 +793,7 @@ fn wait_with_timeout(
     child: Child,
     program: &str,
     deadline: Instant,
+    language: Language,
 ) -> Result<(ExitStatus, bool), NoteeError> {
     let pid = child.id();
     #[cfg(unix)]
@@ -667,15 +811,22 @@ fn wait_with_timeout(
             Err(RecvTimeoutError::Timeout) => {
                 kill_process_group(pid);
                 let result = rx.recv().unwrap_or_else(|_| {
-                    Err(std::io::Error::other("waiter thread ended unexpectedly"))
+                    Err(std::io::Error::other(language.text(
+                        "等待进程退出的线程意外结束",
+                        "waiter thread ended unexpectedly",
+                    )))
                 });
                 (result, true)
             }
             Err(RecvTimeoutError::Disconnected) => {
                 let _ = waiter.join();
-                return Err(NoteeError::io(
-                    format!("waiting for `{program}`"),
-                    std::io::Error::other("waiter thread ended unexpectedly"),
+                return Err(NoteeError::io_in(
+                    language,
+                    localized!(language, "等待 `{program}` 退出", "waiting for `{program}`"),
+                    std::io::Error::other(language.text(
+                        "等待进程退出的线程意外结束",
+                        "waiter thread ended unexpectedly",
+                    )),
                 ));
             }
         };
@@ -686,7 +837,11 @@ fn wait_with_timeout(
                 if !timed_out {
                     kill_process_group(pid);
                 }
-                Err(NoteeError::io(format!("waiting for `{program}`"), source))
+                Err(NoteeError::io_in(
+                    language,
+                    localized!(language, "等待 `{program}` 退出", "waiting for `{program}`"),
+                    source,
+                ))
             }
         }
     }
@@ -701,7 +856,15 @@ fn wait_with_timeout(
                         kill_process_group(pid);
                         let _ = child.kill();
                         let status = child.wait().map_err(|source| {
-                            NoteeError::io(format!("waiting for `{program}`"), source)
+                            NoteeError::io_in(
+                                language,
+                                localized!(
+                                    language,
+                                    "等待 `{program}` 退出",
+                                    "waiting for `{program}`"
+                                ),
+                                source,
+                            )
                         })?;
                         return Ok((status, true));
                     }
@@ -711,7 +874,11 @@ fn wait_with_timeout(
                     kill_process_group(pid);
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Err(NoteeError::io(format!("waiting for `{program}`"), source));
+                    return Err(NoteeError::io_in(
+                        language,
+                        localized!(language, "等待 `{program}` 退出", "waiting for `{program}`"),
+                        source,
+                    ));
                 }
             }
         }
@@ -750,7 +917,12 @@ pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let parent = path.parent().ok_or_else(|| {
         std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
-            format!("no parent directory for {}", path.display()),
+            localized!(
+                diagnostics(Language::English),
+                "{} 没有父目录",
+                "no parent directory for {}",
+                path.display()
+            ),
         )
     })?;
     fs::create_dir_all(parent)?;
@@ -769,16 +941,23 @@ fn resolve_output_target(
     root_abs: &Path,
     note_abs: &Path,
     relative: &str,
+    language: Language,
 ) -> Result<PathBuf, NoteeError> {
     let note_dir = note_abs.parent().unwrap_or_else(|| Path::new("."));
     let target = note_dir.join(relative);
     if target == note_abs {
-        return Err(NoteeError::Invalid(
-            "`@output` path must not overwrite the note itself".to_string(),
-        ));
+        return Err(NoteeError::Invalid(localized!(
+            language,
+            "`@output` 路径不能覆盖笔记本身",
+            "`@output` path must not overwrite the note itself"
+        )));
     }
     let parent = target.parent().ok_or_else(|| {
-        NoteeError::Invalid(format!("`@output {relative}` has no parent directory"))
+        NoteeError::Invalid(localized!(
+            language,
+            "`@output {relative}` 没有父目录",
+            "`@output {relative}` has no parent directory"
+        ))
     })?;
     let mut probe = parent.to_path_buf();
     let mut suffix = Vec::new();
@@ -793,12 +972,14 @@ fn resolve_output_target(
         probe = next.to_path_buf();
     }
     let mut resolved = fs::canonicalize(&probe)
-        .map_err(|source| NoteeError::io(probe.display().to_string(), source))?;
+        .map_err(|source| NoteeError::io_in(language, probe.display(), source))?;
     for part in suffix.iter().rev() {
         resolved.push(part);
     }
     if !resolved.starts_with(root_abs) {
-        return Err(NoteeError::Invalid(format!(
+        return Err(NoteeError::Invalid(localized!(
+            language,
+            "`@output {relative}` 解析后的路径位于笔记库根目录之外",
             "`@output {relative}` resolves outside the vault root"
         )));
     }

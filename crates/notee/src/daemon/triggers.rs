@@ -107,10 +107,10 @@ pub fn run_triggers(root: Option<&Path>, json_mode: bool) -> Result<(), NoteeErr
             }
         }
         if !printed {
-            println!("（暂无 @trigger）");
+            println!("{}", tr!("（暂无 @trigger）", "(No @trigger entries)"));
         }
     } else if triggers.is_empty() {
-        println!("（暂无 @trigger）");
+        println!("{}", tr!("（暂无 @trigger）", "(No @trigger entries)"));
     } else {
         for (workspace_root, info) in &triggers {
             let last = last_runs.get(workspace_root, &info.note, &info.trigger);
@@ -118,7 +118,10 @@ pub fn run_triggers(root: Option<&Path>, json_mode: bool) -> Result<(), NoteeErr
         }
     }
     for warning in &warnings {
-        eprintln!("notee: 警告: {warning}");
+        eprintln!(
+            "{}",
+            message!("notee: 警告: {warning}", "notee: warning: {warning}")
+        );
     }
     Ok(())
 }

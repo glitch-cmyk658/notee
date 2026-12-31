@@ -37,7 +37,14 @@ impl Session {
                 &app.current_collection_key(),
             );
             if let Err(error) = registry.save() {
-                app.set_status(format!("保存工作区状态失败：{error}"), MessageKind::Warn);
+                app.set_status(
+                    localized!(
+                        prefs.language,
+                        "保存工作区状态失败：{error}",
+                        "Failed to save workspace state: {error}"
+                    ),
+                    MessageKind::Warn,
+                );
             }
             return Ok(Self {
                 prefs,
@@ -50,7 +57,14 @@ impl Session {
         let mut initial_status = None;
         registry.fill_missing_metadata();
         if let Err(error) = registry.save() {
-            initial_status = Some((format!("保存工作区状态失败：{error}"), MessageKind::Warn));
+            initial_status = Some((
+                localized!(
+                    prefs.language,
+                    "保存工作区状态失败：{error}",
+                    "Failed to save workspace state: {error}"
+                ),
+                MessageKind::Warn,
+            ));
         }
         let mut picker = PickerState::new(prefs.clone(), registry.entries(), false);
         if let Some((message, kind)) = initial_status {
@@ -91,7 +105,14 @@ impl Session {
 
     fn save_warn(&mut self) {
         if let Err(error) = self.registry.save() {
-            self.set_status(format!("保存工作区状态失败：{error}"), MessageKind::Warn);
+            self.set_status(
+                localized!(
+                    self.prefs.language,
+                    "保存工作区状态失败：{error}",
+                    "Failed to save workspace state: {error}"
+                ),
+                MessageKind::Warn,
+            );
         }
     }
 
@@ -119,7 +140,14 @@ impl Session {
         ));
         self.active = Active::Picker;
         if let Some(error) = save_error {
-            self.set_status(format!("保存工作区状态失败：{error}"), MessageKind::Warn);
+            self.set_status(
+                localized!(
+                    self.prefs.language,
+                    "保存工作区状态失败：{error}",
+                    "Failed to save workspace state: {error}"
+                ),
+                MessageKind::Warn,
+            );
         }
     }
 
@@ -140,8 +168,10 @@ impl Session {
             return Ok(());
         };
         if !entry.valid {
-            return Err(NoteeError::Invalid(format!(
+            return Err(NoteeError::Invalid(localized!(
+                self.prefs.language,
                 "工作区目录不存在：{}",
+                "Workspace directory missing: {}",
                 entry.path.display()
             )));
         }
@@ -159,11 +189,23 @@ impl Session {
         {
             let label = shorten_home(&root);
             let message = if created_dir {
-                format!("已创建工作区（新建目录 + .notee）：{label}")
+                localized!(
+                    self.prefs.language,
+                    "已创建工作区（新建目录 + .notee）：{label}",
+                    "Created workspace (new directory and .notee): {label}"
+                )
             } else if created_marker {
-                format!("已添加工作区（创建 .notee）：{label}")
+                localized!(
+                    self.prefs.language,
+                    "已添加工作区（创建 .notee）：{label}",
+                    "Added workspace (created .notee): {label}"
+                )
             } else {
-                format!("已添加并打开工作区：{label}")
+                localized!(
+                    self.prefs.language,
+                    "已添加并打开工作区：{label}",
+                    "Added and opened workspace: {label}"
+                )
             };
             self.set_status(message, MessageKind::Info);
         }
@@ -227,14 +269,25 @@ impl Session {
                     }
                     PickerAction::Open(index) => {
                         if let Err(error) = self.picker_open(index) {
-                            self.set_status(format!("打开失败：{error}"), MessageKind::Error);
+                            self.set_status(
+                                localized!(
+                                    self.prefs.language,
+                                    "打开失败：{error}",
+                                    "Open failed: {error}"
+                                ),
+                                MessageKind::Error,
+                            );
                         }
                         TerminalAction::Continue
                     }
                     PickerAction::AddWorkspace(path) => {
                         if let Err(error) = self.picker_add_workspace(&path) {
                             if let Some(picker) = self.picker.as_mut() {
-                                picker.set_add_error(format!("打开工作区失败：{error}"));
+                                picker.set_add_error(localized!(
+                                    self.prefs.language,
+                                    "打开工作区失败：{error}",
+                                    "Could not open workspace: {error}"
+                                ));
                             }
                         }
                         TerminalAction::Continue
@@ -261,7 +314,14 @@ impl Session {
         };
         match result {
             Ok(()) => app.reload_after_edit(),
-            Err(error) => app.set_status(format!("编辑器失败：{error}"), MessageKind::Error),
+            Err(error) => app.set_status(
+                localized!(
+                    self.prefs.language,
+                    "编辑器失败：{error}",
+                    "Editor failed: {error}"
+                ),
+                MessageKind::Error,
+            ),
         }
     }
 }
@@ -276,13 +336,20 @@ pub fn run(
     cwd_file: Option<&Path>,
     python: &str,
     timeout: Option<f64>,
+    preference: Option<crate::language::Preference>,
 ) -> Result<(), NoteeError> {
+    let mut settings = crate::settings::global()?;
+    let lang = preference.unwrap_or(settings.language).resolve();
     if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
         return Err(NoteeError::Invalid(
-            "tui 需要在交互式终端里运行".to_string(),
+            lang.text(
+                "tui 需要在交互式终端里运行",
+                "The TUI requires an interactive terminal",
+            )
+            .to_string(),
         ));
     }
-    let mut settings = crate::settings::global()?;
+    settings.tui.language = lang;
     settings.tui.python = Some(python.to_owned());
     settings.tui.timeout = timeout;
     let initial_root = initial_tui_root(root)?;

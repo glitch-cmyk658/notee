@@ -16,6 +16,7 @@ const WORKSPACE_FILE: &str = ".notee.toml";
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Global {
+    pub language: crate::language::Preference,
     pub tui: Tui,
     daemon: Daemon,
     pub lsp: Lsp,
@@ -52,6 +53,8 @@ impl Default for Lsp {
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Tui {
+    #[serde(skip)]
+    pub language: crate::language::Language,
     #[serde(skip)]
     pub python: Option<String>,
     #[serde(skip)]
@@ -94,7 +97,8 @@ fn read<T: Default + DeserializeOwned>(path: &Path) -> Result<T, NoteeError> {
     };
     const LIMIT: u64 = 1024 * 1024;
     if !file.metadata().map_err(io)?.is_file() {
-        return Err(NoteeError::Invalid(format!(
+        return Err(NoteeError::Invalid(message!(
+            "{}：应为普通文件",
             "{}: expected a regular file",
             path.display()
         )));
@@ -102,12 +106,14 @@ fn read<T: Default + DeserializeOwned>(path: &Path) -> Result<T, NoteeError> {
     let mut text = String::new();
     file.take(LIMIT + 1).read_to_string(&mut text).map_err(io)?;
     if text.len() as u64 > LIMIT {
-        return Err(NoteeError::Invalid(format!(
+        return Err(NoteeError::Invalid(message!(
+            "{}：配置文件超过 1 MiB",
             "{}: settings exceed 1 MiB",
             path.display()
         )));
     }
-    toml::from_str(&text).map_err(|e| NoteeError::Invalid(format!("{}: {e}", path.display())))
+    toml::from_str(&text)
+        .map_err(|e| NoteeError::Invalid(message!("{}：配置无效：{e}", "{}: {e}", path.display())))
 }
 
 pub fn global() -> Result<Global, NoteeError> {
@@ -127,7 +133,8 @@ pub fn global() -> Result<Global, NoteeError> {
     if let Some(argv) = &settings.tui.editor {
         if argv.first().is_none_or(|s| s.trim().is_empty()) || argv.iter().any(|s| s.contains('\0'))
         {
-            return Err(NoteeError::Invalid(format!(
+            return Err(NoteeError::Invalid(message!(
+                "{}：tui.editor 需要指定程序，可附加参数",
                 "{}: tui.editor requires a program and optional arguments",
                 path.display()
             )));
@@ -138,7 +145,8 @@ pub fn global() -> Result<Global, NoteeError> {
 
 fn duration(seconds: f64, name: &str) -> Result<Duration, NoteeError> {
     if !seconds.is_finite() || seconds <= 0.0 {
-        return Err(NoteeError::Invalid(format!(
+        return Err(NoteeError::Invalid(message!(
+            "{name} 必须是正数（单位为秒）",
             "{name} must be a positive number of seconds"
         )));
     }
@@ -146,7 +154,10 @@ fn duration(seconds: f64, name: &str) -> Result<Duration, NoteeError> {
         .ok()
         .filter(|d| !d.is_zero() && Instant::now().checked_add(*d).is_some())
         .ok_or_else(|| {
-            NoteeError::Invalid(format!("{name} {seconds} is outside the supported range"))
+            NoteeError::Invalid(message!(
+                "{name} 的值 {seconds} 超出支持范围",
+                "{name} {seconds} is outside the supported range"
+            ))
         })
 }
 

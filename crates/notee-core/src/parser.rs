@@ -1,6 +1,13 @@
 use std::path::Path;
 
 use crate::ast::*;
+use crate::language::{localized, Language};
+
+#[derive(Clone, Copy)]
+struct SourceLine {
+    number: usize,
+    language: Language,
+}
 use crate::markdown::{content_lines, fence_close, fence_open};
 use crate::properties::{is_reserved_property_key, is_valid_property_key};
 
@@ -36,7 +43,12 @@ struct BlockBuilder {
 /// Parse an NoteE Markdown note. Directives start at column 0; lines inside
 /// Markdown fences are ignored, and `\@` escapes a literal directive line.
 pub fn parse_note(source: &str) -> Result<Document, ParseError> {
-    let (doc, errors) = parse_note_with_errors(source);
+    parse_note_in(source, Language::English)
+}
+
+/// Parse strictly, reporting the first error in the requested language.
+pub fn parse_note_in(source: &str, language: Language) -> Result<Document, ParseError> {
+    let (doc, errors) = parse_note_with_errors(source, language);
     match errors.into_iter().next() {
         Some(error) => Err(error),
         None => Ok(doc),
@@ -46,14 +58,19 @@ pub fn parse_note(source: &str) -> Result<Document, ParseError> {
 /// Best-effort parse for the editor link index: recoverable directive errors
 /// are ignored so a half-edited note still has a title, collection and links.
 pub fn parse_note_lenient(source: &str) -> Document {
-    parse_note_with_errors(source).0
+    parse_note_with_errors(source, Language::English).0
 }
 
 /// Every directive syntax error in the note, in source order. Used by the
 /// language server for live diagnostics; [`parse_note`] still fails on the
 /// first error and [`parse_note_lenient`] ignores them all.
 pub fn parse_note_errors(source: &str) -> Vec<ParseError> {
-    parse_note_with_errors(source).1
+    parse_note_errors_in(source, Language::English)
+}
+
+/// Collect diagnostics without changing the language of other parser callers.
+pub fn parse_note_errors_in(source: &str, language: Language) -> Vec<ParseError> {
+    parse_note_with_errors(source, language).1
 }
 
 /// Per-line flags marking lines the parser treats as directives: 0-based line
@@ -100,7 +117,7 @@ pub fn directive_lines(source: &str) -> Vec<bool> {
     flags
 }
 
-fn parse_note_with_errors(source: &str) -> (Document, Vec<ParseError>) {
+fn parse_note_with_errors(source: &str, language: Language) -> (Document, Vec<ParseError>) {
     let mut doc = Document::default();
     let mut fence: Option<crate::markdown::Fence> = None;
     let mut code: Option<BlockBuilder> = None;
@@ -144,6 +161,10 @@ fn parse_note_with_errors(source: &str) -> (Document, Vec<ParseError>) {
                 Some(i) => (&body[..i], &body[i..]),
                 None => (body, ""),
             };
+            let location = SourceLine {
+                number: line_no,
+                language,
+            };
             let result = match keyword {
                 "py" if rest.trim().is_empty() => {
                     code = Some(BlockBuilder {
@@ -155,24 +176,38 @@ fn parse_note_with_errors(source: &str) -> (Document, Vec<ParseError>) {
                 }
                 "py" => Err(ParseError::new(
                     line_no,
-                    "`@py` takes no arguments in v0.1; write a bare `@py` line",
+                    localized!(
+                        language,
+                        "v0.1 的 `@py` 不接受参数，请单独写一行 `@py`",
+                        "`@py` takes no arguments in v0.1; write a bare `@py` line"
+                    ),
                 )),
                 "end" => Err(ParseError::new(
                     line_no,
-                    "unexpected `@end` outside a code block",
+                    localized!(
+                        language,
+                        "代码块外出现了 `@end`",
+                        "unexpected `@end` outside a code block"
+                    ),
                 )),
-                "input" => parse_input(&mut doc, rest, line_no),
-                "query" => parse_query(&mut doc, rest, line_no),
-                "property" => parse_property(&mut doc, rest, line_no),
-                "trigger" => parse_trigger(&mut doc, rest, line_no),
-                "output" => parse_output(&mut doc, rest, line_no),
+                "input" => parse_input(&mut doc, rest, location),
+                "query" => parse_query(&mut doc, rest, location),
+                "property" => parse_property(&mut doc, rest, location),
+                "trigger" => parse_trigger(&mut doc, rest, location),
+                "output" => parse_output(&mut doc, rest, location),
                 "" => Err(ParseError::new(
                     line_no,
-                    "stray `@` at start of line (escape it as `\\@`)",
+                    localized!(
+                        language,
+                        "行首的 `@` 需要转义为 `\\@`",
+                        "stray `@` at start of line (escape it as `\\@`)"
+                    ),
                 )),
                 other => Err(ParseError::new(
                     line_no,
-                    format!(
+                    localized!(
+                        language,
+                        "未知指令 `@{other}`（正文行首的 `@` 请写成 `\\@`）",
                         "unknown directive `@{other}` (escape a literal line-start `@` as `\\@`)"
                     ),
                 )),
@@ -187,7 +222,12 @@ fn parse_note_with_errors(source: &str) -> (Document, Vec<ParseError>) {
     if let Some(builder) = code {
         errors.push(ParseError::new(
             builder.start_line.saturating_sub(1),
-            format!("unclosed `@{}` code block (missing `@end`)", builder.lang),
+            localized!(
+                language,
+                "`@{}` 代码块未闭合，缺少 `@end`",
+                "unclosed `@{}` code block (missing `@end`)",
+                builder.lang
+            ),
         ));
     }
     doc.title = document_title(source);
@@ -247,7 +287,7 @@ fn title_from_line(line: &str) -> Option<String> {
 
 /// Split directive arguments on whitespace, preserving quoted strings and
 /// allowing natural spaces after list commas (`tag="a", "b"`).
-fn tokenize_args(input: &str, line: usize) -> Result<Vec<String>, ParseError> {
+fn tokenize_args(input: &str, line: SourceLine) -> Result<Vec<String>, ParseError> {
     let mut tokens = Vec::new();
     let mut current = String::new();
     let mut in_quotes = false;
@@ -261,7 +301,14 @@ fn tokenize_args(input: &str, line: usize) -> Result<Vec<String>, ParseError> {
             '\\' if in_quotes => {
                 current.push(c);
                 let next = chars.next().ok_or_else(|| {
-                    ParseError::new(line, "trailing backslash inside quoted string")
+                    ParseError::new(
+                        line.number,
+                        localized!(
+                            line.language,
+                            "引号内的字符串以孤立的反斜杠结尾",
+                            "trailing backslash inside quoted string"
+                        ),
+                    )
                 })?;
                 current.push(next);
             }
@@ -274,7 +321,14 @@ fn tokenize_args(input: &str, line: usize) -> Result<Vec<String>, ParseError> {
         }
     }
     if in_quotes {
-        return Err(ParseError::new(line, "unterminated quoted string"));
+        return Err(ParseError::new(
+            line.number,
+            localized!(
+                line.language,
+                "字符串缺少结束引号",
+                "unterminated quoted string"
+            ),
+        ));
     }
     if !current.is_empty() {
         tokens.push(current);
@@ -282,17 +336,31 @@ fn tokenize_args(input: &str, line: usize) -> Result<Vec<String>, ParseError> {
     Ok(tokens)
 }
 
-fn unquote(raw: &str, line: usize) -> Result<String, ParseError> {
+fn unquote(raw: &str, line: SourceLine) -> Result<String, ParseError> {
     let s = raw.trim();
     if !s.starts_with('"') {
         return if s.ends_with('"') {
-            Err(ParseError::new(line, "stray `\"` at end of value"))
+            Err(ParseError::new(
+                line.number,
+                localized!(
+                    line.language,
+                    "值末尾有多余的 `\"`",
+                    "stray `\"` at end of value"
+                ),
+            ))
         } else {
             Ok(s.to_string())
         };
     }
     if s.len() < 2 || !s.ends_with('"') {
-        return Err(ParseError::new(line, "unterminated quoted string"));
+        return Err(ParseError::new(
+            line.number,
+            localized!(
+                line.language,
+                "字符串缺少结束引号",
+                "unterminated quoted string"
+            ),
+        ));
     }
     let mut out = String::new();
     let mut chars = s[1..s.len() - 1].chars();
@@ -300,7 +368,14 @@ fn unquote(raw: &str, line: usize) -> Result<String, ParseError> {
         match c {
             '\\' => {
                 let next = chars.next().ok_or_else(|| {
-                    ParseError::new(line, "trailing backslash inside quoted string")
+                    ParseError::new(
+                        line.number,
+                        localized!(
+                            line.language,
+                            "引号内的字符串以孤立的反斜杠结尾",
+                            "trailing backslash inside quoted string"
+                        ),
+                    )
                 })?;
                 match next {
                     'n' => out.push('\n'),
@@ -315,8 +390,12 @@ fn unquote(raw: &str, line: usize) -> Result<String, ParseError> {
             }
             '"' => {
                 return Err(ParseError::new(
-                    line,
-                    "unexpected `\"` inside quoted string (escape it as `\\\"`)",
+                    line.number,
+                    localized!(
+                        line.language,
+                        "字符串内部的 `\"` 请转义为 `\\\"`",
+                        "unexpected `\"` inside quoted string (escape it as `\\\"`)"
+                    ),
                 ))
             }
             c => out.push(c),
@@ -325,7 +404,7 @@ fn unquote(raw: &str, line: usize) -> Result<String, ParseError> {
     Ok(out)
 }
 
-fn split_list(raw: &str, line: usize) -> Result<Vec<String>, ParseError> {
+fn split_list(raw: &str, line: SourceLine) -> Result<Vec<String>, ParseError> {
     let mut parts = Vec::new();
     let mut current = String::new();
     let mut in_quotes = false;
@@ -339,14 +418,24 @@ fn split_list(raw: &str, line: usize) -> Result<Vec<String>, ParseError> {
             '\\' if in_quotes => {
                 current.push(c);
                 let next = chars.next().ok_or_else(|| {
-                    ParseError::new(line, "trailing backslash inside quoted string")
+                    ParseError::new(
+                        line.number,
+                        localized!(
+                            line.language,
+                            "引号内的字符串以孤立的反斜杠结尾",
+                            "trailing backslash inside quoted string"
+                        ),
+                    )
                 })?;
                 current.push(next);
             }
             ',' if !in_quotes => {
                 let piece = current.trim();
                 if piece.is_empty() {
-                    return Err(ParseError::new(line, "empty item in value list"));
+                    return Err(ParseError::new(
+                        line.number,
+                        localized!(line.language, "值列表中有空项", "empty item in value list"),
+                    ));
                 }
                 parts.push(unquote(piece, line)?);
                 current.clear();
@@ -355,11 +444,21 @@ fn split_list(raw: &str, line: usize) -> Result<Vec<String>, ParseError> {
         }
     }
     if in_quotes {
-        return Err(ParseError::new(line, "unterminated quoted string"));
+        return Err(ParseError::new(
+            line.number,
+            localized!(
+                line.language,
+                "字符串缺少结束引号",
+                "unterminated quoted string"
+            ),
+        ));
     }
     let piece = current.trim();
     if piece.is_empty() {
-        return Err(ParseError::new(line, "empty item in value list"));
+        return Err(ParseError::new(
+            line.number,
+            localized!(line.language, "值列表中有空项", "empty item in value list"),
+        ));
     }
     parts.push(unquote(piece, line)?);
     Ok(parts)
@@ -367,20 +466,28 @@ fn split_list(raw: &str, line: usize) -> Result<Vec<String>, ParseError> {
 
 fn parse_kv<'a>(
     token: &'a str,
-    line: usize,
+    line: SourceLine,
     directive: &str,
 ) -> Result<(&'a str, &'a str), ParseError> {
     let (key, value) = token.split_once('=').ok_or_else(|| {
         ParseError::new(
-            line,
-            format!("`{directive}` expects key=value arguments, got `{token}`"),
+            line.number,
+            localized!(
+                line.language,
+                "`{directive}` 的参数应为 key=value，实际为 `{token}`",
+                "`{directive}` expects key=value arguments, got `{token}`"
+            ),
         )
     })?;
     let key = key.trim();
     if key.is_empty() {
         return Err(ParseError::new(
-            line,
-            format!("`{directive}` has an empty key in `{token}`"),
+            line.number,
+            localized!(
+                line.language,
+                "`{directive}` 的参数 `{token}` 缺少键名",
+                "`{directive}` has an empty key in `{token}`"
+            ),
         ));
     }
     Ok((key, value.trim()))
@@ -400,48 +507,50 @@ pub fn is_python_keyword(name: &str) -> bool {
     PYTHON_KEYWORDS.contains(&name)
 }
 
-fn validate_ident(name: &str, line: usize, what: &str) -> Result<(), ParseError> {
+fn validate_ident(name: &str, line: SourceLine, what: &str) -> Result<(), ParseError> {
     let mut chars = name.chars();
     let ok = matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
     if !ok {
-        return Err(ParseError::new(
-            line,
-            format!(
-                "invalid {what} `{name}` (use an ASCII identifier: letter or _ first, then letters/digits/_)"
-            ),
-        ));
+        return Err(ParseError::new(line.number, localized!(line.language, "无效的{what} `{name}`（请以 ASCII 字母或 _ 开头，后接 ASCII 字母、数字或 _）", "invalid {what} `{name}` (use an ASCII identifier: letter or _ first, then letters/digits/_)")));
     }
     if is_python_keyword(name) {
         return Err(ParseError::new(
-            line,
-            format!("invalid {what} `{name}` (`{name}` is a Python keyword)"),
+            line.number,
+            localized!(
+                line.language,
+                "无效的{what} `{name}`（Python 关键字）",
+                "invalid {what} `{name}` (`{name}` is a Python keyword)"
+            ),
         ));
     }
     if matches!(name, "__name__" | "__file__" | "__note__") {
         return Err(ParseError::new(
-            line,
-            format!("invalid {what} `{name}` (`{name}` is reserved by NoteE)"),
+            line.number,
+            localized!(
+                line.language,
+                "无效的{what} `{name}`（NoteE 保留名称）",
+                "invalid {what} `{name}` (`{name}` is reserved by NoteE)"
+            ),
         ));
     }
     Ok(())
 }
 
-fn validate_property_key(key: &str, line: usize) -> Result<(), ParseError> {
+fn validate_property_key(key: &str, line: SourceLine) -> Result<(), ParseError> {
     if is_valid_property_key(key) && !is_reserved_property_key(key) {
         Ok(())
     } else if is_reserved_property_key(key) {
         Err(ParseError::new(
-            line,
-            format!("`{key}` is reserved and cannot be used as a custom property key"),
-        ))
-    } else {
-        Err(ParseError::new(
-            line,
-            format!(
-                "invalid property key `{key}` (use an ASCII identifier: letter or _ first, then letters/digits/_/-)"
+            line.number,
+            localized!(
+                line.language,
+                "`{key}` 是保留键，不能用作自定义属性名",
+                "`{key}` is reserved and cannot be used as a custom property key"
             ),
         ))
+    } else {
+        Err(ParseError::new(line.number, localized!(line.language, "无效的属性名 `{key}`（请以 ASCII 字母或 _ 开头，后接 ASCII 字母、数字、_ 或 -）", "invalid property key `{key}` (use an ASCII identifier: letter or _ first, then letters/digits/_/-)")))
     }
 }
 
@@ -487,45 +596,48 @@ pub fn split_condition_token(token: &str) -> Option<(&str, &str, &str)> {
     None
 }
 
-fn parse_input(doc: &mut Document, rest: &str, line: usize) -> Result<(), ParseError> {
+fn parse_input(doc: &mut Document, rest: &str, line: SourceLine) -> Result<(), ParseError> {
     let tokens = tokenize_args(rest, line)?;
     let [raw] = tokens.as_slice() else {
         return Err(ParseError::new(
-            line,
-            "`@input` expects one name, optionally `name=\"default\"`",
+            line.number,
+            localized!(
+                line.language,
+                "`@input` 需要一个名称，可用 `name=\"默认值\"` 指定默认值",
+                "`@input` expects one name, optionally `name=\"default\"`"
+            ),
         ));
     };
     let (name, default) = match raw.split_once('=') {
         Some((name, raw_default)) => (name.trim(), Some(unquote(raw_default, line)?)),
         None => (raw.trim(), None),
     };
-    validate_ident(name, line, "input name")?;
+    validate_ident(name, line, line.language.text("输入名", "input name"))?;
     if doc.inputs.iter().any(|input| input.name == name) {
-        return Err(ParseError::new(line, format!("duplicate `@input {name}`")));
-    }
-    if doc.queries.iter().any(|query| query.var == name) {
         return Err(ParseError::new(
-            line,
-            format!(
-                "`@input {name}` conflicts with `@query {name}` (variable names must be unique across `@input` and `@query`)"
+            line.number,
+            localized!(
+                line.language,
+                "重复声明 `@input {name}`",
+                "duplicate `@input {name}`"
             ),
         ));
+    }
+    if doc.queries.iter().any(|query| query.var == name) {
+        return Err(ParseError::new(line.number, localized!(line.language, "`@input {name}` 与 `@query {name}` 冲突，变量名不能重复", "`@input {name}` conflicts with `@query {name}` (variable names must be unique across `@input` and `@query`)")));
     }
     doc.inputs.push(InputDecl {
         name: name.to_string(),
         default,
-        line,
+        line: line.number,
     });
     Ok(())
 }
 
-fn parse_property(doc: &mut Document, rest: &str, line: usize) -> Result<(), ParseError> {
+fn parse_property(doc: &mut Document, rest: &str, line: SourceLine) -> Result<(), ParseError> {
     let tokens = tokenize_args(rest, line)?;
     if tokens.is_empty() {
-        return Err(ParseError::new(
-            line,
-            "`@property` expects at least one `key=value` argument (e.g. `collection=...`, `tag=...`, or a custom `key=\"value\"`)",
-        ));
+        return Err(ParseError::new(line.number, localized!(line.language, "`@property` 至少需要一个 `key=value` 参数，例如 `collection=...`、`tag=...` 或自定义属性 `key=\"值\"`", "`@property` expects at least one `key=value` argument (e.g. `collection=...`, `tag=...`, or a custom `key=\"value\"`)")));
     }
     for token in tokens {
         let (key, raw) = parse_kv(&token, line, "@property")?;
@@ -534,8 +646,12 @@ fn parse_property(doc: &mut Document, rest: &str, line: usize) -> Result<(), Par
                 let values = split_list(raw, line)?;
                 if values.len() != 1 {
                     return Err(ParseError::new(
-                        line,
-                        "`@property collection=` expects exactly one value",
+                        line.number,
+                        localized!(
+                            line.language,
+                            "`@property collection=` 只能指定一个值",
+                            "`@property collection=` expects exactly one value"
+                        ),
                     ));
                 }
                 doc.property.collection = Some(values[0].clone());
@@ -557,41 +673,49 @@ fn parse_property(doc: &mut Document, rest: &str, line: usize) -> Result<(), Par
     Ok(())
 }
 
-fn parse_query(doc: &mut Document, rest: &str, line: usize) -> Result<(), ParseError> {
+fn parse_query(doc: &mut Document, rest: &str, line: SourceLine) -> Result<(), ParseError> {
     let rest = rest.trim();
-    let (var, conditions) = rest
-        .split_once('=')
-        .ok_or_else(|| ParseError::new(line, "`@query` expects `@query <name> = <conditions>`"))?;
+    let (var, conditions) = rest.split_once('=').ok_or_else(|| {
+        ParseError::new(
+            line.number,
+            localized!(
+                line.language,
+                "`@query` 的格式应为 `@query <名称> = <条件>`",
+                "`@query` expects `@query <name> = <conditions>`"
+            ),
+        )
+    })?;
     let var = var.trim();
-    validate_ident(var, line, "query variable")?;
+    validate_ident(var, line, line.language.text("查询变量", "query variable"))?;
     if doc.queries.iter().any(|query| query.var == var) {
-        return Err(ParseError::new(line, format!("duplicate `@query {var}`")));
-    }
-    if doc.inputs.iter().any(|input| input.name == var) {
         return Err(ParseError::new(
-            line,
-            format!(
-                "`@query {var}` conflicts with `@input {var}` (variable names must be unique across `@input` and `@query`)"
+            line.number,
+            localized!(
+                line.language,
+                "重复声明 `@query {var}`",
+                "duplicate `@query {var}`"
             ),
         ));
+    }
+    if doc.inputs.iter().any(|input| input.name == var) {
+        return Err(ParseError::new(line.number, localized!(line.language, "`@query {var}` 与 `@input {var}` 冲突，变量名不能重复", "`@query {var}` conflicts with `@input {var}` (variable names must be unique across `@input` and `@query`)")));
     }
     let mut filter = QueryFilter::default();
     let (mut seen_col, mut seen_tag, mut seen_sort) = (false, false, false);
     let mut seen_properties = std::collections::BTreeSet::new();
     for token in tokenize_args(conditions.trim(), line)? {
         let (key, op, raw) = split_condition_token(&token).ok_or_else(|| {
-            ParseError::new(
-                line,
-                format!(
-                    "`@query` condition `{token}` expects `key=value` (operators: =, !=, >, >=, <, <=)"
-                ),
-            )
+            ParseError::new(line.number, localized!(line.language, "`@query` 条件 `{token}` 应为 `key=value`（支持 =、!=、>、>=、<、<=）", "`@query` condition `{token}` expects `key=value` (operators: =, !=, >, >=, <, <=)"))
         })?;
         let duplicate = |seen: &mut bool, name: &str| -> Result<(), ParseError> {
             if std::mem::replace(seen, true) {
                 Err(ParseError::new(
-                    line,
-                    format!("duplicate `{name}` condition in `@query`"),
+                    line.number,
+                    localized!(
+                        line.language,
+                        "`@query` 中的条件 `{name}` 重复",
+                        "duplicate `{name}` condition in `@query`"
+                    ),
                 ))
             } else {
                 Ok(())
@@ -601,8 +725,12 @@ fn parse_query(doc: &mut Document, rest: &str, line: usize) -> Result<(), ParseE
             "collection" => {
                 if op != "=" {
                     return Err(ParseError::new(
-                        line,
-                        format!("`collection` only supports `=` in `@query`, got `{op}`"),
+                        line.number,
+                        localized!(
+                            line.language,
+                            "`@query` 中的 `collection` 只支持 `=`，实际为 `{op}`",
+                            "`collection` only supports `=` in `@query`, got `{op}`"
+                        ),
                     ));
                 }
                 duplicate(&mut seen_col, "collection")?;
@@ -611,8 +739,12 @@ fn parse_query(doc: &mut Document, rest: &str, line: usize) -> Result<(), ParseE
             "tag" => {
                 if op != "=" {
                     return Err(ParseError::new(
-                        line,
-                        format!("`tag` only supports `=` in `@query`, got `{op}`"),
+                        line.number,
+                        localized!(
+                            line.language,
+                            "`@query` 中的 `tag` 只支持 `=`，实际为 `{op}`",
+                            "`tag` only supports `=` in `@query`, got `{op}`"
+                        ),
                     ));
                 }
                 duplicate(&mut seen_tag, "tag")?;
@@ -621,8 +753,12 @@ fn parse_query(doc: &mut Document, rest: &str, line: usize) -> Result<(), ParseE
             "sort" => {
                 if op != "=" {
                     return Err(ParseError::new(
-                        line,
-                        format!("`sort` only supports `=` in `@query`, got `{op}`"),
+                        line.number,
+                        localized!(
+                            line.language,
+                            "`@query` 中的 `sort` 只支持 `=`，实际为 `{op}`",
+                            "`sort` only supports `=` in `@query`, got `{op}`"
+                        ),
                     ));
                 }
                 duplicate(&mut seen_sort, "sort")?;
@@ -639,12 +775,7 @@ fn parse_query(doc: &mut Document, rest: &str, line: usize) -> Result<(), ParseE
                             None => (false, other),
                         };
                         if !is_valid_property_key(key) || is_reserved_property_key(key) {
-                            return Err(ParseError::new(
-                                line,
-                                format!(
-                                    "unknown sort `{other}` (supported: -mtime, mtime, title, -title, path, -path, or a custom property like priority / -priority)"
-                                ),
-                            ));
+                            return Err(ParseError::new(line.number, localized!(line.language, "未知排序方式 `{other}`（支持 -mtime、mtime、title、-title、path、-path 或自定义属性，如 priority / -priority）", "unknown sort `{other}` (supported: -mtime, mtime, title, -title, path, -path, or a custom property like priority / -priority)")));
                         }
                         if desc {
                             SortOrder::PropertyDesc(key.to_string())
@@ -658,8 +789,12 @@ fn parse_query(doc: &mut Document, rest: &str, line: usize) -> Result<(), ParseE
                 validate_property_key(other, line)?;
                 if !seen_properties.insert(other.to_string()) {
                     return Err(ParseError::new(
-                        line,
-                        format!("duplicate `{other}` condition in `@query`"),
+                        line.number,
+                        localized!(
+                            line.language,
+                            "`@query` 中的条件 `{other}` 重复",
+                            "duplicate `{other}` condition in `@query`"
+                        ),
                     ));
                 }
                 let op = match op {
@@ -671,8 +806,12 @@ fn parse_query(doc: &mut Document, rest: &str, line: usize) -> Result<(), ParseE
                     "<=" => PropertyOp::Le,
                     other => {
                         return Err(ParseError::new(
-                            line,
-                            format!("unknown `@query` operator `{other}`"),
+                            line.number,
+                            localized!(
+                                line.language,
+                                "未知的 `@query` 运算符 `{other}`",
+                                "unknown `@query` operator `{other}`"
+                            ),
                         ))
                     }
                 };
@@ -687,22 +826,33 @@ fn parse_query(doc: &mut Document, rest: &str, line: usize) -> Result<(), ParseE
     doc.queries.push(QueryDecl {
         var: var.to_string(),
         filter,
-        line,
+        line: line.number,
     });
     Ok(())
 }
 
-fn parse_output(doc: &mut Document, rest: &str, line: usize) -> Result<(), ParseError> {
+fn parse_output(doc: &mut Document, rest: &str, line: SourceLine) -> Result<(), ParseError> {
     let tokens = tokenize_args(rest, line)?;
     let [token] = tokens.as_slice() else {
         return Err(ParseError::new(
-            line,
-            "`@output` expects one relative path (quote it if it contains spaces)",
+            line.number,
+            localized!(
+                line.language,
+                "`@output` 需要一个相对路径，含空格时请加引号",
+                "`@output` expects one relative path (quote it if it contains spaces)"
+            ),
         ));
     };
     let value = unquote(token, line)?;
     if value.is_empty() {
-        return Err(ParseError::new(line, "`@output` path cannot be empty"));
+        return Err(ParseError::new(
+            line.number,
+            localized!(
+                line.language,
+                "`@output` 路径不能为空",
+                "`@output` path cannot be empty"
+            ),
+        ));
     }
     let path = Path::new(&value);
     if path.is_absolute()
@@ -716,18 +866,29 @@ fn parse_output(doc: &mut Document, rest: &str, line: usize) -> Result<(), Parse
         })
     {
         return Err(ParseError::new(
-            line,
-            "`@output` path must be relative to the note directory and must not contain `..`",
+            line.number,
+            localized!(
+                line.language,
+                "`@output` 路径必须相对于笔记目录，且不能包含 `..`",
+                "`@output` path must be relative to the note directory and must not contain `..`"
+            ),
         ));
     }
     if doc.output.is_some() {
-        return Err(ParseError::new(line, "duplicate `@output` directive"));
+        return Err(ParseError::new(
+            line.number,
+            localized!(
+                line.language,
+                "重复的 `@output` 指令",
+                "duplicate `@output` directive"
+            ),
+        ));
     }
     doc.output = Some(value);
     Ok(())
 }
 
-fn parse_trigger(doc: &mut Document, rest: &str, line: usize) -> Result<(), ParseError> {
+fn parse_trigger(doc: &mut Document, rest: &str, line: SourceLine) -> Result<(), ParseError> {
     let tokens = tokenize_args(rest, line)?;
     let trigger = match tokens.as_slice() {
         [cmd, time] if cmd == "at" => {
@@ -751,31 +912,34 @@ fn parse_trigger(doc: &mut Document, rest: &str, line: usize) -> Result<(), Pars
             Trigger::Cron(expr)
         }
         [] => {
-            return Err(ParseError::new(
-                line,
-                "`@trigger` expects `at HH:MM`, `every day HH:MM`, or `cron=\"...\"`",
-            ))
+            return Err(ParseError::new(line.number, localized!(line.language, "`@trigger` 需要 `at HH:MM`、`every day HH:MM` 或 `cron=\"...\"`", "`@trigger` expects `at HH:MM`, `every day HH:MM`, or `cron=\"...\"`")))
         }
-        _ => return Err(ParseError::new(
-            line,
-            "unsupported `@trigger` form (use `at HH:MM`, `every day HH:MM`, or `cron=\"...\"`)",
-        )),
+        _ => return Err(ParseError::new(line.number, localized!(line.language, "不支持的 `@trigger` 格式，请使用 `at HH:MM`、`every day HH:MM` 或 `cron=\"...\"`", "unsupported `@trigger` form (use `at HH:MM`, `every day HH:MM`, or `cron=\"...\"`)"))),
     };
     doc.triggers.push(trigger);
     Ok(())
 }
 
-fn validate_time(time: &str, line: usize) -> Result<(), ParseError> {
+fn validate_time(time: &str, line: SourceLine) -> Result<(), ParseError> {
     let parsed = time.split_once(':').and_then(|(h, m)| {
         let hour: u32 = h.parse().ok()?;
         let minute: u32 = m.parse().ok()?;
         (hour <= 23 && minute <= 59 && !m.contains(':')).then_some(())
     });
-    parsed.ok_or_else(|| ParseError::new(line, format!("invalid time `{time}` (expected HH:MM)")))
+    parsed.ok_or_else(|| {
+        ParseError::new(
+            line.number,
+            localized!(
+                line.language,
+                "无效时间 `{time}`（格式应为 HH:MM）",
+                "invalid time `{time}` (expected HH:MM)"
+            ),
+        )
+    })
 }
 
-fn validate_cron(expr: &str, line: usize) -> Result<(), ParseError> {
-    crate::schedule::Cron::parse(expr)
+fn validate_cron(expr: &str, line: SourceLine) -> Result<(), ParseError> {
+    crate::schedule::Cron::parse_in(expr, line.language)
         .map(|_| ())
-        .map_err(|message| ParseError::new(line, message))
+        .map_err(|message| ParseError::new(line.number, message))
 }

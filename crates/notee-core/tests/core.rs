@@ -1695,3 +1695,32 @@ fn extreme_timeout_returns_invalid_instead_of_panicking() {
     }
     assert!(!root.join(".state/note.md.json").exists());
 }
+
+#[test]
+fn explicit_execution_language_stays_with_the_error() {
+    use notee_core::{exec::check_note_in, language::Language};
+
+    let dir = tempdir().unwrap();
+    let note = dir.path().join("笔记.md");
+    let mut opts = check_opts(1.0);
+    opts.python = dir.path().join("missing-python").display().to_string();
+    for (bytes, kind, zh, en) in [
+        (&[0xff][..], "io", "读写错误", "io error"),
+        (
+            &b"@py\npass\n@end\n"[..],
+            "python_not_found",
+            "找不到 Python 解释器",
+            "python interpreter",
+        ),
+    ] {
+        fs::write(&note, bytes).unwrap();
+        let chinese = check_note_in(&note, &opts, Language::Chinese).unwrap_err();
+        let english = check_note_in(&note, &opts, Language::English).unwrap_err();
+        assert_eq!(chinese.kind(), kind);
+        assert_eq!(english.kind(), kind);
+        assert!(chinese.to_string().contains(zh));
+        assert!(english.to_string().contains(en));
+        assert!(std::error::Error::source(&chinese).is_some());
+        assert!(std::error::Error::source(&english).is_some());
+    }
+}

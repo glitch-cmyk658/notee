@@ -1,3 +1,4 @@
+local tr = require("notee.language").text
 -- Extmark highlighting and user-facing link actions (jump, create,
 -- backlinks, stats). Consumed through `notee.links` (public facade).
 
@@ -47,18 +48,18 @@ function M.refresh(buf)
 end
 
 local function missing_heading(ctx)
-  echo(("NoteE: 找不到标题 `#%s`"):format(ctx.resolved.heading or ""), "WarningMsg")
+  echo(tr("NoteE: 找不到标题 `#%s`", "NoteE: Heading `#%s` not found"):format(ctx.resolved.heading or ""), "WarningMsg")
 end
 
 local function ok_target(ctx, action)
   local link, res = ctx.link, ctx.resolved
   if res.status == "ambiguous" then
-    echo(("NoteE: `[[%s]]` 匹配到多篇笔记，无法%s"):format(link.label, action), "WarningMsg")
+    echo(tr("NoteE: `[[%s]]` 匹配到多篇笔记，无法%s", "NoteE: `[[%s]]` matches multiple notes, cannot %s"):format(link.label, action), "WarningMsg")
   elseif res.status ~= "ok" then
     if res.heading_missing and link.target == "" then
       missing_heading(ctx)
     else
-      echo(("NoteE: `[[%s]]` 目标不存在，按 n 新建"):format(link.label), "WarningMsg")
+      echo(tr("NoteE: `[[%s]]` 目标不存在，按 n 新建", "NoteE: Target `[[%s]]` not found, press n to create it"):format(link.label), "WarningMsg")
     end
   elseif res.heading and not res.heading_line then
     missing_heading(ctx)
@@ -73,7 +74,7 @@ function M.jump_at_cursor(buf)
   if not ctx then
     return false
   end
-  local path = ok_target(ctx, "跳转")
+  local path = ok_target(ctx, tr("跳转", "jump"))
   if path then
     jump_to(path, ctx.resolved.heading and ctx.resolved.heading_line or 1)
   end
@@ -104,7 +105,7 @@ local function rel_to_root(root, path)
 end
 
 local function cname(c)
-  return c.name == "" and "（未收纳）" or c.name
+  return c.name == "" and tr("（未收纳）", "(Inbox)") or c.name
 end
 
 local function stat_summary(items)
@@ -143,12 +144,12 @@ function M.open_stats(buf)
   buf = buf or vim.api.nvim_get_current_buf()
   local root = vim.b[buf].notee_root or links_index.find_vault(vim.api.nvim_buf_get_name(buf))
   if not root then
-    echo("NoteE: 当前 buffer 不在 NoteE 笔记库内", "WarningMsg")
+    echo(tr("NoteE: 当前 buffer 不在 NoteE 笔记库内", "NoteE: Current buffer is outside a NoteE vault"), "WarningMsg")
     return false
   end
   local stats, err = M.link_stats(root, buf)
   if not stats then
-    echo("NoteE: 读取链接索引失败：" .. (err or "unknown error"), "WarningMsg")
+    echo(tr("NoteE: 读取链接索引失败：", "NoteE: Could not read link index: ") .. (err or tr("未知错误", "unknown error")), "WarningMsg")
     return false
   end
   local bad = function(count)
@@ -156,16 +157,16 @@ function M.open_stats(buf)
   end
   local lines = {
     stat_summary({
-      { "笔记", stats.notes },
-      { "链接", stats.links },
-      { "已解析", stats.resolved, "NoteeOk" },
-      { "坏链", stats.broken, bad(stats.broken) },
-      { "多义", stats.ambiguous, bad(stats.ambiguous) },
-      { "缺标题", stats.missing_heading, bad(stats.missing_heading) },
-      { "孤儿", stats.orphans },
+      { tr("笔记", "Notes"), stats.notes },
+      { tr("链接", "Links"), stats.links },
+      { tr("已解析", "Resolved"), stats.resolved, "NoteeOk" },
+      { tr("坏链", "Broken"), stats.broken, bad(stats.broken) },
+      { tr("多义", "Ambiguous"), stats.ambiguous, bad(stats.ambiguous) },
+      { tr("缺标题", "Missing headings"), stats.missing_heading, bad(stats.missing_heading) },
+      { tr("孤儿", "Orphans"), stats.orphans },
     }),
     "",
-    { { "按合集", "NoteeHeading" } },
+    { { tr("按合集", "By collection"), "NoteeHeading" } },
   }
   local name_width = 8
   for _, c in ipairs(stats.collections) do
@@ -179,30 +180,30 @@ function M.open_stats(buf)
         "NoteeCollection",
       },
       { tostring(c.notes), "NoteeNumber" },
-      { " 篇   ", "NoteeMeta" },
+      { tr(" 篇   ", " notes   "), "NoteeMeta" },
       { tostring(c.links), "NoteeNumber" },
-      { " 链接   ", "NoteeMeta" },
-      { "坏链 ", "NoteeMeta" },
+      { tr(" 链接   ", " links   "), "NoteeMeta" },
+      { tr("坏链 ", "broken "), "NoteeMeta" },
       { tostring(c.broken), bad(c.broken) },
       { "   ", "NoteeMeta" },
-      { "多义 ", "NoteeMeta" },
+      { tr("多义 ", "ambiguous "), "NoteeMeta" },
       { tostring(c.ambiguous), bad(c.ambiguous) },
       { "   ", "NoteeMeta" },
-      { "缺标题 ", "NoteeMeta" },
+      { tr("缺标题 ", "missing headings "), "NoteeMeta" },
       { tostring(c.missing_heading), bad(c.missing_heading) },
     }
   end
   if #stats.collections == 0 then
-    lines[#lines + 1] = { { "  （空库）", "NoteeMeta" } }
+    lines[#lines + 1] = { { tr("  （空库）", "  (empty vault)"), "NoteeMeta" } }
   end
   lines[#lines + 1] = ""
   lines[#lines + 1] = {
-    { "坏链", "NoteeHeading" },
-    { "（Enter 跳到来源行）", "NoteeHint" },
+    { tr("坏链", "Broken"), "NoteeHeading" },
+    { tr("（Enter 跳到来源行）", " (Enter to jump to source)"), "NoteeHint" },
   }
   local broken_rows = {}
   if #stats.broken_links == 0 then
-    lines[#lines + 1] = { { "  （没有坏链）", "NoteeMeta" } }
+    lines[#lines + 1] = { { tr("  （没有坏链）", "  (no broken links)"), "NoteeMeta" } }
   end
   for _, entry in ipairs(stats.broken_links) do
     lines[#lines + 1] = {
@@ -217,19 +218,21 @@ function M.open_stats(buf)
   local warnings = stats.warnings or {}
   if #warnings > 0 then
     lines[#lines + 1] = ""
-    lines[#lines + 1] = { { ("解析警告（%d）"):format(#warnings), "NoteeHeading" } }
+    lines[#lines + 1] = { { tr("解析警告（%d）", "Parse warnings (%d)"):format(#warnings), "NoteeHeading" } }
     for _, warning in ipairs(warnings) do
       lines[#lines + 1] = { { "  " .. warning, "NoteeWarning" } }
     end
   end
   lines[#lines + 1] = ""
-  lines[#lines + 1] = { { "q / Esc 关闭", "NoteeHint" } }
+  lines[#lines + 1] = { { tr("q / Esc 关闭", "q / Esc close"), "NoteeHint" } }
   close_float(backlinks)
   local s = open_float(
-    (" NoteE 链接统计 · %s "):format(vim.fn.fnamemodify(root, ":~:.")),
+    tr(" NoteE 链接统计 · %s ", " NoteE link statistics · %s "):format(vim.fn.fnamemodify(root, ":~:.")),
     lines, nil, 0.8, 0.75, 110
   )
   pcall(function()
+    vim.wo[s.win].wrap = true
+    vim.wo[s.win].linebreak = true
     vim.wo[s.win].cursorline = true
     vim.wo[s.win].cursorlineopt = "line"
   end)
@@ -241,7 +244,7 @@ function M.open_stats(buf)
         jump_to(entry.source, entry.line)
       end)
     end
-  end, { buffer = s.buf, nowait = true, desc = "NoteE: 跳到坏链来源" })
+  end, { buffer = s.buf, nowait = true, desc = tr("NoteE: 跳到坏链来源", "NoteE: Jump to broken link source") })
   return true
 end
 
@@ -254,12 +257,12 @@ function M.toggle_backlinks(buf)
   local note_path = vim.api.nvim_buf_get_name(buf)
   local root = vim.b[buf].notee_root or links_index.find_vault(note_path)
   if not root or note_path == "" then
-    echo("NoteE: 当前 buffer 不是 NoteE 笔记", "WarningMsg")
+    echo(tr("NoteE: 当前 buffer 不是 NoteE 笔记", "NoteE: Current buffer is not a NoteE note"), "WarningMsg")
     return
   end
   local index, err = links_index.get_buffer_index(root, buf)
   if not index then
-    echo("NoteE: 读取链接索引失败：" .. (err or "unknown error"), "WarningMsg")
+    echo(tr("NoteE: 读取链接索引失败：", "NoteE: Could not read link index: ") .. (err or tr("未知错误", "unknown error")), "WarningMsg")
     return
   end
   local entry = links_index.find_note(index, note_path)
@@ -278,20 +281,20 @@ function M.toggle_backlinks(buf)
     lines[i] = parts
   end
   if #lines == 0 then
-    lines = { { { "(没有反向链接)", "NoteeMeta" } } }
+    lines = { { { tr("(没有反向链接)", "(no backlinks)"), "NoteeMeta" } } }
   end
   lines[#lines + 1] = ""
-  lines[#lines + 2] = { { "j/k 选择 · Enter 跳转 · q 关闭", "NoteeHint" } }
+  lines[#lines + 2] = { { tr("j/k 选择 · Enter 跳转 · q 关闭", "j/k select · Enter jump · q close"), "NoteeHint" } }
   close_float(backlinks)
   local title = (entry and entry.title) or vim.fn.fnamemodify(note_path, ":t:r")
-  backlinks = open_float((" NoteE 反向链接 · %s · %d "):format(title, #entries), lines, "notee-backlinks", 0.6, 0.5, 100)
+  backlinks = open_float(tr(" NoteE 反向链接 · %s · %d ", " NoteE backlinks · %s · %d "):format(title, #entries), lines, "notee-backlinks", 0.6, 0.5, 100)
   pcall(function()
     vim.wo[backlinks.win].cursorline = true
     vim.wo[backlinks.win].cursorlineopt = "line"
   end)
   vim.keymap.set("n", "<C-b>", function()
     close_float(backlinks)
-  end, { buffer = backlinks.buf, nowait = true, desc = "NoteE: 关闭反向链接" })
+  end, { buffer = backlinks.buf, nowait = true, desc = tr("NoteE: 关闭反向链接", "NoteE: Close backlinks") })
   vim.keymap.set("n", "<CR>", function()
     local row = entries[vim.api.nvim_win_get_cursor(0)[1]]
     if row then
@@ -300,7 +303,7 @@ function M.toggle_backlinks(buf)
         jump_to(row.source, row.line)
       end)
     end
-  end, { buffer = backlinks.buf, nowait = true, desc = "NoteE: 跳到反向链接" })
+  end, { buffer = backlinks.buf, nowait = true, desc = tr("NoteE: 跳到反向链接", "NoteE: Jump to backlink") })
 end
 
 function M.create_from_cursor(buf)
@@ -313,22 +316,22 @@ function M.create_from_cursor(buf)
     return false
   end
   if res.status == "ambiguous" then
-    echo(("NoteE: `[[%s]]` 匹配到多篇笔记，不能新建"):format(link.label), "WarningMsg")
+    echo(tr("NoteE: `[[%s]]` 匹配到多篇笔记，不能新建", "NoteE: `[[%s]]` matches multiple notes, cannot create a note"):format(link.label), "WarningMsg")
     return true
   end
   local target = link.target
   if not target or target == "" then
-    echo("NoteE: 本地标题链接无法新建笔记", "WarningMsg")
+    echo(tr("NoteE: 本地标题链接无法新建笔记", "NoteE: Cannot create a note from a local heading link"), "WarningMsg")
     return true
   end
   local safe = trim(target:gsub("[/\\]", "-"):gsub("%s+", " "):gsub("^%.+", ""))
   if safe == "" then
-    echo("NoteE: 链接目标无效", "WarningMsg")
+    echo(tr("NoteE: 链接目标无效", "NoteE: Invalid link target"), "WarningMsg")
     return true
   end
   local path = normalize(ctx.root .. "/" .. safe .. ".md")
   if uv().fs_stat(path) then
-    echo(("NoteE: 文件已存在：%s"):format(path), "WarningMsg")
+    echo(tr("NoteE: 文件已存在：%s", "NoteE: File already exists: %s"):format(path), "WarningMsg")
     return true
   end
   local collections, seen = {}, {}
@@ -340,9 +343,9 @@ function M.create_from_cursor(buf)
     end
   end
   table.sort(collections)
-  local options = { "（不归类，放未收纳）" }
+  local options = { tr("（不归类，放未收纳）", "(Leave in Inbox)") }
   vim.list_extend(options, collections)
-  options[#options + 1] = "＋ 新建合集…"
+  options[#options + 1] = tr("＋ 新建合集…", "+ New collection…")
   local function finish(collection)
     if collection == nil then
       return
@@ -352,18 +355,18 @@ function M.create_from_cursor(buf)
     local lines = property and { property, "", "# " .. target, "" } or { "# " .. target, "" }
     local ok, err = pcall(vim.fn.writefile, lines, path)
     if not ok then
-      echo("NoteE: 创建笔记失败：" .. tostring(err), "ErrorMsg")
+      echo(tr("NoteE: 创建笔记失败：", "NoteE: Could not create note: ") .. tostring(err), "ErrorMsg")
       return
     end
     links_index.invalidate()
     jump_to(path, property and 3 or 1)
-    echo(("NoteE: 已创建 %s"):format(vim.fn.fnamemodify(path, ":~:.")), "Comment")
+    echo(tr("NoteE: 已创建 %s", "NoteE: Created %s"):format(vim.fn.fnamemodify(path, ":~:.")), "Comment")
   end
-  vim.ui.select(options, { prompt = ("为 `[[%s]]` 选择合集："):format(target) }, function(choice, idx)
+  vim.ui.select(options, { prompt = tr("为 `[[%s]]` 选择合集：", "Choose a collection for `[[%s]]`: "):format(target) }, function(choice, idx)
     if choice == nil then
       return
     elseif idx == #options then
-      vim.ui.input({ prompt = "新合集名：" }, function(input)
+      vim.ui.input({ prompt = tr("新合集名：", "New collection name: ") }, function(input)
         local name = trim(input or "")
         if name ~= "" then
           finish(name)

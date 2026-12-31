@@ -2,6 +2,7 @@
 -- Run from the repo root (needs `notee` in PATH):
 --   nvim --headless -u NONE --cmd 'set rtp+=./nvim' -l nvim/tests/run_headless.lua
 
+local expected = dofile("nvim/tests/language_fixture.lua")
 local failures = {}
 local function check(cond, msg)
   if not cond then
@@ -103,16 +104,17 @@ local ok = wait_for(function()
   return output_text():find("hello world", 1, true) ~= nil
 end)
 check(ok, "NoteeRun printed hello world; output: " .. output_text())
-check(output_text():find("NoteE run · ok", 1, true) ~= nil, "run header present: " .. output_text())
+check(output_text():find(expected("NoteE run · 成功", "NoteE run · ok"), 1, true) ~= nil, "run header present: " .. output_text())
 local outbuf = find_output()
 check(outbuf ~= nil and #vim.fn.win_findbuf(outbuf) > 0, "output window opened")
 check(vim.api.nvim_get_current_buf() == note_buf, "focus returned to the note buffer")
 
 vim.cmd("NoteeCheck")
 ok = wait_for(function()
-  return output_text():find("NoteE check · ok", 1, true) ~= nil
+  return output_text():find(expected("NoteE check · 成功", "NoteE check · ok"), 1, true) ~= nil
 end)
 check(ok, "NoteeCheck ran; output: " .. output_text())
+check(output_text():find(expected("（无输出）", "(no output)"), 1, true), "localized empty output")
 
 vim.cmd("NoteeClear")
 ok = wait_for(function()
@@ -149,7 +151,7 @@ check(
   qf.items[1].bufnr and vim.api.nvim_buf_get_name(qf.items[1].bufnr) == bad,
   "quickfix entry points at bad.md"
 )
-check(output_text():find("NoteE run · FAILED", 1, true) ~= nil, "failure header present")
+check(output_text():find(expected("NoteE run · 失败", "NoteE run · FAILED"), 1, true) ~= nil, "failure header present")
 check(vim.api.nvim_get_current_win() == note_win, "focus still on original note window")
 -- Output panel colors the header and section/diagnostic lines.
 local out_ns = vim.api.nvim_get_namespaces()["notee_output"]

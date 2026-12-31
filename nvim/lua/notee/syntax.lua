@@ -1,3 +1,4 @@
+local tr = require("notee.language").text
 -- NoteE-aware syntax highlighting for markdown buffers.
 --
 -- The markdown syntax highlighter does not know about NoteE: directive lines
@@ -86,7 +87,7 @@ function M.attach(buf)
           end
         end
       end,
-      desc = "NoteE: refresh syntax highlight colors after colorscheme change",
+      desc = tr("NoteE: 切换配色后刷新语法高亮颜色", "NoteE: refresh syntax highlight colors after colorscheme change"),
     })
   end
   local group = vim.api.nvim_create_augroup("NoteeSyntaxBuf" .. buf, { clear = true })
@@ -96,7 +97,7 @@ function M.attach(buf)
     callback = function()
       schedule_refresh(buf, 60)
     end,
-    desc = "NoteE: refresh syntax highlighting (debounced)",
+    desc = tr("NoteE: 延迟刷新语法高亮", "NoteE: refresh syntax highlighting (debounced)"),
   })
   vim.api.nvim_create_autocmd({ "InsertLeave", "BufWritePost", "BufReadPost" }, {
     group = group,
@@ -104,7 +105,7 @@ function M.attach(buf)
     callback = function()
       M.refresh(buf)
     end,
-    desc = "NoteE: refresh syntax highlighting",
+    desc = tr("NoteE: 刷新语法高亮", "NoteE: refresh syntax highlighting"),
   })
   vim.api.nvim_create_autocmd({ "BufWipeout", "BufDelete" }, {
     group = group,
@@ -115,7 +116,7 @@ function M.attach(buf)
         pcall(vim.api.nvim_del_augroup_by_id, group)
       end)
     end,
-    desc = "NoteE: clean up syntax highlighting",
+    desc = tr("NoteE: 清理语法高亮", "NoteE: clean up syntax highlighting"),
   })
   M.refresh(buf)
 end

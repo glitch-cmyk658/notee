@@ -1,3 +1,4 @@
+local tr = require("notee.language").text
 -- Vault discovery, `notee links --json` cache/overlay and link lookups.
 -- Consumed through `notee.links` (public facade).
 
@@ -43,7 +44,7 @@ end
 local function run_cli(root, stdin_note, stdin_text)
   local bin = cfg().bin or "notee"
   if vim.fn.executable(bin) ~= 1 then
-    return nil, ("找不到可执行文件 `%s`（检查 PATH）"):format(bin)
+    return nil, tr("找不到可执行文件 `%s`（检查 PATH）", "Executable `%s` not found (check PATH)"):format(bin)
   end
   local args, opts = { bin, "--root", root, "--json", "links" }, { text = true }
   if stdin_note then
@@ -54,16 +55,16 @@ local function run_cli(root, stdin_note, stdin_text)
     return vim.system(args, opts):wait()
   end)
   if not ok then
-    return nil, "无法启动 notee: " .. tostring(result)
+    return nil, tr("无法启动 notee: ", "Could not start notee: ") .. tostring(result)
   end
   local decoded_ok, data = pcall(vim.json.decode, result.stdout or "")
   if not decoded_ok or type(data) ~= "table" then
-    return nil, "links 输出无法解析: "
-      .. ((result.stderr and result.stderr ~= "") and result.stderr or ("exit " .. tostring(result.code)))
+    return nil, tr("links 输出无法解析: ", "Could not parse links output: ")
+      .. ((result.stderr and result.stderr ~= "") and result.stderr or (tr("退出码 ", "exit ") .. tostring(result.code)))
   end
   if data.ok ~= true then
     local err = type(data.error) == "table" and data.error.message or data.error
-    return nil, (type(err) == "string" and err) or result.stderr or ("exit " .. tostring(result.code))
+    return nil, (type(err) == "string" and err) or result.stderr or (tr("退出码 ", "exit ") .. tostring(result.code))
   end
   data.warnings = type(data.warnings) == "table" and data.warnings or {}
   return data

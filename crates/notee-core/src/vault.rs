@@ -8,7 +8,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::ast::{Document, PropertyCondition, PropertyOp, QueryFilter, SortOrder, Trigger};
 use crate::error::NoteeError;
-use crate::parser::{note_title, parse_note, parse_note_lenient};
+use crate::language::{diagnostics, localized, Language};
+use crate::parser::{note_title, parse_note_in, parse_note_lenient};
 use crate::properties::{compare_property_values, load_property_config, PropertyOrders};
 
 /// Derived, disposable cache of parsed Markdown metadata and text. Markdown is
@@ -149,14 +150,22 @@ impl Vault {
         match fs::symlink_metadata(&path) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
             Err(e) => return Err(e.to_string()),
-            Ok(meta) if !meta.is_file() => return Err("不是普通文件".into()),
+            Ok(meta) if !meta.is_file() => {
+                return Err(localized!(
+                    diagnostics(Language::Chinese),
+                    "不是普通文件",
+                    "not a regular file"
+                ))
+            }
             _ => {}
         }
         let bytes = fs::read(path).map_err(|e| e.to_string())?;
         let cache: IndexCache = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
         if cache.version != INDEX_CACHE_VERSION {
-            return Err(format!(
+            return Err(localized!(
+                diagnostics(Language::Chinese),
                 "版本 {}，预期 {INDEX_CACHE_VERSION}",
+                "version {}, expected {INDEX_CACHE_VERSION}",
                 cache.version
             ));
         }
@@ -212,19 +221,25 @@ impl Vault {
             let text = match fs::read_to_string(&file.abs_path) {
                 Ok(text) => text,
                 Err(source) => {
-                    warnings.push(format!(
+                    warnings.push(localized!(
+                        diagnostics(Language::Chinese),
                         "读取失败，已跳过 {}（{source}）",
+                        "Could not read {}, skipped ({source})",
                         file.rel_path.display()
                     ));
                     continue;
                 }
             };
-            let doc = match parse_note(&text) {
+            let doc = match parse_note_in(&text, diagnostics(Language::English)) {
                 Ok(doc) => doc,
                 Err(error) => {
-                    warnings.push(format!(
-                        "解析失败，已跳过 {}（{error}）",
-                        file.rel_path.display()
+                    warnings.push(localized!(
+                        diagnostics(Language::Chinese),
+                        "解析失败，已跳过 {}（第 {} 行：{}）",
+                        "Could not parse {}, skipped (line {}: {})",
+                        file.rel_path.display(),
+                        error.line,
+                        error.message
                     ));
                     continue;
                 }
@@ -423,8 +438,13 @@ fn load_index_cache(root: &Path) -> Option<IndexCache> {
 
 fn save_index_cache(root: &Path, cache: &IndexCache) -> Result<(), NoteeError> {
     let path = index_cache_path(root);
-    let mut bytes = serde_json::to_vec(cache)
-        .map_err(|e| NoteeError::Invalid(format!("failed to serialize vault index: {e}")))?;
+    let mut bytes = serde_json::to_vec(cache).map_err(|e| {
+        NoteeError::Invalid(localized!(
+            diagnostics(Language::English),
+            "序列化笔记库索引失败：{e}",
+            "failed to serialize vault index: {e}"
+        ))
+    })?;
     bytes.push(b'\n');
     crate::exec::atomic_write(&path, &bytes)
         .map_err(|source| NoteeError::io(path.display(), source))

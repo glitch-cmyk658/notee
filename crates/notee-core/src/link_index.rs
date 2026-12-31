@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use crate::error::NoteeError;
+use crate::language::{diagnostics, localized, Language};
 use crate::links::{headings, parse_links, ResolutionStatus};
 use crate::vault::Vault;
 
@@ -391,6 +392,10 @@ fn resolve_overlay_path(root: &Path, note: &Path) -> Result<PathBuf, NoteeError>
     });
     found.ok_or_else(|| NoteeError::Note {
         path: note.display().to_string(),
-        message: "overlay note is outside vault root".into(),
+        message: localized!(
+            diagnostics(Language::English),
+            "临时笔记位于笔记库根目录之外",
+            "overlay note is outside vault root"
+        ),
     })
 }

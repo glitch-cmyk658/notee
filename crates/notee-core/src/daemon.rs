@@ -8,6 +8,7 @@ use serde::Serialize;
 use crate::ast::Trigger;
 use crate::error::NoteeError;
 use crate::exec::{run_note, RunOptions, RunReport};
+use crate::language::{diagnostics, localized, Language};
 use crate::schedule::{
     content_fingerprint, format_local_minute, latest_match_minute_in, minute_of_ms, next_run_ms,
     trigger_display, FiredRecord, TriggerState,
@@ -64,7 +65,11 @@ fn load_state(root: &Path, warnings: &mut Vec<String>) -> TriggerState {
     match TriggerState::load(root) {
         Ok(state) => state,
         Err(error) => {
-            warnings.push(format!("无法读取触发器状态，已按空状态处理（{error}）"));
+            warnings.push(localized!(
+                diagnostics(Language::Chinese),
+                "无法读取触发器状态，已按空状态处理（{error}）",
+                "Could not read trigger state, using an empty state ({error})"
+            ));
             TriggerState::default()
         }
     }
@@ -75,8 +80,10 @@ fn canonical_root(root: &Path) -> Result<std::path::PathBuf, NoteeError> {
 }
 
 fn missing_inputs_message(note: &str, required_inputs: &[String]) -> String {
-    format!(
+    localized!(
+        diagnostics(Language::Chinese),
         "{note}: 定时笔记缺少带默认值的 @input（{}）；已跳过该笔记的 @trigger",
+        "{note}: missing @input defaults ({}), skipping @trigger for this note",
         required_inputs.join(", ")
     )
 }
@@ -233,7 +240,11 @@ pub fn run_due_since(
 
     if state != state_before {
         if let Err(error) = state.save(&root_abs) {
-            warnings.push(format!("保存触发器状态失败：{error}"));
+            warnings.push(localized!(
+                diagnostics(Language::Chinese),
+                "保存触发器状态失败：{error}",
+                "Failed to save trigger state: {error}"
+            ));
         }
     }
 
@@ -269,8 +280,10 @@ pub fn list_triggers(root: &Path, now_ms: u64) -> Result<TriggerList, NoteeError
                     status: "disabled".to_string(),
                     next_run_ms: None,
                     next_run: None,
-                    message: Some(format!(
+                    message: Some(localized!(
+                        diagnostics(Language::Chinese),
                         "缺少带默认值的 @input: {}",
+                        "Missing @input defaults: {}",
                         note.required_inputs.join(", ")
                     )),
                 });
@@ -286,7 +299,11 @@ pub fn list_triggers(root: &Path, now_ms: u64) -> Result<TriggerList, NoteeError
                             status: "fired".to_string(),
                             next_run_ms: None,
                             next_run: None,
-                            message: Some("一次性触发已执行；修改笔记内容后会重新武装".to_string()),
+                            message: Some(localized!(
+                                diagnostics(Language::Chinese),
+                                "一次性触发已执行；修改笔记内容后会重新武装",
+                                "One-time trigger already fired. Edit the note to enable it again."
+                            )),
                         });
                         continue;
                     }
@@ -309,7 +326,11 @@ pub fn list_triggers(root: &Path, now_ms: u64) -> Result<TriggerList, NoteeError
                     status: "never".to_string(),
                     next_run_ms: None,
                     next_run: None,
-                    message: Some("未来 9 年内没有匹配时间（检查 cron 日期）".to_string()),
+                    message: Some(localized!(
+                        diagnostics(Language::Chinese),
+                        "未来 9 年内没有匹配时间（检查 cron 日期）",
+                        "No matching time in the next 9 years (check the cron date)"
+                    )),
                 }),
             }
         }

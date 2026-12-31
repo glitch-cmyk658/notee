@@ -43,7 +43,11 @@ impl Server {
         let in_root = self.doc_in_root(&path);
         let value = {
             if !in_root {
-                format!("**`[[{}]]`**（当前笔记不在 NoteE 库内）", span.link.label())
+                message!(
+                    "**`[[{}]]`**（当前笔记不在 NoteE 库内）",
+                    "**`[[{}]]`** (This note is outside the NoteE vault.)",
+                    span.link.label()
+                )
             } else {
                 let index = self.current_index();
                 match index {
@@ -58,14 +62,16 @@ impl Server {
                             find_indexed_link(index, &canon, line0, span.start)
                                 .map(|link| link_hover_markdown(index, link))?
                         } else {
-                            format!(
+                            message!(
                                 "**`[[{}]]`**（当前没有可用的笔记库索引）",
+                                "**`[[{}]]`** (Vault index unavailable.)",
                                 span.link.label()
                             )
                         }
                     }
-                    None => format!(
+                    None => message!(
                         "**`[[{}]]`**（当前没有可用的笔记库索引）",
+                        "**`[[{}]]`** (Vault index unavailable.)",
                         span.link.label()
                     ),
                 }
@@ -136,16 +142,25 @@ fn link_hover_markdown(index: &LinkIndex, link: &IndexedLink) -> String {
             let target = index.notes.iter().find(|note| note.path == target_path);
             let mut out = format!("**`[[{}]]`** → `{}`", link.label, relative(target_path));
             if let Some(target) = target {
-                out.push_str(&format!("\n\n标题：{}", target.title));
+                out.push_str(&message!("\n\n标题：{}", "\n\nTitle: {}", target.title));
                 if let Some(collection) = &target.collection {
-                    out.push_str(&format!("　·　合集：{collection}"));
+                    out.push_str(&message!(
+                        "　·　合集：{collection}",
+                        " · Collection: {collection}"
+                    ));
                 }
             }
             if let Some(anchor) = &link.anchor {
                 match link.heading_line {
-                    Some(line) => out.push_str(&format!("\n\n标题锚点 `#{anchor}` → 第 {line} 行")),
+                    Some(line) => out.push_str(&message!(
+                        "\n\n标题锚点 `#{anchor}` → 第 {line} 行",
+                        "\n\nHeading `#{anchor}` → line {line}"
+                    )),
                     None if link.heading_missing => {
-                        out.push_str(&format!("\n\n⚠ 找不到标题 `#{anchor}`"));
+                        out.push_str(&message!(
+                            "\n\n⚠ 找不到标题 `#{anchor}`",
+                            "\n\n⚠ Heading not found: `#{anchor}`"
+                        ));
                     }
                     None => {}
                 }
@@ -153,7 +168,11 @@ fn link_hover_markdown(index: &LinkIndex, link: &IndexedLink) -> String {
             out
         }
         ResolutionStatus::Ambiguous => {
-            let mut out = format!("**`[[{}]]`** 匹配到多篇笔记：", link.label);
+            let mut out = message!(
+                "**`[[{}]]`** 匹配到多篇笔记：",
+                "**`[[{}]]`** matches multiple notes:",
+                link.label
+            );
             for path in &link.matches {
                 out.push_str(&format!("\n- `{}`", relative(path)));
             }
@@ -161,17 +180,23 @@ fn link_hover_markdown(index: &LinkIndex, link: &IndexedLink) -> String {
         }
         ResolutionStatus::Broken => {
             if link.heading_missing {
-                format!(
+                message!(
                     "⚠ 找不到标题 `#{}`（当前笔记或目标笔记里没有这个标题）",
+                    "⚠ Heading not found: `#{}` (missing from the current or target note)",
                     link.anchor.clone().unwrap_or_default()
                 )
             } else if link.target.is_empty() {
-                format!(
+                message!(
                     "⚠ 当前笔记里找不到标题 `#{}`",
+                    "⚠ This note has no heading `#{}`",
                     link.anchor.clone().unwrap_or_default()
                 )
             } else {
-                format!("**`[[{}]]`**：目标笔记不存在", link.label)
+                message!(
+                    "**`[[{}]]`**：目标笔记不存在",
+                    "**`[[{}]]`**: Target note does not exist",
+                    link.label
+                )
             }
         }
     }

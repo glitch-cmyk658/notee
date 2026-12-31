@@ -1,0 +1,29 @@
+pkgname=notee-bin
+pkgver=@VERSION@
+pkgrel=1
+pkgdesc='Local Markdown notebook with a terminal UI and executable Python blocks (prebuilt)'
+arch=('x86_64')
+url='https://github.com/glitch-cmyk658/notee'
+license=('MIT OR Apache-2.0')
+depends=('glibc' 'libgcc' 'python')
+optdepends=('neovim>=0.10: editor plugin and quick capture'
+            'libnotify: desktop notifications')
+provides=("notee=$pkgver")
+conflicts=('notee')
+options=('!strip' '!debug')
+_root="notee-v$pkgver-linux-x86_64"
+_binary=bin/notee
+source=("$url/releases/download/v$pkgver/$_root.tar.gz")
+sha256sums=('@SHA256@')
+
+check() {
+  cd "$_root"
+  [[ $(bin/notee --version) == "notee $pkgver" ]]
+  unset NOTEE_ROOT
+  local work
+  work=$(mktemp -d "$srcdir/test.XXXXXXXX")
+  export XDG_CONFIG_HOME="$work/config"
+  mkdir "$work/en" "$work/zh"
+  (cd "$work/en" && "$srcdir/$_root/bin/notee" demo --lang en) | grep -Fx 'Open tasks: 2'
+  (cd "$work/zh" && "$srcdir/$_root/bin/notee" demo --lang zh-CN) | grep -Fx '还有 2 项待办'
+}

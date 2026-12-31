@@ -175,7 +175,7 @@ fn workspace_files_require_supported_version_and_write_one() {
     let err = Registry::load_at(config.clone(), state.clone()).unwrap_err();
     match err {
         NoteeError::Invalid(message) => {
-            assert!(message.contains("version 99"), "message: {message}");
+            assert!(message.contains("不支持版本 99"), "message: {message}");
         }
         other => panic!("unexpected error: {other:#?}"),
     }
@@ -185,7 +185,7 @@ fn workspace_files_require_supported_version_and_write_one() {
     let err = Registry::load_at(config.clone(), state.clone()).unwrap_err();
     match err {
         NoteeError::Invalid(message) => {
-            assert!(message.contains("version 2"), "message: {message}");
+            assert!(message.contains("不支持版本 2"), "message: {message}");
         }
         other => panic!("unexpected error: {other:#?}"),
     }

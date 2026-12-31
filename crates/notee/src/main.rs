@@ -6,12 +6,14 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 use notee_core::{
-    check_note, inspect_note, resolve_root, run_note, CheckOptions, NoteInfo, NoteeError,
-    RunOptions, TriggerRun,
+    exec::{check_note_in, inspect_note_in, run_note_in},
+    resolve_root, CheckOptions, NoteInfo, NoteeError, RunOptions, TriggerRun,
 };
 use serde::Serialize;
 use serde_json::json;
 
+#[macro_use]
+mod language;
 mod daemon;
 mod demo;
 mod doctor;
@@ -34,23 +36,27 @@ mod workspace;
 #[command(
     name = "notee",
     version,
-    about = "Executable Markdown notes: plain text by default, @py blocks compiled and run explicitly",
-    after_help = "Running `notee` without a subcommand opens the TUI (same as `notee tui`)."
+    about = tr!("可执行的 Markdown 笔记。默认按纯文本处理，显式运行 @py 代码块。","Executable Markdown notes: plain text by default, @py blocks compiled and run explicitly"),
+    after_help = tr!("直接运行 notee 打开终端界面，等同于 notee tui。","Running `notee` without a subcommand opens the TUI (same as `notee tui`).")
 )]
 struct Cli {
-    /// Single-workspace scope for triggers/history/daemon; for notes, the vault root
+    #[arg(help = tr!("显示语言，默认读取 settings.toml 或跟随系统","Display language (defaults to settings.toml or system locale)"))]
+    #[arg(long, global = true, value_enum)]
+    lang: Option<language::Preference>,
+
+    #[arg(help = tr!("限定工作区或指定笔记库的根目录","Single-workspace scope for triggers/history/daemon; for notes, the vault root"))]
     #[arg(long, global = true, value_name = "DIR")]
     root: Option<PathBuf>,
 
-    /// Python interpreter to use
+    #[arg(help = tr!("指定 Python 解释器","Python interpreter to use"))]
     #[arg(long, global = true, value_name = "CMD", default_value = "python3")]
     python: String,
 
-    /// Execution timeout in seconds (overrides settings, default 30)
+    #[arg(help = tr!("执行超时秒数，覆盖配置，默认 30 秒","Execution timeout in seconds (overrides settings, default 30)"))]
     #[arg(long, global = true, value_name = "SECS")]
     timeout: Option<f64>,
 
-    /// Emit one JSON object on stdout (machine interface)
+    #[arg(help = tr!("输出 JSON","Emit one JSON object on stdout (machine interface)"))]
     #[arg(long, global = true, hide = true)]
     json: bool,
 
@@ -60,95 +66,97 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Command {
-    /// Create ./notee-demo/ and run its built-in Python task board once
+    #[command(hide = true)]
+    PrintLanguage,
+    #[command(about = tr!("在当前目录创建 notee-demo/ 并运行一次内置的 Python 任务看板","Create ./notee-demo/ and run its built-in Python task board once"))]
     Demo,
-    /// Diagnose the environment and workspaces without changing notes or caches
+    #[command(about = tr!("只读检查环境和工作区，不修改笔记和缓存","Diagnose the environment and workspaces without changing notes or caches"))]
     Doctor,
-    /// Write a quick note in the current terminal, then file it into a collection
+    #[command(about = tr!("在当前终端速记并归入合集","Write a quick note in the current terminal, then file it into a collection"))]
     Quick,
-    /// Set a reminder in one line, list reminders, or cancel one
+    #[command(about = tr!("添加、列出或取消提醒","Set a reminder in one line, list reminders, or cancel one"))]
     #[command(
-        after_help = "Examples:\n  notee remind 17:00 去看电路实验\n  notee remind tomorrow 09:30 交作业\n  notee remind daily 08:00 吃药\n  notee remind\n  notee remind cancel 3"
+        after_help = tr!("示例：\n  notee remind 17:00 去看电路实验\n  notee remind tomorrow 09:30 交作业\n  notee remind daily 08:00 吃药\n  notee remind\n  notee remind cancel 3", "Examples:\n  notee remind 17:00 Take a break\n  notee remind tomorrow 09:30 Submit homework\n  notee remind daily 08:00 Breakfast\n  notee remind\n  notee remind cancel 3")
     )]
     Remind {
-        /// 17:00 内容 | tomorrow 09:30 内容 | daily 08:00 内容 | cancel <编号>
+        #[arg(help = tr!("17:00 内容 | tomorrow 09:30 内容 | daily 08:00 内容 | cancel <编号>","17:00 TEXT | tomorrow 09:30 TEXT | daily 08:00 TEXT | cancel <ID>"))]
         #[arg(value_name = "ARGS", num_args = 0..)]
         args: Vec<String>,
     },
-    /// Open the interactive terminal UI (workspace picker, collection overview, reader)
+    #[command(about = tr!("打开终端界面，选择工作区、浏览合集和阅读笔记","Open the interactive terminal UI (workspace picker, collection overview, reader)"))]
     Tui {
-        /// Write the current workspace root here on exit (for shell integration)
+        #[arg(help = tr!("退出时将当前工作区路径写入文件","Write the current workspace root here on exit (for shell integration)"))]
         #[arg(long = "cwd-file", value_name = "PATH", hide = true)]
         cwd_file: Option<PathBuf>,
     },
-    /// Compile and run the note's @py blocks
+    #[command(about = tr!("编译并运行笔记中的 @py 代码块","Compile and run the note's @py blocks"))]
     Run {
-        /// Path to the note (.md)
+        #[arg(help = tr!("笔记路径 (.md)","Path to the note (.md)"))]
         note: PathBuf,
-        /// Value for an `@input name` declaration; repeat for multiple inputs
+        #[arg(help = tr!("为 @input 指定值，可重复使用","Value for an `@input name` declaration; repeat for multiple inputs"))]
         #[arg(long = "input", value_name = "KEY=VALUE")]
         inputs: Vec<String>,
-        /// Send a desktop notification with the result (same path as @trigger; trigger state is untouched)
+        #[arg(help = tr!("发送运行结果到桌面通知，不修改定时触发状态","Send a desktop notification with the result (same path as @trigger; trigger state is untouched)"))]
         #[arg(long)]
         notify: bool,
     },
-    /// Parse the note and syntax-check its @py blocks without executing code
+    #[command(about = tr!("解析笔记并检查 @py 语法，不执行代码","Parse the note and syntax-check its @py blocks without executing code"))]
     Check {
-        /// Path to the note (.md)
+        #[arg(help = tr!("笔记路径 (.md)","Path to the note (.md)"))]
         note: PathBuf,
     },
-    /// Full-text search across notes (defaults to every registered workspace)
+    #[command(about = tr!("全文搜索笔记，默认搜索所有已登记工作区","Full-text search across notes (defaults to every registered workspace)"))]
     Search {
-        /// Words to search for (all must match, case-insensitive); use --regex for a pattern
+        #[arg(help = tr!("所有关键词都必须匹配，忽略大小写。用 --regex 指定正则表达式","Words to search for (all must match, case-insensitive); use --regex for a pattern"))]
         #[arg(value_name = "QUERY", required = true, num_args = 1..)]
         query: Vec<String>,
-        /// Treat QUERY as one case-insensitive regular expression
+        #[arg(help = tr!("将查询视为一条忽略大小写的正则表达式","Treat QUERY as one case-insensitive regular expression"))]
         #[arg(long)]
         regex: bool,
-        /// Only notes in this collection (repeatable, OR; "" means 未收纳)
+        #[arg(help = tr!("限定合集，可重复，匹配任一项，空字符串表示未收纳","Only notes in this collection (repeatable, OR; \"\" means unfiled)"))]
         #[arg(long = "collection", value_name = "NAME")]
         collection: Vec<String>,
-        /// Only notes with this tag (repeatable, OR)
+        #[arg(help = tr!("限定标签，可重复，匹配任一项","Only notes with this tag (repeatable, OR)"))]
         #[arg(long = "tag", value_name = "TAG")]
         tag: Vec<String>,
-        /// Only notes whose custom property equals KEY=VALUE (repeatable, AND)
+        #[arg(help = tr!("筛选自定义属性，可重复，须全部匹配","Only notes whose custom property equals KEY=VALUE (repeatable, AND)"))]
         #[arg(long = "property", value_name = "KEY=VALUE")]
         property: Vec<String>,
-        /// Maximum number of matching notes to show
+        #[arg(help = tr!("最多显示多少篇笔记","Maximum number of matching notes to show"))]
         #[arg(long, default_value_t = 50)]
         limit: usize,
     },
-    /// List @trigger declarations with next run time and daemon status
+    #[command(about = tr!("列出 @trigger、下次运行时间和后台服务状态","List @trigger declarations with next run time and daemon status"))]
     Triggers,
-    /// Show recent execution history from .state/history.jsonl
+    #[command(about = tr!("显示最近的执行历史","Show recent execution history from .state/history.jsonl"))]
     History {
-        /// Show at most this many recent entries
+        #[arg(help = tr!("最多显示多少条记录","Show at most this many recent entries"))]
         #[arg(long, default_value_t = 20)]
         limit: usize,
     },
-    /// List registered workspaces, or add/remove one
+    #[command(about = tr!("列出、登记或移出工作区","List registered workspaces, or add/remove one"))]
     Workspace {
         #[command(subcommand)]
         action: Option<WorkspaceAction>,
     },
-    /// Run the @trigger scheduler daemon (normally managed by systemd)
+    #[command(about = tr!("运行 @trigger 定时服务，通常由 systemd 管理","Run the @trigger scheduler daemon (normally managed by systemd)"))]
     Daemon {
-        /// Internal test hook: evaluate only the current minute once and exit
+        #[arg(help = tr!("只检查当前分钟并退出","Internal test hook: evaluate only the current minute once and exit"))]
         #[arg(long, hide = true)]
         once: bool,
     },
-    /// Run the language server on stdio (live syntax diagnostics, hover, completion, definition)
+    #[command(about = tr!("通过标准输入输出启动语言服务器，提供诊断、悬停提示、补全和跳转","Run the language server on stdio (live syntax diagnostics, hover, completion, definition)"))]
     Lsp,
-    /// Parse a note and print its metadata (internal editor API)
+    #[command(about = tr!("解析笔记并打印元数据","Parse a note and print its metadata (internal editor API)"))]
     #[command(hide = true)]
     Inspect {
-        /// Path to the note (.md)
+        #[arg(help = tr!("笔记路径 (.md)","Path to the note (.md)"))]
         note: PathBuf,
     },
-    /// Emit the vault wikilink index (internal editor API)
+    #[command(about = tr!("输出双链索引","Emit the vault wikilink index (internal editor API)"))]
     #[command(hide = true)]
     Links {
-        /// Read this note's current contents from stdin (unsaved editor buffer overlay)
+        #[arg(help = tr!("从标准输入读取未保存的笔记内容","Read this note's current contents from stdin (unsaved editor buffer overlay)"))]
         #[arg(long = "stdin-note", value_name = "NOTE")]
         stdin_note: Option<PathBuf>,
     },
@@ -156,14 +164,14 @@ enum Command {
 
 #[derive(Subcommand, Debug)]
 enum WorkspaceAction {
-    /// Register an existing directory as a workspace (creates .notee if missing)
+    #[command(about = tr!("登记已有目录，必要时创建 .notee 标记","Register an existing directory as a workspace (creates .notee if missing)"))]
     Add {
-        /// Directory to register
+        #[arg(help = tr!("待登记的目录","Directory to register"))]
         path: PathBuf,
     },
-    /// Remove a workspace from the registry (files are left untouched)
+    #[command(about = tr!("移出工作区，保留原文件","Remove a workspace from the registry (files are left untouched)"))]
     Remove {
-        /// Registered workspace path
+        #[arg(help = tr!("已登记的工作区路径","Registered workspace path"))]
         path: PathBuf,
     },
 }
@@ -223,26 +231,46 @@ fn fail(command: &str, error: &NoteeError, json_mode: bool) -> ExitCode {
 }
 
 fn main() -> ExitCode {
-    let cli = Cli::parse();
+    let cli = Cli::try_parse().unwrap_or_else(|error| {
+        if error.kind() == clap::error::ErrorKind::DisplayHelp {
+            // clap renders help before returning the parsed global options.
+            language::initialize(language::help_preference());
+            return Cli::parse();
+        }
+        error.exit()
+    });
+    language::initialize(cli.lang);
     let root = cli.root.as_deref();
     let Some(command) = cli.command.as_ref() else {
         if cli.json {
             return fail(
                 "tui",
-                &NoteeError::Invalid("`--json` 需要子命令".to_string()),
+                &NoteeError::Invalid(
+                    tr!("`--json` 需要子命令", "`--json` requires a subcommand").to_string(),
+                ),
                 true,
             );
         }
-        return match tui::run(root, None, &cli.python, cli.timeout) {
+        return match tui::run(root, None, &cli.python, cli.timeout, cli.lang) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => fail("tui", &error, false),
         };
     };
     let direct = match command {
+        Command::PrintLanguage => {
+            println!("{}", tr!("zh-CN", "en"));
+            return ExitCode::SUCCESS;
+        }
         Command::Doctor => return doctor::run(root, &cli.python, cli.json),
         Command::Tui { cwd_file } => Some((
             "tui",
-            tui::run(root, cwd_file.as_deref(), &cli.python, cli.timeout),
+            tui::run(
+                root,
+                cwd_file.as_deref(),
+                &cli.python,
+                cli.timeout,
+                cli.lang,
+            ),
         )),
         Command::Quick => Some(("quick", quick::run_quick(root))),
         Command::Workspace { action } => {
@@ -299,8 +327,13 @@ fn main() -> ExitCode {
         Command::Run { .. } => "run",
         _ => unreachable!("direct commands are handled before execute"),
     };
-    match execute(&cli) {
-        Ok(outcome) => {
+    let result = if matches!(command, Command::Demo) {
+        demo::run(&cli).map(|(outcome, lang)| (outcome, Some(lang)))
+    } else {
+        execute(&cli).map(|outcome| (outcome, None))
+    };
+    match result {
+        Ok((outcome, demo_language)) => {
             if cli.json {
                 println!(
                     "{}",
@@ -308,8 +341,8 @@ fn main() -> ExitCode {
                 );
             } else {
                 print_human(&outcome);
-                if matches!(command, Command::Demo) {
-                    demo::guidance(outcome.ok);
+                if let Some(lang) = demo_language {
+                    demo::guidance(lang, outcome.ok);
                 }
             }
             if outcome.ok {
@@ -329,16 +362,16 @@ fn execute(cli: &Cli) -> Result<Outcome, NoteeError> {
         unreachable!("bare `notee` is handled in main");
     };
     match command {
-        Command::Demo => demo::run(cli, timeouts),
         Command::Check { note } => {
             let (root, note_abs) = resolve_root(note, cli.root.as_deref())?;
             let timeout = timeouts.for_root(&root)?;
-            let report = check_note(
+            let report = check_note_in(
                 &note_abs,
                 &CheckOptions {
                     python: cli.python.clone(),
                     timeout,
                 },
+                language::current(),
             )?;
             Ok(Outcome {
                 ok: report.ok,
@@ -389,7 +422,7 @@ fn execute(cli: &Cli) -> Result<Outcome, NoteeError> {
                     send_manual_notification(&note_abs, meta, None, Some(error.to_string()));
                 }
             })?;
-            let report = match run_note(
+            let report = match run_note_in(
                 &note_abs,
                 &RunOptions {
                     root,
@@ -398,6 +431,7 @@ fn execute(cli: &Cli) -> Result<Outcome, NoteeError> {
                     inputs,
                     trigger: None,
                 },
+                language::current(),
             ) {
                 Ok(report) => report,
                 Err(error) => {
@@ -413,7 +447,9 @@ fn execute(cli: &Cli) -> Result<Outcome, NoteeError> {
             Ok(Outcome::from_run("run", &note_abs, report))
         }
         Command::Tui { .. }
+        | Command::PrintLanguage
         | Command::Doctor
+        | Command::Demo
         | Command::Quick
         | Command::Remind { .. }
         | Command::Workspace { .. }
@@ -458,7 +494,7 @@ fn send_manual_notification(
         late_minutes: 0,
     };
     if !notify::notify_fired(&run) {
-        eprintln!("notee: 警告: 桌面通知发送失败（notify-send 不可用、超时或返回非零）");
+        eprintln!("{}",tr!("notee: 警告: 桌面通知发送失败（notify-send 不可用、超时或返回非零）","notee: warning: desktop notification failed (notify-send missing, timed out or exited unsuccessfully)"));
     }
 }
 
@@ -472,10 +508,13 @@ fn run_workspace(action: Option<&WorkspaceAction>, json_mode: bool) -> Result<()
 
 fn run_inspect(root: Option<&Path>, note: &Path, json_mode: bool) -> Result<(), NoteeError> {
     let (_vault_root, note_abs) = resolve_root(note, root)?;
-    let info = inspect_note(&note_abs)?;
+    let info = inspect_note_in(&note_abs, language::current())?;
     if json_mode {
         let mut payload = serde_json::to_value(&info).map_err(|error| {
-            NoteeError::Invalid(format!("failed to serialize inspect output: {error}"))
+            NoteeError::Invalid(message!(
+                "序列化笔记信息失败：{error}",
+                "failed to serialize inspect output: {error}"
+            ))
         })?;
         if let Some(object) = payload.as_object_mut() {
             object.insert("ok".to_string(), json!(true));
@@ -540,16 +579,23 @@ fn print_note_info(info: &NoteInfo) {
 fn parse_inputs(raw: &[String]) -> Result<BTreeMap<String, String>, NoteeError> {
     let mut inputs = BTreeMap::new();
     for item in raw {
-        let (key, value) = item
-            .split_once('=')
-            .ok_or_else(|| NoteeError::Input(format!("--input expects KEY=VALUE, got `{item}`")))?;
+        let (key, value) = item.split_once('=').ok_or_else(|| {
+            NoteeError::Input(message!(
+                "--input 应为 KEY=VALUE，实际为 `{item}`",
+                "--input expects KEY=VALUE, got `{item}`"
+            ))
+        })?;
         if key.is_empty() {
-            return Err(NoteeError::Input(format!(
+            return Err(NoteeError::Input(message!(
+                "--input 的键名不能为空：`{item}`",
                 "--input has an empty key: `{item}`"
             )));
         }
         if inputs.insert(key.to_string(), value.to_string()).is_some() {
-            return Err(NoteeError::Input(format!("duplicate --input key `{key}`")));
+            return Err(NoteeError::Input(message!(
+                "--input 的键名 `{key}` 重复",
+                "duplicate --input key `{key}`"
+            )));
         }
     }
     Ok(inputs)

@@ -20,7 +20,11 @@ pub(crate) fn lock_path_for(path: &Path) -> PathBuf {
 
 pub(crate) fn acquire_file_lock(path: &Path) -> Result<FileLock, NoteeError> {
     let parent = path.parent().ok_or_else(|| {
-        NoteeError::Invalid(format!("invalid workspace path: {}", path.display()))
+        NoteeError::Invalid(message!(
+            "工作区路径无效：{}",
+            "invalid workspace path: {}",
+            path.display()
+        ))
     })?;
     fs::create_dir_all(parent)
         .map_err(|source| NoteeError::io(parent.display().to_string(), source))?;
@@ -49,7 +53,11 @@ pub(crate) fn acquire_file_lock(path: &Path) -> Result<FileLock, NoteeError> {
 /// when another process already holds it.
 pub(crate) fn try_acquire_file_lock(path: &Path) -> Result<Option<FileLock>, NoteeError> {
     let parent = path.parent().ok_or_else(|| {
-        NoteeError::Invalid(format!("invalid workspace path: {}", path.display()))
+        NoteeError::Invalid(message!(
+            "工作区路径无效：{}",
+            "invalid workspace path: {}",
+            path.display()
+        ))
     })?;
     fs::create_dir_all(parent)
         .map_err(|source| NoteeError::io(parent.display().to_string(), source))?;
@@ -79,12 +87,17 @@ pub(crate) fn try_acquire_file_lock(path: &Path) -> Result<Option<FileLock>, Not
 
 pub(crate) fn atomic_write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), NoteeError> {
     let parent = path.parent().ok_or_else(|| {
-        NoteeError::Invalid(format!("invalid workspace path: {}", path.display()))
+        NoteeError::Invalid(message!(
+            "工作区路径无效：{}",
+            "invalid workspace path: {}",
+            path.display()
+        ))
     })?;
     fs::create_dir_all(parent)
         .map_err(|source| NoteeError::io(parent.display().to_string(), source))?;
     let text = serde_json::to_string_pretty(value).map_err(|e| {
-        NoteeError::Invalid(format!(
+        NoteeError::Invalid(message!(
+            "序列化工作区文件 {} 失败：{e}",
             "failed to serialize workspace file {}: {e}",
             path.display()
         ))

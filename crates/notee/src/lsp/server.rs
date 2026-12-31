@@ -95,7 +95,7 @@ impl Server {
                             let response = json!({
                                 "jsonrpc": "2.0",
                                 "id": null,
-                                "error": {"code": -32700, "message": "parse error"}
+                                "error": {"code": -32700, "message": tr!("解析错误", "parse error")}
                             });
                             write_message(writer, &response)?;
                             continue;
@@ -114,7 +114,7 @@ impl Server {
                             let response = json!({
                                 "jsonrpc": "2.0",
                                 "id": id,
-                                "error": {"code": -32600, "message": "server is shutting down"}
+                                "error": {"code": -32600, "message": tr!("服务器正在关闭", "server is shutting down")}
                             });
                             write_message(writer, &response)?;
                             continue;
@@ -123,7 +123,7 @@ impl Server {
                             let response = json!({
                                 "jsonrpc": "2.0",
                                 "id": id,
-                                "error": {"code": -32002, "message": "server not initialized"}
+                                "error": {"code": -32002, "message": tr!("服务器尚未初始化", "server not initialized")}
                             });
                             write_message(writer, &response)?;
                             continue;
@@ -171,7 +171,10 @@ impl Server {
         match method {
             "initialize" => {
                 if self.initialized {
-                    return Err((-32600, "server already initialized".to_string()));
+                    return Err((
+                        -32600,
+                        tr!("服务器已初始化", "server already initialized").to_string(),
+                    ));
                 }
                 self.initialized = true;
                 Ok(self.initialize(params))
@@ -185,7 +188,10 @@ impl Server {
             "textDocument/definition" => Ok(self.definition(params).unwrap_or(Value::Null)),
             "textDocument/completion" => Ok(self.completion(params).unwrap_or(Value::Null)),
             "completionItem/resolve" => Ok(params.clone()),
-            _ => Err((-32601, format!("method not found: {method}"))),
+            _ => Err((
+                -32601,
+                message!("找不到方法：{method}", "method not found: {method}"),
+            )),
         }
     }
 

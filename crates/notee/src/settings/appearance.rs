@@ -47,17 +47,26 @@ impl TryFrom<BTreeMap<String, char>> for Keys {
             }
             let key = values.remove(action).unwrap_or(default);
             if key.is_whitespace() || key.width().unwrap_or(0) == 0 {
-                return Err(format!("tui.keys.{action}: expected a visible character"));
+                return Err(message!(
+                    "tui.keys.{action}：应为可见字符",
+                    "tui.keys.{action}: expected a visible character"
+                ));
             }
             if let Some(other) = used.insert(key, action) {
-                return Err(format!("tui.keys: {action} and {other} both use {key:?}"));
+                return Err(message!(
+                    "tui.keys：{action} 和 {other} 都使用了 {key:?}",
+                    "tui.keys: {action} and {other} both use {key:?}"
+                ));
             }
             if key != default {
                 bindings.insert(default, key);
             }
         }
         if let Some(name) = values.keys().next() {
-            return Err(format!("unknown tui.keys action: {name}"));
+            return Err(message!(
+                "未知的 tui.keys 操作：{name}",
+                "unknown tui.keys action: {name}"
+            ));
         }
         Ok(Self(bindings))
     }
@@ -133,13 +142,23 @@ impl TryFrom<BTreeMap<String, String>> for Theme {
                 "error" => &mut theme.error,
                 "selected_bg" => &mut theme.selected_bg,
                 "popup_bg" => &mut theme.popup_bg,
-                _ => return Err(format!("unknown tui.theme color: {name}")),
+                _ => {
+                    return Err(message!(
+                        "未知的 tui.theme 颜色：{name}",
+                        "unknown tui.theme color: {name}"
+                    ))
+                }
             };
             let rgb = value
                 .strip_prefix('#')
                 .filter(|s| s.len() == 6 && s.bytes().all(|b| b.is_ascii_hexdigit()))
                 .and_then(|s| u32::from_str_radix(s, 16).ok())
-                .ok_or_else(|| format!("tui.theme.{name}: expected #RRGGBB"))?;
+                .ok_or_else(|| {
+                    message!(
+                        "tui.theme.{name}：颜色格式应为 #RRGGBB",
+                        "tui.theme.{name}: expected #RRGGBB"
+                    )
+                })?;
             let [_, r, g, b] = rgb.to_be_bytes();
             *target = Color::Rgb(r, g, b);
         }

@@ -1,3 +1,4 @@
+local tr = require("notee.language").text
 local M = {}
 
 local ns = vim.api.nvim_create_namespace("notee_output")
@@ -28,7 +29,7 @@ end
 function M.inspect(note_path, root)
   local bin = cfg().bin or "notee"
   if vim.fn.executable(bin) ~= 1 then
-    return nil, ("找不到可执行文件 `%s`（检查 PATH）"):format(bin)
+    return nil, tr("找不到可执行文件 `%s`（检查 PATH）", "Executable `%s` not found (check PATH)"):format(bin)
   end
   local args = root and root ~= "" and { bin, "--root", root, "--json", "inspect", note_path }
     or { bin, "--json", "inspect", note_path }
@@ -36,15 +37,15 @@ function M.inspect(note_path, root)
     return vim.system(args, { text = true }):wait()
   end)
   if not ok then
-    return nil, "无法启动 notee: " .. tostring(result)
+    return nil, tr("无法启动 notee: ", "Could not start notee: ") .. tostring(result)
   end
   local data = decode(result.stdout)
   if not data then
-    return nil, "inspect 输出无法解析: "
-      .. ((result.stderr and result.stderr ~= "") and result.stderr or ("exit " .. tostring(result.code)))
+    return nil, tr("inspect 输出无法解析: ", "Could not parse inspect output: ")
+      .. ((result.stderr and result.stderr ~= "") and result.stderr or (tr("退出码 ", "exit ") .. tostring(result.code)))
   end
   if data.ok ~= true then
-    return nil, error_text(data) or result.stderr or ("exit " .. tostring(result.code))
+    return nil, error_text(data) or result.stderr or (tr("退出码 ", "exit ") .. tostring(result.code))
   end
   return data
 end
@@ -74,7 +75,7 @@ local function output_buf()
   for _, key in ipairs({ "q", "<Esc>" }) do
     vim.keymap.set("n", key, function()
       M.clear()
-    end, { buffer = buf, nowait = true, desc = "NoteE: 关闭输出" })
+    end, { buffer = buf, nowait = true, desc = tr("NoteE: 关闭输出", "NoteE: Close output") })
   end
   output.buf = buf
   return buf
@@ -104,7 +105,7 @@ local function show_output(lines, header_hl)
       mark(i - 1, "NoteeHeading")
     elseif line:match("^notee: ") then
       mark(i - 1, "NoteeErr")
-    elseif line == "(no output)" then
+    elseif line == tr("（无输出）", "(no output)") then
       mark(i - 1, "NoteeMeta")
     end
   end
@@ -176,7 +177,7 @@ local function handle_result(ctx, command, result)
   local data = decode(result.stdout)
   if not data then
     local lines = {
-      ("NoteE %s · FAILED · exit %s · %s"):format(
+      tr("NoteE %s · 失败 · 退出码 %s · %s", "NoteE %s · FAILED · exit %s · %s"):format(
         command,
         tostring(result.code),
         vim.fn.fnamemodify(ctx.note_path, ":t")
@@ -188,14 +189,14 @@ local function handle_result(ctx, command, result)
       end
     end
     show_output(lines, "NoteeOutputErr")
-    error_msg(("NoteE: %s failed (exit %s)"):format(command, tostring(result.code)))
+    error_msg(tr("NoteE: %s 失败（退出码 %s）", "NoteE: %s failed (exit %s)"):format(command, tostring(result.code)))
     return
   end
 
   local ok, err = data.ok == true, error_text(data)
-  local parts = { "NoteE " .. command, ok and "ok" or "FAILED" }
+  local parts = { "NoteE " .. command, ok and tr("成功", "ok") or tr("失败", "FAILED") }
   if data.blocks ~= nil then
-    parts[#parts + 1] = tostring(data.blocks) .. " block(s)"
+    parts[#parts + 1] = tostring(data.blocks) .. tr(" 个代码块", " block(s)")
   end
   if data.duration_ms ~= nil then
     parts[#parts + 1] = tostring(data.duration_ms) .. " ms"
@@ -218,12 +219,12 @@ local function handle_result(ctx, command, result)
     end
   end
   add(nil, data.stdout)
-  add("-- stderr --", data.stderr)
+  add(tr("-- 标准错误 --", "-- stderr --"), data.stderr)
   if not ok and err and err ~= "" then
     add(nil, "notee: " .. err)
   end
   if not body_added and ok then
-    lines[#lines + 1] = "(no output)"
+    lines[#lines + 1] = tr("（无输出）", "(no output)")
   end
   if not ok then
     local items = quickfix_items(ctx.note_path, data.stderr)
@@ -233,23 +234,23 @@ local function handle_result(ctx, command, result)
         items = items,
       })
       lines[#lines + 1] = ""
-      lines[#lines + 1] = ("-- quickfix: %d error(s) · :copen --"):format(#items)
+      lines[#lines + 1] = tr("-- quickfix: %d 个错误 · :copen --", "-- quickfix: %d error(s) · :copen --"):format(#items)
     end
   end
   show_output(lines, ok and "NoteeOutputOk" or "NoteeOutputErr")
   if not ok then
-    error_msg(("NoteE: %s failed%s"):format(command, err and err ~= "" and (" · " .. err) or ""))
+    error_msg(tr("NoteE: %s 失败%s", "NoteE: %s failed%s"):format(command, err and err ~= "" and (" · " .. err) or ""))
   end
 end
 
 local function prepare(buf)
   if not vim.api.nvim_buf_is_valid(buf) or not vim.b[buf].notee_attached then
-    error_msg("NoteE: 当前 buffer 不是 NoteE 笔记（库根需要 .notee 标记）")
+    error_msg(tr("NoteE: 当前 buffer 不是 NoteE 笔记（库根需要 .notee 标记）", "NoteE: Current buffer is not a NoteE note (vault root needs a .notee marker)"))
     return nil
   end
   local path = vim.api.nvim_buf_get_name(buf)
   if path == "" then
-    error_msg("NoteE: 笔记还没有文件名，先保存")
+    error_msg(tr("NoteE: 笔记还没有文件名，先保存", "NoteE: Save this unnamed note first"))
     return nil
   end
   if vim.bo[buf].modified then
@@ -257,7 +258,7 @@ local function prepare(buf)
       vim.cmd("silent update")
     end)
     if not ok then
-      error_msg("NoteE: 保存失败: " .. tostring(err))
+      error_msg(tr("NoteE: 保存失败: ", "NoteE: Save failed: ") .. tostring(err))
       return nil
     end
   end
@@ -267,7 +268,7 @@ end
 local function run_command(ctx, command, extra)
   local bin = cfg().bin or "notee"
   if vim.fn.executable(bin) ~= 1 then
-    error_msg(("NoteE: 找不到可执行文件 `%s`（检查 PATH）"):format(bin))
+    error_msg(tr("NoteE: 找不到可执行文件 `%s`（检查 PATH）", "NoteE: Executable `%s` not found (check PATH)"):format(bin))
     return
   end
   local args = {
@@ -283,14 +284,14 @@ local function run_command(ctx, command, extra)
   if extra then
     vim.list_extend(args, extra)
   end
-  vim.api.nvim_echo({ { ("NoteE: %s…"):format(command), "Comment" } }, false, {})
+  vim.api.nvim_echo({ { command == "run" and tr("NoteE: 正在运行…", "NoteE: Running…") or tr("NoteE: 正在检查…", "NoteE: Checking…"), "Comment" } }, false, {})
   local ok, err = pcall(vim.system, args, { text = true }, function(result)
     vim.schedule(function()
       handle_result(ctx, command, result)
     end)
   end)
   if not ok then
-    error_msg("NoteE: 无法启动 notee: " .. tostring(err))
+    error_msg(tr("NoteE: 无法启动 notee: ", "NoteE: Could not start notee: ") .. tostring(err))
   end
 end
 
@@ -301,7 +302,7 @@ function M.run_current()
   end
   local names, err = M.required_inputs(ctx.note_path, ctx.root)
   if not names then
-    error_msg("NoteE: 读取 @input 声明失败: " .. tostring(err))
+    error_msg(tr("NoteE: 读取 @input 声明失败: ", "NoteE: Could not read @input declarations: ") .. tostring(err))
     return
   end
   local extra = {}

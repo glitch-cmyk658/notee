@@ -2,15 +2,17 @@ use std::fs;
 use std::path::Path;
 
 use notee_core::{
-    due_reminders, format_local_minute, mark_fired, now_ms, parse_remind_words, schedule_label,
-    NoteeError, Reminder, ReminderStore, REMINDER_FORMAT_VERSION,
+    due_reminders, format_local_minute, mark_fired, now_ms, schedule_label, NoteeError, Reminder,
+    ReminderStore, REMINDER_FORMAT_VERSION,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::daemon::format_age;
+use crate::language::current;
 use crate::notify;
 use crate::workspace;
+use notee_core::remind::{parse_remind_words_in, schedule_label_in};
 
 const REMINDERS_FILE: &str = "reminders.json";
 const REMINDER_HEARTBEAT_FILE: &str = "remind-daemon.json";
@@ -67,20 +69,30 @@ fn service_status(state_dir: &Path, now: u64) -> ServiceStatus {
 fn service_line(status: &ServiceStatus, now: u64) -> String {
     if status.running {
         let beat = status.heartbeat_ms.unwrap_or(now);
-        return format!(
+        return message!(
             "提醒服务：运行中（心跳 {}前）",
+            "Reminder service: running (heartbeat {} ago)",
             format_age(now.saturating_sub(beat))
         );
     }
     if status.future {
-        return "提醒服务：未运行（心跳时间在未来）—— 到点的提醒不会弹出来".to_string();
+        return tr!(
+            "提醒服务：未运行（心跳时间在未来）—— 到点的提醒不会弹出来",
+            "Reminder service: inactive (future heartbeat). Reminders will not appear."
+        )
+        .to_string();
     }
     match status.heartbeat_ms {
-        Some(beat) => format!(
+        Some(beat) => message!(
             "提醒服务：未运行（最后心跳 {}前）—— 到点的提醒不会弹出来",
+            "Reminder service: inactive (last heartbeat {} ago). Reminders will not appear.",
             format_age(now.saturating_sub(beat))
         ),
-        None => "提醒服务：未运行—— 到点的提醒不会弹出来".to_string(),
+        None => tr!(
+            "提醒服务：未运行—— 到点的提醒不会弹出来",
+            "Reminder service: inactive. Reminders will not appear."
+        )
+        .to_string(),
     }
 }
 
@@ -93,11 +105,16 @@ fn load_store(path: &Path) -> Result<ReminderStore, NoteeError> {
         Err(source) => return Err(NoteeError::io(path.display().to_string(), source)),
     };
     let mut store: ReminderStore = serde_json::from_str(&text).map_err(|error| {
-        NoteeError::Invalid(format!("提醒文件损坏（{}）：{error}", path.display()))
+        NoteeError::Invalid(message!(
+            "提醒文件损坏（{}）：{error}",
+            "Corrupt reminders file ({}): {error}",
+            path.display()
+        ))
     })?;
     if store.version > REMINDER_FORMAT_VERSION {
-        return Err(NoteeError::Invalid(format!(
+        return Err(NoteeError::Invalid(message!(
             "提醒文件版本 {} 太新（当前支持 {}）：{}",
+            "Reminder file version {} is newer than supported version {}: {}",
             store.version,
             REMINDER_FORMAT_VERSION,
             path.display()
@@ -186,23 +203,39 @@ fn list_reminders(
     }
     println!("{}", service_line(&status, now));
     if store.reminders.is_empty() {
-        println!("还没有提醒。用 `notee remind 17:00 吃药` 这样加一条。");
+        println!(
+            "{}",
+            tr!(
+                "还没有提醒。用 `notee remind 17:00 吃药` 这样加一条。",
+                "No reminders yet. Try `notee remind 17:00 Take a break`."
+            )
+        );
         return Ok(());
     }
     for reminder in &store.reminders {
         let mut line = format!(
             "#{}  {}  {}",
             reminder.id,
-            schedule_label(reminder, now),
+            schedule_label_in(reminder, now, current()),
             reminder.text
         );
         if let Some(last) = reminder.last_fired_minute {
             let last_ms = (last.max(0) as u64).saturating_mul(60_000);
-            line.push_str(&format!("  · 上次 {}", format_local_minute(last_ms)));
+            line.push_str(&message!(
+                "  · 上次 {}",
+                "  · last {}",
+                format_local_minute(last_ms)
+            ));
         }
         println!("{line}");
     }
-    println!("取消某条：notee remind cancel <编号>");
+    println!(
+        "{}",
+        tr!(
+            "取消某条：notee remind cancel <编号>",
+            "Cancel with: notee remind cancel <id>"
+        )
+    );
     Ok(())
 }
 
@@ -213,7 +246,7 @@ fn add_reminder(
     now: u64,
     json_mode: bool,
 ) -> Result<(), NoteeError> {
-    let request = parse_remind_words(args, now)?;
+    let request = parse_remind_words_in(args, now, current())?;
     let _lock = workspace::acquire_file_lock(&workspace::lock_path_for(path))?;
     let mut store = load_store(path)?;
     let reminder = Reminder {
@@ -241,15 +274,18 @@ fn add_reminder(
         }));
     } else {
         println!(
-            "已添加提醒 #{}：{} {}",
-            reminder.id,
-            schedule_label(&reminder, now),
-            reminder.text
+            "{}",
+            message!(
+                "已添加提醒 #{}：{} {}",
+                "Added reminder #{}: {} {}",
+                reminder.id,
+                schedule_label_in(&reminder, now, current()),
+                reminder.text
+            )
         );
         if !status.running {
             eprintln!(
-                "notee: 注意: 提醒服务没在运行，到点不会自动弹通知（启动 notee-daemon.service 或运行 `notee daemon`）"
-            );
+                "{}",tr!("notee: 注意: 提醒服务没在运行，到点不会自动弹通知（启动 notee-daemon.service 或运行 `notee daemon`）","notee: warning: reminder service inactive. Start notee-daemon.service or run `notee daemon` to receive notifications."));
         }
     }
     Ok(())
@@ -263,13 +299,18 @@ fn cancel_reminder(
 ) -> Result<(), NoteeError> {
     if args.len() != 2 {
         return Err(NoteeError::Invalid(
-            "用法：notee remind cancel <编号>".to_string(),
+            tr!(
+                "用法：notee remind cancel <编号>",
+                "Usage: notee remind cancel <id>"
+            )
+            .to_string(),
         ));
     }
     let raw = args[1].trim().trim_start_matches('#');
     let id: u64 = raw.parse().map_err(|_| {
-        NoteeError::Invalid(format!(
+        NoteeError::Invalid(message!(
             "提醒编号要是数字，比如：notee remind cancel 3（收到 “{}”）",
+            "Expected a numeric reminder ID, e.g. notee remind cancel 3 (got “{}”)",
             args[1]
         ))
     })?;
@@ -280,7 +321,10 @@ fn cancel_reminder(
         .iter()
         .position(|reminder| reminder.id == id)
     else {
-        return Err(NoteeError::Invalid(format!("没有编号为 {id} 的提醒")));
+        return Err(NoteeError::Invalid(message!(
+            "没有编号为 {id} 的提醒",
+            "No reminder with ID {id}"
+        )));
     };
     let removed = store.reminders.remove(index);
     save_store(path, &store)?;
@@ -294,10 +338,14 @@ fn cancel_reminder(
         }));
     } else {
         println!(
-            "已取消提醒 #{}：{} {}",
-            id,
-            schedule_label(&removed, now),
-            removed.text
+            "{}",
+            message!(
+                "已取消提醒 #{}：{} {}",
+                "Cancelled reminder #{}: {} {}",
+                id,
+                schedule_label_in(&removed, now, current()),
+                removed.text
+            )
         );
     }
     Ok(())
@@ -322,7 +370,10 @@ fn try_daemon_tick(
     let _lock = workspace::acquire_file_lock(&workspace::lock_path_for(&path))?;
     let mut store = load_store(&path)?;
     if let Err(error) = write_heartbeat(&state_dir.join(REMINDER_HEARTBEAT_FILE), now) {
-        warn(format!("写入提醒服务心跳失败：{error}"));
+        warn(message!(
+            "写入提醒服务心跳失败：{error}",
+            "Failed to write reminder service heartbeat: {error}"
+        ));
     }
     let due = due_reminders(&store, now);
     if due.is_empty() {
@@ -331,24 +382,33 @@ fn try_daemon_tick(
     let mut fired = Vec::new();
     let mut changed = false;
     for item in &due {
-        let sent = notify::notify_reminder(&item.text, &item.schedule, item.late_minutes);
+        // Keep the original schedule label for JSON even when notifications are in English.
+        let schedule = store
+            .reminders
+            .iter()
+            .find(|r| r.id == item.id)
+            .map(|r| schedule_label_in(r, now, current()))
+            .unwrap_or_else(|| item.schedule.clone());
+        let sent = notify::notify_reminder(&item.text, &schedule, item.late_minutes);
         if sent {
             mark_fired(&mut store, item);
             changed = true;
         } else {
-            warn(format!(
-                "桌面通知发送失败（notify-send 不可用、超时或返回非零），下一分钟重试：{}",
+            warn(message!("桌面通知发送失败（notify-send 不可用、超时或返回非零），下一分钟重试：{}","Desktop notification failed (notify-send missing, timed out or exited unsuccessfully), retrying next minute: {}",
                 item.text
             ));
         }
-        fired.push((item.clone(), sent));
+        fired.push((item, sent, schedule));
     }
     if changed {
         if let Err(error) = save_store(&path, &store) {
-            warn(format!("保存提醒状态失败（下分钟可能重复提醒）：{error}"));
+            warn(message!(
+                "保存提醒状态失败（下分钟可能重复提醒）：{error}",
+                "Failed to save reminders (notifications may repeat next minute): {error}"
+            ));
         }
     }
-    for (item, sent) in &fired {
+    for (item, sent, schedule) in &fired {
         if json_mode {
             print_json(json!({
                 "event": "remind",
@@ -362,14 +422,23 @@ fn try_daemon_tick(
             }));
         } else {
             let when = if item.late_minutes > 0 {
-                format!("{} · 补发 {} 分钟", item.schedule, item.late_minutes)
+                message!(
+                    "{} · 补发 {} 分钟",
+                    "{} · {} min late",
+                    schedule,
+                    item.late_minutes
+                )
             } else {
-                item.schedule.clone()
+                schedule.clone()
             };
             let status = if *sent {
                 String::new()
             } else {
-                " → 通知失败，稍后重试".to_string()
+                tr!(
+                    " → 通知失败，稍后重试",
+                    " → notification failed, will retry"
+                )
+                .to_string()
             };
             println!(
                 "{now}  remind #{} {} [{when}]{status}",

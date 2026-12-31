@@ -904,7 +904,7 @@ fn contract_search_json_shapes() {
 
 fn doctor(home: &Path) -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_notee"));
-    c.args(["doctor", "--json"])
+    c.args(["doctor", "--json", "--lang", "zh-CN"])
         .env_remove("NOTEE_ROOT")
         .env("XDG_CONFIG_HOME", home.join("cfg"))
         .env("XDG_STATE_HOME", home.join("state"))

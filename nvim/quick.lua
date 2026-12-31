@@ -43,4 +43,7 @@ vim.api.nvim_create_autocmd("VimLeavePre", {
   end,
 })
 
-vim.notify("NoteE 随手记：退出 nvim（:wq / :q）后选工作区和合集；直接关窗也会自动保存草稿", vim.log.levels.INFO)
+local hint = vim.env.NOTEE_QUICK_LANG == "en"
+  and "NoteE Quick note: Exit nvim (:wq / :q) to file your note. Drafts autosave."
+  or "NoteE 随手记：退出 nvim（:wq / :q）后选工作区和合集；直接关窗也会自动保存草稿"
+vim.notify(hint, vim.log.levels.INFO)
