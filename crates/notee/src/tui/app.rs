@@ -767,6 +767,23 @@ impl App {
 
     fn handle_reader_key(&mut self, key: KeyEvent) -> Action {
         match key.code {
+            KeyCode::Enter => {
+                if let Some(reader) = &mut self.reader {
+                    if let Some(start) = reader.preview.position() {
+                        reader.scroll = start;
+                        self.clear_status();
+                    }
+                }
+                Action::None
+            }
+            KeyCode::Char('r') => {
+                if let Some(reader) = &mut self.reader {
+                    reader.preview = Default::default();
+                    reader.layout = None;
+                    self.clear_status();
+                }
+                Action::None
+            }
             KeyCode::Char('R') => {
                 self.start_run();
                 Action::None

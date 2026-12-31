@@ -349,7 +349,7 @@ fn format_report(lang: crate::language::Language, report: RunReport) -> String {
 }
 
 // Split long lines by display columns and keep terminal control bytes out of the frame.
-fn wrap(text: &str, width: usize) -> Vec<String> {
+pub(super) fn wrap(text: &str, width: usize) -> Vec<String> {
     let mut rows = Vec::new();
     for line in text.lines() {
         let mut row = String::new();

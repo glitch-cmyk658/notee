@@ -1521,3 +1521,57 @@ fn english_reader_rechecks_source_before_running() {
         assert!(!app.root.join(".state/history.jsonl").exists());
     }
 }
+
+#[test]
+fn preview_is_plain_text_and_belongs_only_to_the_current_reader() {
+    let source = format!(
+        "# C\n{}@py\nprint('[[not a link]]', 6 * 7)\n@end\n",
+        "line\n".repeat(25)
+    );
+    let (_dir, mut app) = reader_app(&source);
+    let path = app.root.join("c.md");
+    notee_core::run_note(
+        &path,
+        &notee_core::RunOptions {
+            root: app.root.clone(),
+            python: "python3".into(),
+            timeout: std::time::Duration::from_secs(3),
+            inputs: Default::default(),
+            trigger: None,
+        },
+    )
+    .unwrap();
+    assert!(run_frame(&mut app, 100).contains("Enter 查看预览"));
+    app.handle_key(key(KeyCode::Enter));
+    let wait_for = |app: &mut App, expected: &str| {
+        for _ in 0..200 {
+            let screen = run_frame(app, 100);
+            if screen.contains(expected) {
+                assert!(screen.contains("[[not a link]] 42"));
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("missing {expected}");
+    };
+    wait_for(&mut app, "已记录的输入未变");
+    let reader = app.reader.as_ref().unwrap();
+    let rows = &reader.layout.as_ref().unwrap().rows;
+    assert!(rows.last().unwrap().pieces.iter().all(|p| p.link.is_none()));
+    fs::write(&path, source.replace("line", "changed")).unwrap();
+    app.handle_key(key(KeyCode::Char('r')));
+    wait_for(&mut app, "阅读内容与磁盘不一致");
+    app.reader = Some(ReaderState::new(
+        app.root.join("b.md"),
+        "B".into(),
+        "# B".into(),
+    ));
+    assert!(!run_frame(&mut app, 100).contains("结果预览"));
+    assert_eq!(
+        fs::read_to_string(app.root.join(".state/history.jsonl"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
+}

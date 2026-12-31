@@ -1040,3 +1040,71 @@ fn doctor_rejects_special_property_files() {
     assert_eq!(out.status.code(), Some(1));
     assert!(parse_json(&out).to_string().contains("不是普通文件"));
 }
+
+#[test]
+fn contract_preview_is_separate_from_run_and_read_only() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let note = root.join("report.md");
+    let path = note.to_str().unwrap();
+    write(
+        &note,
+        "@output out/result.txt\n@py\nprint('report')\n@end\n",
+    );
+    let preview = |args: &[&str]| {
+        let mut cmd = vec!["preview", path, "--json"];
+        cmd.extend(args);
+        let result = run_notee(root, &cmd);
+        assert!(result.status.success(), "{result:?}");
+        let data = parse_json(&result);
+        assert_keys(&data, &["ok", "command", "note", "preview"], "preview");
+        assert_eq!(data["command"], "preview");
+        assert_eq!(data["ok"], true);
+        let p = &data["preview"];
+        assert_keys(
+            p,
+            &[
+                "has_queries",
+                "last_attempt",
+                "last_success",
+                "message",
+                "status",
+            ],
+            "preview data",
+        );
+        p.clone()
+    };
+    assert_eq!(preview(&[])["status"], "missing");
+    assert!(!root.join(".state").exists());
+    assert!(!root.join("out").exists());
+    assert!(run_notee(root, &["run", path]).status.success());
+    fs::remove_dir_all(root.join("out")).unwrap();
+    let cached = preview(&["--cached"]);
+    assert_eq!(cached["status"], "unverified");
+    assert_keys(
+        &cached["last_success"],
+        &["origin", "started_at_ms", "stdout", "truncated"],
+        "preview success",
+    );
+    assert_keys(
+        &cached["last_attempt"],
+        &["origin", "started_at_ms", "status", "error", "truncated"],
+        "preview attempt",
+    );
+    assert_eq!(cached["last_success"]["stdout"], "report\n");
+    assert_eq!(cached["last_attempt"]["status"], "ok");
+    assert_eq!(preview(&[])["status"], "matched");
+    assert!(!root.join("out").exists());
+    assert_eq!(
+        fs::read_to_string(root.join(".state/history.jsonl"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
+    let err = run_notee(root, &["preview", path, "--input", "bad", "--json"]);
+    assert!(!err.status.success());
+    let data = parse_json(&err);
+    assert_eq!(data["command"], "preview");
+    assert_keys(&data["error"], ERROR_KEYS, "preview error");
+}

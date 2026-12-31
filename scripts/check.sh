@@ -30,7 +30,7 @@ if ! command -v nvim >/dev/null 2>&1; then
   echo "check: nvim not found; skipping headless plugin tests" >&2
 else
   for lang in en zh-CN; do
-    for test in headless run_headless; do
+    for test in headless run_headless preview_headless; do
       echo "==> nvim/tests/$test.lua ($lang)"
       NOTEE_TEST_LANG="$lang" nvim --headless -u NONE --cmd 'set rtp+=./nvim' -l "nvim/tests/$test.lua"
     done

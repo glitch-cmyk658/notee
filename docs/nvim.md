@@ -38,9 +38,12 @@ cd ~/notee-playground && nvim welcome.md
 | `:ck` | 只做语法检查，不执行 |
 | `:co` | 关闭输出分屏并清理本插件写入的 quickfix |
 | `:NoteeRun` / `:NoteeCheck` / `:NoteeClear` | 上面三个命令的完整名 |
+| `:NoteePreview` | 只读核对并在输出分屏查看上次成功结果及最近错误，不保存或执行笔记 |
 | `:NoteeBacklinks` | 切换反向链接浮窗 |
 | `:links` / `:NoteeLinks` | 链接统计浮窗：总数/已解析/坏链/多义/缺标题/孤儿、按合集统计、坏链列表（`<CR>` 跳到来源行） |
 | `:NoteeSearch` / `:ns` | 在当前笔记库全文搜索（参数同 `notee search`：`--regex`/`--collection`/`--tag`/`--property`/`--limit`，不带查询词时提示输入）；结果同时写入 quickfix 并弹出悬浮列表（`j/k` 选择、`<CR>` 跳到命中行、`q`/`<Esc>` 关闭；路径/行号/命中词/提示分别着色，选中行高亮） |
+
+打开运行过的笔记时，首行下方的虚拟行先展示上次结果，再异步核对输入。当前笔记未保存，或带查询的报告所在库有未保存的 NoteE 笔记时，会显示“尚未核对”。虚拟行不会写入 Markdown。用 `require("notee").setup({ preview = false })` 关闭自动展示，仍可使用 `:NoteePreview`。
 
 运行结果显示在底部可滚动 scratch 分屏；失败时 Python traceback 里的笔记行号会进 quickfix（`:copen`）；输出区按 `q` / `<Esc>` 关闭。
 
@@ -54,7 +57,7 @@ cd ~/notee-playground && nvim welcome.md
 | `require("notee.integration").markdown_handlers()` | render-markdown.nvim 的 `custom_handlers` 表；未安装 render-markdown 时是无操作 |
 | `require("notee").setup(opts)` | 插件配置 |
 
-`setup(opts)` 默认值：`bin = "notee"`、`timeout = 30`、`output_height = 12`、`keymaps = true`（双链/命令/运行键位）、`complete_keymaps = false`（插入模式补全键位，需要 blink.cmp）、`complete_auto_show = false`（在 `[[` 上下文自动拉起 blink 菜单）、`marksman_filter = true`、`lsp = true`。`complete_keymaps` / `complete_auto_show` 默认保守关闭：想沿用插件接管 Tab/CR 键位和自动弹菜单的行为，在个人配置里显式打开：
+`setup(opts)` 默认值：`bin = "notee"`、`timeout = 30`、`output_height = 12`、`preview = true`、`keymaps = true`（双链/命令/运行键位）、`complete_keymaps = false`（插入模式补全键位，需要 blink.cmp）、`complete_auto_show = false`（在 `[[` 上下文自动拉起 blink 菜单）、`marksman_filter = true`、`lsp = true`。`complete_keymaps` / `complete_auto_show` 默认保守关闭：想沿用插件接管 Tab/CR 键位和自动弹菜单的行为，在个人配置里显式打开：
 
 ```lua
 require("notee").setup({

@@ -822,10 +822,12 @@ dependencies = [
 name = "notee-core"
 version = "0.1.1"
 dependencies = [
+ "getrandom 0.4.4",
  "libc",
  "regex",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "thiserror 1.0.69",
 ]

@@ -173,6 +173,8 @@ notee run note.md
 - 解析缓存保存在 `.state/vault-index.json`：`Vault::load` 缓存每个笔记的相对路径、size、mtime_ns、ctime_ns（Unix 取 `ctime`/`ctime_nsec`，非 Unix 为 0）及解析结果（标题、正文、合集/标签/自定义属性、触发器、必填输入），三者全部一致才命中，只重新读取/解析有变化的文件（ctime 覆盖保留 mtime 的同大小改写/恢复备份）；版本 3（2026-12-28 加 `properties` 后从 2 升级），不符、损坏或缺失时自动重建，相对路径不是 UTF-8 的文件不缓存。缓存写失败静默忽略，只读库仍可加载；删除该文件只会触发一次全量重建。
 - 库根可选的 `.notee-properties.json` 是用户手写的属性顺序声明（不是缓存，不进入笔记扫描）：`version` + `orders`，语义与校验见 §2.3；`Vault::load` 每次读取并校验，坏文件直接让加载失败。
 - 链接索引（`notee_core::link_index::LinkIndex`）从 `Vault` 构建，Rust 统一负责扫描、标题/合集提取、wikilink 解析、方案 A 解析、标题锚点、反向链接与链接统计；`notee links --json` 输出给前端。编辑器未保存当前 buffer 时通过 `--stdin-note NOTE` 从 stdin 传入该笔记全文作为 overlay：overlay 用宽松解析（编辑中途的非法指令不会让笔记从索引里消失），只在内存中替换该笔记，不写回文件，也不写入 `.state/vault-index.json` 缓存。
+- 含 `@py` 的手动和定时运行在 `.state/rendered/v1/<相对路径 SHA-256>.cache` 记录上次成功输出和最近一次尝试。分别限制输出与错误为 16 KiB。输入按执行时实际使用的内容求摘要，不另存参数原值和查询正文。只在开始和结束时短暂加锁并原子替换，较早启动的任务不能覆盖新预览。缓存写入失败只告警。
+- [`notee preview`](docs/cli.md) 只读核对，涉及 `@query` 时重新扫描，扫描不完整或缺必填参数时标为尚未核对。TUI 和 Neovim 先展示旧结果再异步核对，仍由用户或既有定时任务发起运行。
 - `.state/` 不参与笔记扫描和 `@query`。
 - 库根解析优先级：`--root DIR`（必须存在且包含笔记）→ 笔记祖先中含 `.notee` 标记的最近目录 → 笔记所在目录。
 - v0.1 不使用 SQLite；v0.4 也暂不引入（JSON/JSONL + `.state/vault-index.json` 解析缓存足够，数据量小）。之后若引入，SQLite 只能是可随时删除并重建的索引/缓存，不能成为事实来源。

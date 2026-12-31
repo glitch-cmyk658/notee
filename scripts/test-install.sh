@@ -54,6 +54,7 @@ install_notee
 test -f "$prefix/$unit"
 test -f "$prefix/$plugin"
 plugin_dir=$(dirname "$prefix/$plugin")
+cmp nvim/lua/notee/preview.lua "$plugin_dir/preview.lua"
 mv "$plugin_dir" "$prefix/share/foreign"
 ln -s "$prefix/share/foreign" "$plugin_dir"
 expect_error ./install.sh --uninstall

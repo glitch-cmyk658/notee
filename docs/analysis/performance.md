@@ -81,7 +81,7 @@ ls -lh ~/your-vault/.state/ ~/your-vault/.state/rendered/ 2>/dev/null
 
 ## 2. 全部候选功能做完后的估算
 
-范围包括：`notee doctor`、属性驱动今日/待办视图、TUI 结构化搜索、LSP 快速修复、标题锚点级依赖，以及响应式上下游联动 + 双链依赖。响应式主链路仍需先通过 [reactive-links.md](reactive-links.md) §1.2 的场景门槛，本表给的是“若全部实现”的上界。
+范围包括：`notee doctor`、属性驱动今日/待办视图、TUI 结构化搜索、LSP 快速修复、标题锚点级依赖，以及响应式上下游联动 + 双链依赖。[双链草案](reactive-links.md)第 1.2 节验证了计算耗时，尚未验证自动化需求。下表按包含自动重算的情况估算。
 
 | 部分 | 当前实测 | 全部做完后估算（按轻量目标） | v0.1.0 加载方式的风险 | 主要变量 |
 |---|---:|---:|---:|---|
@@ -114,7 +114,7 @@ ls -lh ~/your-vault/.state/ ~/your-vault/.state/rendered/ 2>/dev/null
 
 - 今日/待办视图：只做线性过滤与排序，不复制正文；
 - 结构化搜索：搜索条件和结果只存在于本次搜索，退出即释放；
-- 响应式结果：阅读时只加载当前笔记对应的一份 `.state/rendered/*.json`，通常几 KB 到几十 KB，不会一次读入全库结果。
+- [结果预览](reactive-links.md)只读取当前笔记的一份 `.state/rendered/v1/*.cache`。输出与错误各限 16 KiB，输入摘要另计。含查询时需要再扫描一次库，见下方实测。
 
 因此 TUI 内存仍主要由 Vault 中的 Markdown 正文决定。
 
@@ -123,9 +123,9 @@ ls -lh ~/your-vault/.state/ ~/your-vault/.state/rendered/ 2>/dev/null
 如果监听、依赖推导、重算全部并进现有 daemon，就不需要额外常驻进程。响应式 daemon 的常驻状态应限制在：
 
 - 各库的轻量 `LinkIndex`（路径、标题、合集、属性、标题行、预览、链接与反链）和监听状态；
-- 双链推导出的依赖边（每条链接几十到几百字节）；
+- 显式声明的依赖边（每条预计几十到几百字节）。
 - 文件时间戳/哈希、脏标记与节哈希；
-- 渲染结果摘要（完整 stdout 留在 `.state/rendered/`，按需读取）。
+- 渲染结果摘要。完整的最近一次 stdout 仍在 `.state/<相对笔记路径>.json` 中。
 
 **硬约束**：daemon 不常驻全库正文（`NoteRecord.text`）。只有真正需要执行的下游和它实际引用的上游，才按需读入正文，执行完释放。`vault-index.json` 可以继续作为磁盘缓存，但 daemon 不长期持有它反序列化后的全文副本。
 
@@ -144,7 +144,7 @@ NoteE 的 LSP 只缓存 `LinkIndex`，不加载全文；快速修复只在收到
 1. **减少正文复制（已完成首轮优化）**。后续在多库并发和大查询场景下，分别测量热缓存读取、查询结果分配及 Python 子进程开销。
 2. **daemon 只常驻轻量索引**：tick 之间只保留 `LinkIndex`、依赖图、时间戳/哈希和渲染状态摘要；需要执行某篇笔记时再按需读取它和上游正文，执行完释放。
 3. 不把 `.state/rendered/` 的全部结果装入内存，只读当前查看笔记的一份结果。
-4. 依赖图能由 `LinkIndex` 实时推导时，`.state/dependencies.json` 只作为性能缓存。
+4. 按需解析数据依赖声明，复用双链解析规则。第一版无需额外的全库依赖文件。
 5. 大输出的渲染结果按上限截断或落盘引用。
 6. 保持 basedpyright 为可选依赖，不随 NoteE 打包。
 
@@ -155,3 +155,23 @@ NoteE 的 LSP 只缓存 `LinkIndex`，不加载全文；快速修复只在收到
 推送式联动需要评估依赖图和文件监听状态的额外常驻成本。第 1 节的优化独立于是否启用联动。
 
 如果只做声明式查询、原生只读视图和按需渲染缓存，不启用推送式重算，daemon 不需要常驻依赖图和文件监听状态，常驻内存会更接近当前规模。随库规模增长的主要变量仍是 Markdown 正文；磁盘上真正的大头是可选的 basedpyright，而不是 NoteE 本体或 `.state/`。
+
+
+## 结果预览实测
+
+2026-12-31，Linux x86_64，release 构建，临时库中两篇采样笔记和一篇报告，取 5 次中位数。下面的命令在大库中额外生成 1,000 篇各 20 KiB 的无关笔记。
+
+```bash
+python3 scripts/bench-render.py target/release/notee --preview --runs 5
+python3 scripts/bench-render.py target/release/notee --preview --extra-notes 1000 --runs 5
+```
+
+| 操作 | 3 篇 | 1,003 篇 |
+|---|---:|---:|
+| 运行含 10,000 次重采样的报告 | 1,382 ms | 1,412 ms |
+| `preview --cached` 只读旧结果 | 1.9 ms | 1.9 ms |
+| `preview` 含查询核对 | 1.7 ms | 28.3 ms |
+
+两条预览命令分别计时，包含进程启动和 JSON 解析。小库差值在启动耗时的波动范围内。大库核对的峰值 RSS 约 26.5 MiB。Linux `wait4` 统计可能包含执行前 Python 父进程占用，约 20 MiB 以下的读数仅作上界。
+
+另用 110 × 36 的伪终端测试已打开的 TUI 工作区。测试报告执行一次空结果查询，库中另有 1,000 篇各 20 KiB 的笔记。按 Enter 到显示旧结果约 0.9 ms，到显示核对结果约 66 ms，进程峰值 RSS 从 45.4 增到 48.1 MiB。包括终端输出，不含启动和打开库。等待核对时按 16 ms 间隔检查，空闲时恢复 200 ms。

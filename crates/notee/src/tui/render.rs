@@ -822,6 +822,7 @@ impl App {
             let Some(reader) = self.reader.as_mut() else {
                 return;
             };
+            reader.poll_preview(&self.root, &self.prefs);
             reader.ensure_layout(width_px);
             reader.apply_pending_line();
             if let Some(layout) = &reader.layout {
@@ -882,6 +883,15 @@ impl App {
             (
                 format!(" {}", self.status),
                 message_style(self.prefs.theme, self.status_kind),
+            )
+        } else if let Some((summary, kind)) = self
+            .reader
+            .as_ref()
+            .and_then(|reader| reader.preview.below(reader.scroll + height))
+        {
+            (
+                format!(" {summary}"),
+                message_style(self.prefs.theme, *kind),
             )
         } else if let Some(warning) = self.warning_status() {
             (

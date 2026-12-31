@@ -16,6 +16,7 @@ notee [--lang auto|zh-CN|en] [--root DIR] [--python CMD] [--timeout SECS] [<comm
   remind      一行设提醒/查提醒/取消提醒：notee remind 17:00 吃药；daily 08:00 吃药；tomorrow 09:30 交作业；remind；remind cancel 3
   tui         打开工作区选择页 / 合集总览 / 只读阅读器（任意目录都能运行）
   run         编译并执行整篇笔记；--input KEY=VALUE 可重复；--notify 按 @trigger 的同一链路发桌面通知（不消耗 trigger 状态）
+  preview     只读查看上次成功结果，默认核对输入，--cached 跳过核对
   check       解析并语法检查 @py 块，不执行
   doctor      只读检查运行环境、配置、笔记、双链和定时任务
   triggers    列出 @trigger：状态、下次运行时间、笔记、表达式、上次运行结果，以及 daemon 是否在运行/监听
@@ -28,7 +29,7 @@ notee [--lang auto|zh-CN|en] [--root DIR] [--python CMD] [--timeout SECS] [<comm
 
 - `--lang` 临时覆盖[全局语言](settings.md#语言)，适用于终端界面、示例、命令帮助说明、常用命令输出和桌面通知。例如 `notee --lang zh-CN` 打开中文界面，`notee tui --lang en` 打开英文界面。用 `notee demo --lang en` 创建英文示例。`--json` 字段名保持不变，`stdout` 保存所选示例的实际输出。
 - `demo` 在当前目录新建 `notee-demo/`，写入 `.notee` 标记和四篇 Markdown，运行内置的 `board.md`，结果保存在示例库的 `.state/`。不登记工作区，忽略 `NOTEE_ROOT`，不接受 `--root`。支持 `--python`、`--timeout` 和 `--json`（与 `run` 同结构，`command` 为 `demo`）。已有同名路径时返回 1，不覆盖、不执行。Python 启动失败会保留示例，解决问题并核对代码后可用 `notee run notee-demo/board.md` 重跑。
-- `run` 和 `check` 从笔记所在目录逐级向上查找最近的 `.notee` 标记，以包含标记的目录为库根。找不到标记时，直接用笔记所在目录作为库根。两条命令都无需预先登记工作区。若显式传入 `--root DIR`，解析符号链接后笔记必须位于该目录内。
+- `run`、`preview` 和 `check` 从笔记所在目录逐级向上查找最近的 `.notee` 标记，以包含标记的目录为库根。找不到标记时，直接用笔记所在目录作为库根。这三条命令都无需预先登记工作区。若显式传入 `--root DIR`，解析符号链接后笔记必须位于该目录内。
 - `lsp`：参见 [Helix 和 Emacs 配置](editors.md)。在 stdin/stdout 上跑 LSP（JSON-RPC 2.0，全量文档同步），给编辑器提供实时语法诊断（一次报全部 NoteE 指令解析错误）、`@` 指令与 `@property`/`@query` 参数补全、指令/双链 hover 和双链跳转定义；并代理 Python 语言服务器为 `@py ... @end` 块提供补全、hover、跳转定义与实时类型/语法诊断（和 NoteE 诊断合并显示，只发布映射回 `@py` 代码行的诊断）。库根取 `--root`/`NOTEE_ROOT`，否则取 LSP 客户端的 `rootUri`/`workspaceFolders`，或从打开的文件向上找 `.notee`。nvim 插件在库内打开笔记时自动用 `notee --root <库> lsp` 启动，一般不用手工运行。Python 服务器优先用 `NOTEE_PY_LSP`（空白分隔命令；空串=禁用），否则仅在全局 `lsp.python` 开启时（默认开启）在 PATH 与 `~/.local/bin` 里找 `basedpyright-langserver` / `pyright-langserver`；找不到时原有功能照常、只提示一次。
 - `remind` 是全局的（存在 `~/.local/state/notee/reminders.json`），不需要在笔记库里，也不受 `--root` 影响；详见 [daemon.md](daemon.md) 的「一行提醒」。
 - `triggers`/`history` **默认作用于所有已登记工作区**，不论 cwd 在哪（库内跑也不会缩窄）；`--root DIR`（或 `NOTEE_ROOT`）只作用于指定库。单库时保持原来的输出/JSON 形状；多库时人类输出按工作区分组/带路径前缀，JSON 顶层多出 `roots`，每条记录带 `root`。`daemon` 默认盯所有登记工作区，`--root`/`NOTEE_ROOT` 只盯单库。
@@ -81,6 +82,7 @@ notee [--lang auto|zh-CN|en] [--root DIR] [--python CMD] [--timeout SECS] [<comm
   remind [17:00 内容 | tomorrow 09:30 内容 | daily 08:00 内容 | cancel <编号>]
   tui
   run <note.md> [--input KEY=VALUE ...] [--notify]
+  preview <note.md> [--input KEY=VALUE ... | --cached]
   check <note.md>
   triggers
   history [--limit N]
@@ -108,6 +110,10 @@ notee [--lang auto|zh-CN|en] [--root DIR] [--python CMD] [--timeout SECS] [<comm
   - 退出码不因 `--json` 改变：失败仍为 1。
 - `--input` 重复同一 key 或缺少 `=` 报错；`--timeout` 必须为正数。
 - `run --notify`：手动运行后按 @trigger 同一 `notify-send` 链路发一条桌面通知（标题=笔记标题，正文规则同 daemon；有 `@trigger` 时回退文案用第一个表达式，否则用 `manual`）；笔记层面的执行前错误（解析错误、缺必填 `@input`、找不到笔记）以及 `--input` 格式错误也发 `运行失败：…` 通知；`--timeout` 等全局参数错误在进入 run 流程前就报命令行错误，不通知。通知元数据（标题/第一个 `@trigger`）在运行前用宽松解析读取，脚本改写/删除自己的笔记也不会丢；不写 `.state/triggers.json`，历史 `trigger` 仍为 `null`；`notify-send` 失败或超过 3 秒未返回时，NoteE 在 stderr 提示，保留笔记的输出和退出码。
+- `preview` 只读显示上次成功输出和最近一次尝试。失败或超时会保留旧结果。默认核对笔记原文、路径、注入的元数据、Python 命令、合并后的参数和每条查询的有序结果。含 `@query` 时会重新只读扫描笔记库。缺必填值时用 `--input KEY=VALUE` 明确提供，默认值可覆盖。也可单独使用 `--cached` 跳过核对。不会运行 Python、创建目录、写历史或发通知。Python 自行读取的时间、网络、环境和外部文件无法核对。
+  - `--json` 返回 `ok`、`command`、`note`、`preview`。预览状态属于正常响应，退出码为 0。笔记路径错误、参数格式错误沿用通用错误结构。
+  - `preview` 含 `status`（`missing` 尚无成功结果、`unavailable` 缓存不可用、`unverified` 尚未核对、`stale` 已过期、`matched` 已记录的输入未变）、本地化的 `message`、`has_queries`、可空的 `last_success` 和 `last_attempt`。
+  - 两条记录均含 `started_at_ms`、`origin`（`manual` / `scheduled`）和 `truncated`。成功记录含 `stdout`，尝试记录含 `error` 和 `status`（`started` 未确认完成、`ok`、`error`、`timeout`）。预览输出和错误各限 16 KiB，可能包含隐私信息。旧版运行记录没有输入摘要，需要重新运行一次才有预览。
 - `inspect`：只解析笔记并输出元数据（不执行 Python、不查询库、不写状态），`--json` 字段：`ok`、`command`、`note`、`title`、`blocks`、`collection`、`tags`、`properties`、`inputs`（`name`/`required`/`default`/`line`）、`queries`（`var`/`collections`/`tags`/`properties`（`key`/`op`/`values`）/`sort`/`line`）、`triggers`（规范化表达式）、`output`。nvim 插件用它读取必填 `@input`，避免在 Lua 里维护第二套解析器。
 - `daemon`/`history`/`triggers`/`links`/`search` 的库根解析（2026-12-25 起，见 [history.md](history.md) §7.7）：`--root DIR`（或 `NOTEE_ROOT`）只作用于该库；否则默认作用于**所有已登记工作区**，与 cwd 无关（2026-12-27 移除 `--last`）。`daemon --once` 是隐藏的内部测试钩子：只检查当前分钟并退出，不写心跳；正式调度走下面的 `run_due_since` 与心跳/补发（[history.md](history.md) §7.9）。`daemon --json` 常驻时输出 JSON Lines 事件，`--once --json` 输出单个汇总对象（`fired` 每条含 `late_minutes`，0 为准点、>0 为补发分钟数）；`history`/`triggers` 的 JSON 输出对应列表（多库时 `roots` + 每条带 `root`）。`triggers` 人类输出最上面一行是 daemon 状态（运行中/未运行/最后心跳多久前/没有监听哪些库），每条为「下次运行时间 / 状态 / 标题 (相对路径) / [表达式]」，非 `armed` 用 `—`，附提示信息；列表按下次运行时间升序（`fired`/`disabled`/`never` 排在后面）；多库时按工作区分组。每条 trigger 有历史时追加「上次 `<时间> <状态>`」：按该 trigger 表达式匹配历史（多表达式合并/带 `（补发）` 的标签会拆分），补发记录加 `（补发）`；若没有该 trigger 的定时记录，则回退显示该笔记最近一次手动运行并标 `（手动）`。`triggers --json` 单库/多库顶层都带 `daemon` 对象：`alive`（当前 scope 内至少一个库有 120 秒内的新鲜心跳，未来时间戳不算）、`heartbeat_ms`（最近一次心跳，无则 `null`）、`roots`（当前 scope 内有新鲜心跳的库，按库自己的 `.state/daemon.json` 判断）、`watching`（alive 且当前 scope 内每个库都有新鲜心跳；空 scope 为 false）。`daemon` 中单篇笔记的解析/运行失败不会杀死 daemon，失败会记录在历史与日志里。每个库 tick 前抢 `<库>/.state/daemon.lock`（flock 非阻塞），被占用或加锁失败时跳过该库并把原因放进 `warnings`（`--once` 单库仍返回 `ok:true`、`fired` 为空）；`daemon --once` 也走同一把锁。
 - `links`（隐藏内部命令）：库根解析同 daemon（`--root`/`NOTEE_ROOT`/默认全部）；单库 `--json` 顶层字段 `ok`、`command`、`root`、`notes`、`lookup`、`stats`、`warnings`，多库为 `ok`、`command`、`roots`、`workspaces`（每项一个 `LinkIndex`，也含 `warnings`）、`warnings`。`notes` 每项：`path`、`rel_path`、`stem`、`title`、`collection`（可空）、`properties`（自定义属性 `key=value` 对象）、`headings`（`line` 1-based、`text`）、`preview`（最多两行正文预览）、`links`、`backlinks`（`source`、`line`、`text`）。`links` 每项：`line`（1-based）、`start_col`/`end_col`（行内 0-based 字节偏移，结束为开区间）、`raw`/`target`/`anchor`/`display`/`label`、`status`（`ok`/`broken`/`ambiguous`）、`target_path`、`matches`（歧义候选路径）、`heading`、`heading_line`、`heading_missing`。`lookup` 为 `stems`/`titles`（小写键 → 路径数组，供补全按方案 A 查找）；`stats` 为 `root`/`notes`/`links`/`resolved`/`broken`/`ambiguous`/`missing_heading`/`orphans`/`collections`/`broken_links`。`--stdin-note NOTE` 仅配合编辑器 overlay 使用，路径可为绝对路径、相对 cwd 或相对库根；note 必须落在库根内；多库默认范围下若给了 `--stdin-note`，按其祖先 `.notee` 解析为单库。所有 `--json` 输出的键集合由 `crates/notee/tests/contract.rs` 固定为契约测试，改动需同步更新测试与本节。

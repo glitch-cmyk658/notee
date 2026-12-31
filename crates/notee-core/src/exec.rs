@@ -14,6 +14,7 @@ use crate::error::NoteeError;
 use crate::history::{append_history, truncate_history_output, HistoryEntry};
 use crate::language::{diagnostics, localized, Language};
 use crate::parser::{note_title, parse_note_in};
+use crate::preview::Recording;
 use crate::schedule::trigger_display;
 use crate::vault::{QueryResultNote, Vault};
 
@@ -224,7 +225,7 @@ pub fn read_note(note: &Path) -> Result<(PathBuf, String, Document), NoteeError>
     read_note_in(note, diagnostics(Language::English))
 }
 
-fn read_note_in(
+pub(crate) fn read_note_in(
     note: &Path,
     language: Language,
 ) -> Result<(PathBuf, String, Document), NoteeError> {
@@ -393,8 +394,108 @@ pub fn run_reviewed_note_in(
     run_loaded(loaded, opts, language)
 }
 
+pub(crate) fn merged_inputs(
+    doc: &Document,
+    values: &BTreeMap<String, String>,
+    language: Language,
+) -> Result<BTreeMap<String, String>, NoteeError> {
+    let inputs: BTreeMap<String, String> = doc
+        .inputs
+        .iter()
+        .filter_map(|decl| {
+            values
+                .get(&decl.name)
+                .or(decl.default.as_ref())
+                .map(|value| (decl.name.clone(), value.clone()))
+        })
+        .collect();
+    let missing: Vec<&str> = doc
+        .inputs
+        .iter()
+        .filter(|decl| !inputs.contains_key(&decl.name))
+        .map(|decl| decl.name.as_str())
+        .collect();
+    if !missing.is_empty() {
+        return Err(NoteeError::Input(localized!(
+            language,
+            "缺少必填输入：{}（请使用 --input name=value）",
+            "missing required input(s): {} (pass --input name=value)",
+            missing.join(", ")
+        )));
+    }
+    let unknown: Vec<&str> = values
+        .keys()
+        .filter(|key| !doc.inputs.iter().any(|decl| &decl.name == *key))
+        .map(String::as_str)
+        .collect();
+    if !unknown.is_empty() {
+        return Err(NoteeError::Input(localized!(
+            language,
+            "未知输入：{}",
+            "unknown input(s): {}",
+            unknown.join(", ")
+        )));
+    }
+
+    Ok(inputs)
+}
+
+pub(crate) enum Prepare {
+    Run,
+    Verify,
+}
+
+// The snapshot and Python consume this exact payload, including query order.
+pub(crate) fn prepare_payload<'a>(
+    root: &Path,
+    note_abs: &Path,
+    doc: &'a Document,
+    inputs: &'a BTreeMap<String, String>,
+    mode: Prepare,
+    language: Language,
+) -> Result<RunPayload<'a>, NoteeError> {
+    let mut queries = BTreeMap::new();
+    if !doc.blocks.is_empty() && !doc.queries.is_empty() {
+        let vault = match mode {
+            Prepare::Run => Vault::load(root)?,
+            Prepare::Verify => {
+                let vault = Vault::load_read_only(root)?;
+                if let Some(warning) = vault.warnings().first() {
+                    return Err(NoteeError::Invalid(localized!(
+                        language,
+                        "笔记库扫描不完整：{warning}",
+                        "Incomplete vault scan: {warning}"
+                    )));
+                }
+                vault
+            }
+        };
+        for query in &doc.queries {
+            queries.insert(
+                query.var.as_str(),
+                vault.query(&query.filter, Some(note_abs)),
+            );
+        }
+    }
+
+    Ok(RunPayload {
+        mode: "run",
+        filename: note_abs.to_string_lossy().into_owned(),
+        inputs,
+        queries,
+        note: json!({
+            "title": note_title(doc, note_abs),
+            "collection": doc.property.collection,
+            "tags": doc.property.tags,
+            "properties": doc.property.properties,
+            "path": note_abs.to_string_lossy(),
+        }),
+        blocks: blocks_payload(doc),
+    })
+}
+
 fn run_loaded(
-    (note_abs, _, doc): (PathBuf, String, Document),
+    (note_abs, source, doc): (PathBuf, String, Document),
     opts: &RunOptions,
     language: Language,
 ) -> Result<RunReport, NoteeError> {
@@ -429,56 +530,19 @@ fn run_loaded(
         })?
         .to_path_buf();
 
-    let inputs: BTreeMap<String, String> = doc
-        .inputs
-        .iter()
-        .filter_map(|decl| {
-            opts.inputs
-                .get(&decl.name)
-                .or(decl.default.as_ref())
-                .map(|value| (decl.name.clone(), value.clone()))
-        })
-        .collect();
-    let missing: Vec<&str> = doc
-        .inputs
-        .iter()
-        .filter(|decl| !inputs.contains_key(&decl.name))
-        .map(|decl| decl.name.as_str())
-        .collect();
-    if !missing.is_empty() {
-        return Err(NoteeError::Input(localized!(
+    let inputs = merged_inputs(&doc, &opts.inputs, language)?;
+    let payload = if doc.blocks.is_empty() {
+        None
+    } else {
+        Some(prepare_payload(
+            &root_abs,
+            &note_abs,
+            &doc,
+            &inputs,
+            Prepare::Run,
             language,
-            "缺少必填输入：{}（请使用 --input name=value）",
-            "missing required input(s): {} (pass --input name=value)",
-            missing.join(", ")
-        )));
-    }
-    let unknown: Vec<&str> = opts
-        .inputs
-        .keys()
-        .filter(|key| !doc.inputs.iter().any(|decl| &decl.name == *key))
-        .map(String::as_str)
-        .collect();
-    if !unknown.is_empty() {
-        return Err(NoteeError::Input(localized!(
-            language,
-            "未知输入：{}",
-            "unknown input(s): {}",
-            unknown.join(", ")
-        )));
-    }
-
-    let mut queries = BTreeMap::new();
-    if !doc.blocks.is_empty() && !doc.queries.is_empty() {
-        let vault = Vault::load(&root_abs)?;
-        for query in &doc.queries {
-            queries.insert(
-                query.var.as_str(),
-                vault.query(&query.filter, Some(&note_abs)),
-            );
-        }
-    }
-
+        )?)
+    };
     let output_target = match &doc.output {
         Some(relative) => Some(resolve_output_target(
             &root_abs, &note_abs, relative, language,
@@ -488,9 +552,23 @@ fn run_loaded(
     let note_dir = note_abs.parent().unwrap_or_else(|| Path::new("."));
 
     let started_at_ms = now_ms();
-    // Reminder-only notes (no @py blocks) succeed immediately without spawning
-    // Python: the daemon turns the note title into a desktop notification.
-    let python = if doc.blocks.is_empty() {
+    let recording = payload.as_ref().and_then(|payload| {
+        Recording::begin(
+            &root_abs,
+            &rel_note,
+            &source,
+            payload,
+            opts,
+            started_at_ms,
+            language,
+        )
+    });
+    drop(source);
+    // Reminder-only notes do not run Python or create previews.
+    let python = if let Some(payload) = payload {
+        run_python(note_dir, payload, &opts.python, opts.timeout, language)
+            .inspect_err(|error| Recording::failed(recording.as_ref(), error))?
+    } else {
         PythonResult {
             stdout: Vec::new(),
             stderr: Vec::new(),
@@ -498,22 +576,6 @@ fn run_loaded(
             timed_out: false,
             duration_ms: 0,
         }
-    } else {
-        let payload = RunPayload {
-            mode: "run",
-            filename: note_abs.to_string_lossy().into_owned(),
-            inputs: &inputs,
-            queries,
-            note: json!({
-                "title": note_title(&doc, &note_abs),
-                "collection": doc.property.collection,
-                "tags": doc.property.tags,
-                "properties": doc.property.properties,
-                "path": note_abs.to_string_lossy(),
-            }),
-            blocks: blocks_payload(&doc),
-        };
-        run_python(note_dir, payload, &opts.python, opts.timeout, language)?
     };
     let PythonResult {
         stdout: stdout_bytes,
@@ -604,16 +666,22 @@ fn run_loaded(
         output_written,
         error: error.clone(),
     };
-    let mut state_bytes = serde_json::to_vec_pretty(&entry).map_err(|e| {
-        NoteeError::Invalid(localized!(
-            language,
-            "序列化执行状态失败：{e}",
-            "failed to serialize state: {e}"
-        ))
-    })?;
+    let mut state_bytes = serde_json::to_vec_pretty(&entry)
+        .map_err(|e| {
+            NoteeError::Invalid(localized!(
+                language,
+                "序列化执行状态失败：{e}",
+                "failed to serialize state: {e}"
+            ))
+        })
+        .inspect_err(|error| Recording::failed(recording.as_ref(), error))?;
     state_bytes.push(b'\n');
     atomic_write(&state_path, &state_bytes)
-        .map_err(|source| NoteeError::io_in(language, state_path.display(), source))?;
+        .map_err(|source| NoteeError::io_in(language, state_path.display(), source))
+        .inspect_err(|error| Recording::failed(recording.as_ref(), error))?;
+    if let Some(recording) = recording {
+        recording.finish(&entry);
+    }
     let history_entry = HistoryEntry {
         stdout: truncate_history_output(&entry.stdout),
         stderr: truncate_history_output(&entry.stderr),
@@ -656,12 +724,12 @@ fn blocks_payload(doc: &Document) -> Vec<serde_json::Value> {
 // Keep query results in their original representation until they are
 // streamed to disk. Building a JSON value tree would copy every note body.
 #[derive(Serialize)]
-struct RunPayload<'a> {
+pub(crate) struct RunPayload<'a> {
     mode: &'static str,
     filename: String,
-    inputs: &'a BTreeMap<String, String>,
-    queries: BTreeMap<&'a str, Vec<QueryResultNote>>,
-    note: serde_json::Value,
+    pub(crate) inputs: &'a BTreeMap<String, String>,
+    pub(crate) queries: BTreeMap<&'a str, Vec<QueryResultNote>>,
+    pub(crate) note: serde_json::Value,
     blocks: Vec<serde_json::Value>,
 }
 

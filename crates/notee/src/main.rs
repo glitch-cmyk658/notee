@@ -100,6 +100,16 @@ enum Command {
         #[arg(long)]
         notify: bool,
     },
+    #[command(about = tr!("查看上次成功输出并核对输入，不运行代码","View the last successful output and verify inputs without running code"))]
+    Preview {
+        #[arg(help = tr!("笔记路径 (.md)","Path to the note (.md)"))]
+        note: PathBuf,
+        #[arg(long = "input", value_name = "KEY=VALUE", conflicts_with = "cached",
+            help = tr!("核对 @input 的值，可重复使用","Verify an @input value, repeatable"))]
+        inputs: Vec<String>,
+        #[arg(long, help = tr!("只读取预览，跳过输入核对","Read the preview without verifying inputs"))]
+        cached: bool,
+    },
     #[command(about = tr!("解析笔记并检查 @py 语法，不执行代码","Parse the note and syntax-check its @py blocks without executing code"))]
     Check {
         #[arg(help = tr!("笔记路径 (.md)","Path to the note (.md)"))]
@@ -280,6 +290,11 @@ fn main() -> ExitCode {
             "daemon",
             daemon::run_daemon(root, *once, cli.json, &cli.python, cli.timeout),
         )),
+        Command::Preview {
+            note,
+            inputs,
+            cached,
+        } => Some(("preview", run_preview(&cli, note, inputs, *cached))),
         Command::Inspect { note } => Some(("inspect", run_inspect(root, note, cli.json))),
         Command::History { limit } => {
             Some(("history", daemon::run_history(root, *limit, cli.json)))
@@ -453,6 +468,7 @@ fn execute(cli: &Cli) -> Result<Outcome, NoteeError> {
         | Command::Quick
         | Command::Remind { .. }
         | Command::Workspace { .. }
+        | Command::Preview { .. }
         | Command::Inspect { .. }
         | Command::Daemon { .. }
         | Command::History { .. }
@@ -504,6 +520,25 @@ fn run_workspace(action: Option<&WorkspaceAction>, json_mode: bool) -> Result<()
         Some(WorkspaceAction::Remove { path }) => workspace::remove_workspace_cli(path, json_mode),
         None => workspace::print_workspace_list(json_mode),
     }
+}
+
+fn run_preview(cli: &Cli, note: &Path, inputs: &[String], cached: bool) -> Result<(), NoteeError> {
+    let (root, note) = resolve_root(note, cli.root.as_deref())?;
+    let lang = language::current();
+    let mut preview = notee_core::preview::Preview::read(&root, &note, lang);
+    if !cached {
+        preview.verify(&cli.python, &parse_inputs(inputs)?, None, lang);
+    }
+    if cli.json {
+        println!(
+            "{}",
+            json!({"ok": true, "command": "preview", "note": note.to_string_lossy(),
+            "preview": preview})
+        );
+    } else {
+        println!("{}", preview.display(lang));
+    }
+    Ok(())
 }
 
 fn run_inspect(root: Option<&Path>, note: &Path, json_mode: bool) -> Result<(), NoteeError> {

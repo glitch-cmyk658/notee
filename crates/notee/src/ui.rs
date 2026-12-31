@@ -302,6 +302,7 @@ pub fn run_terminal<S>(
     state: &mut S,
     editor: Option<&[String]>,
     mut draw: impl FnMut(&mut S, &mut Frame),
+    needs_fast_refresh: impl Fn(&S) -> bool,
     mut key: impl FnMut(&mut S, KeyEvent) -> TerminalAction,
     mut paste_target: impl FnMut(&mut S) -> Option<&mut String>,
     mut on_edited: impl FnMut(&mut S, Result<(), String>),
@@ -322,7 +323,8 @@ pub fn run_terminal<S>(
         let mut terminal = Terminal::new(CrosstermBackend::new(stdout))?;
         loop {
             terminal.draw(|frame| draw(state, frame))?;
-            if !event::poll(Duration::from_millis(200))? {
+            let poll_ms = if needs_fast_refresh(state) { 16 } else { 200 };
+            if !event::poll(Duration::from_millis(poll_ms))? {
                 continue;
             }
             let event = match event::read()? {

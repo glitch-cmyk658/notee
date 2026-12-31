@@ -59,7 +59,7 @@ notee demo --lang zh-CN
 
 终端界面、示例、常用命令和桌面通知默认跟随系统语言，中文环境生成中文笔记，其他环境生成英文笔记。上面的 `--lang zh-CN` 让本次演示使用中文。用 `notee --lang zh-CN` 或 `notee --lang en` 打开指定语言的界面，也可以在[全局配置](docs/settings.md#语言)里指定语言。
 
-已有同名文件或目录时，命令会停止，保留你的修改。要再看结果，请确认看板代码可信后运行 `notee run notee-demo/board.md`。
+已有同名文件或目录时，命令会停止，保留你的修改。要重新计算，请确认看板代码可信后运行 `notee run notee-demo/board.md`。
 
 只想试跑？在仓库根目录执行 `cargo run --locked -p notee -- demo --lang zh-CN` 即可，无需安装。
 
@@ -73,7 +73,9 @@ notee demo --lang zh-CN
 @property collection="任务" status="todo" priority="3"
 ```
 
-把 `status="todo"` 改成 `status="done"`，保存后再运行 `notee run notee-demo/board.md`。
+把 `status="todo"` 改成 `status="done"` 并保存。使用当前源码版时，先运行 `notee preview notee-demo/board.md`，会看到上次结果和“已过期”提示。TUI 阅读器和 Neovim 的 `:NoteePreview` 也能查看预览。查看预览不会运行 Python。
+
+运行 `notee run notee-demo/board.md` 重新计算。
 
 ```text
 还有 1 项待办
@@ -203,6 +205,7 @@ notee                         # 打开 TUI（等同 notee tui）
 notee tui [--root DIR]        # 工作区选择页 / 合集总览 / 阅读器
 notee quick [--root DIR]      # 在当前终端用 nvim 写随手记，退出后选工作区与合集
 notee run <note.md> [--input KEY=VALUE ...] [--notify]
+notee preview <note.md> [--input KEY=VALUE ... | --cached]
 notee check <note.md>         # 只做语法检查，不执行
 notee search QUERY... [--regex] [--collection NAME] [--tag TAG] [--property KEY=VALUE]
 notee doctor                  # 只读检查环境、工作区、双链和定时任务
@@ -230,14 +233,14 @@ notee lsp                     # stdio 语言服务器（nvim 插件自动启动�
 | [docs/roadmap.md](docs/roadmap.md) | 已完成版本、下一步、候选方向与明确不做 |
 | [docs/history.md](docs/history.md) | 逐次迭代与实现细节记录（原 DESIGN §7.1–§7.20） |
 | [docs/testing.md](docs/testing.md) | 测试矩阵与一键检查 |
-| [docs/analysis/reactive-links.md](docs/analysis/reactive-links.md) | 响应式上下游 + 双链绑定依赖的候选设计（未排期） |
+| [docs/analysis/reactive-links.md](docs/analysis/reactive-links.md) | 结果预览与双链依赖设计 |
 | [docs/analysis/candidates.md](docs/analysis/candidates.md) | 其他候选方向与实现/运行成本（未排期） |
 | [docs/analysis/performance.md](docs/analysis/performance.md) | 二进制、内存与 `.state` 磁盘占用的实测基线和估算 |
 
 ## 开发
 
 ```bash
-# 一键检查：fmt + clippy + cargo test（含 JSON 契约测试）+ 构建 + 五套 nvim headless + 安装脚本测试
+# 一键检查：fmt + clippy + cargo test（含 JSON 契约测试）+ 构建 + 六套 nvim headless + 安装脚本测试
 ./scripts/check.sh
 ```
 
@@ -250,6 +253,7 @@ cargo test --workspace
 cargo build --workspace
 nvim --headless -u NONE --cmd 'set rtp+=./nvim' -l nvim/tests/headless.lua
 nvim --headless -u NONE --cmd 'set rtp+=./nvim' -l nvim/tests/run_headless.lua
+nvim --headless -u NONE --cmd 'set rtp+=./nvim' -l nvim/tests/preview_headless.lua
 nvim --headless -u NONE --cmd 'set rtp+=./nvim' -l nvim/tests/complete_headless.lua
 nvim --headless -u NONE --cmd 'set rtp+=./nvim' -l nvim/tests/lsp_headless.lua
 nvim --headless -u NONE --cmd 'set rtp+=./nvim' -l nvim/tests/syntax_headless.lua

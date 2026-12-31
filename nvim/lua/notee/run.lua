@@ -81,7 +81,7 @@ local function output_buf()
   return buf
 end
 
-local function show_output(lines, header_hl)
+function M.show_output(lines, header_hl)
   local buf = output_buf()
   vim.bo[buf].modifiable = true
   vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
@@ -188,7 +188,7 @@ local function handle_result(ctx, command, result)
         vim.list_extend(lines, vim.split(text, "\n", { plain = true }))
       end
     end
-    show_output(lines, "NoteeOutputErr")
+    M.show_output(lines, "NoteeOutputErr")
     error_msg(tr("NoteE: %s 失败（退出码 %s）", "NoteE: %s failed (exit %s)"):format(command, tostring(result.code)))
     return
   end
@@ -237,7 +237,7 @@ local function handle_result(ctx, command, result)
       lines[#lines + 1] = tr("-- quickfix: %d 个错误 · :copen --", "-- quickfix: %d error(s) · :copen --"):format(#items)
     end
   end
-  show_output(lines, ok and "NoteeOutputOk" or "NoteeOutputErr")
+  M.show_output(lines, ok and "NoteeOutputOk" or "NoteeOutputErr")
   if not ok then
     error_msg(tr("NoteE: %s 失败%s", "NoteE: %s failed%s"):format(command, err and err ~= "" and (" · " .. err) or ""))
   end
@@ -288,6 +288,9 @@ local function run_command(ctx, command, extra)
   local ok, err = pcall(vim.system, args, { text = true }, function(result)
     vim.schedule(function()
       handle_result(ctx, command, result)
+      if command == "run" then
+        require("notee.preview").refresh(ctx.buf)
+      end
     end)
   end)
   if not ok then

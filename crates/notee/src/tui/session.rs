@@ -360,6 +360,14 @@ pub fn run(
         &mut session,
         prefs.editor.as_deref(),
         |session, frame| session.render(frame),
+        |session| {
+            matches!(session.active, Active::Vault)
+                && session
+                    .vault
+                    .as_ref()
+                    .and_then(|app| app.reader.as_ref())
+                    .is_some_and(|reader| reader.preview.pending())
+        },
         |session, key| {
             let action = session.handle_key(key);
             // Also discard queued keystrokes on terminals without bracketed paste.

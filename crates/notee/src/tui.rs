@@ -12,6 +12,7 @@ mod agenda;
 mod app;
 mod execution;
 mod picker;
+mod preview;
 mod render;
 mod search;
 mod session;
@@ -46,6 +47,7 @@ fn message_style(theme: crate::settings::Theme, kind: MessageKind) -> Style {
 
 struct ReaderState {
     run: Option<execution::Dialog>,
+    preview: preview::Panel,
     path: PathBuf,
     title: String,
     text: String,
@@ -64,6 +66,7 @@ impl ReaderState {
             title,
             text,
             run: None,
+            preview: preview::Panel::default(),
             occurrences,
             scroll: 0,
             layout: None,
@@ -73,7 +76,9 @@ impl ReaderState {
 
     fn ensure_layout(&mut self, width: usize) {
         if self.layout.as_ref().map(|l| l.width) != Some(width) {
-            self.layout = Some(build_reader_layout(&self.text, width, &self.occurrences));
+            let mut layout = build_reader_layout(&self.text, width, &self.occurrences);
+            self.preview.append(&mut layout);
+            self.layout = Some(layout);
         }
     }
 

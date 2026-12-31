@@ -9,6 +9,7 @@ pub mod link_index;
 pub mod links;
 pub mod markdown;
 pub mod parser;
+pub mod preview;
 pub mod properties;
 pub mod remind;
 pub mod schedule;

@@ -73,7 +73,9 @@ Open [`notee-demo/demo.md`](examples/tasks-en/demo.md).
 @property collection="Tasks" status="todo" priority="3"
 ```
 
-Change `status="todo"` to `status="done"`, save, and run `notee run notee-demo/board.md` again.
+Change `status="todo"` to `status="done"` and save. With a current source build, try `notee preview notee-demo/board.md`. You’ll see the previous result marked “Stale”. The TUI reader and Neovim’s `:NoteePreview` also show the preview. Viewing it never runs Python.
+
+Run `notee run notee-demo/board.md` to recalculate.
 
 ```text
 Open tasks: 1
@@ -211,6 +213,7 @@ notee                         # Open the terminal UI (same as notee tui)
 notee tui [--root DIR]        # Choose a workspace, browse collections, or read notes
 notee quick [--root DIR]      # Write in Neovim, then choose a workspace and collection
 notee run <note.md> [--input KEY=VALUE ...] [--notify]
+notee preview <note.md> [--input KEY=VALUE ... | --cached]
 notee check <note.md>         # Check syntax without running the note
 notee search QUERY... [--regex] [--collection NAME] [--tag TAG] [--property KEY=VALUE]
 notee doctor                  # Check environment, workspaces, links, and schedules (read-only)
@@ -240,13 +243,13 @@ The CLI, settings, and TUI guides are available in English. The remaining detail
 | [docs/roadmap.md](docs/roadmap.md) | Releases, next steps, candidates, and exclusions |
 | [docs/history.md](docs/history.md) | Implementation history, formerly DESIGN §§7.1–7.20 |
 | [docs/testing.md](docs/testing.md) | Test matrix and automated checks |
-| [docs/analysis/reactive-links.md](docs/analysis/reactive-links.md) | Proposed reactive dependencies and wiki links (unscheduled) |
+| [docs/analysis/reactive-links.md](docs/analysis/reactive-links.md) | Result previews and proposed wiki link dependencies |
 | [docs/analysis/candidates.md](docs/analysis/candidates.md) | Other proposals and their implementation and runtime costs (unscheduled) |
 | [docs/analysis/performance.md](docs/analysis/performance.md) | Binary size, memory, and `.state` storage measurements and estimates |
 
 ## Development
 
-Run formatting, linting, workspace tests including JSON contracts, the build, five headless Neovim suites, and installer tests together.
+Run formatting, linting, workspace tests including JSON contracts, the build, six headless Neovim suites, and installer tests together.
 
 ```bash
 ./scripts/check.sh
@@ -261,6 +264,7 @@ cargo test --workspace
 cargo build --workspace
 nvim --headless -u NONE --cmd 'set rtp+=./nvim' -l nvim/tests/headless.lua
 nvim --headless -u NONE --cmd 'set rtp+=./nvim' -l nvim/tests/run_headless.lua
+nvim --headless -u NONE --cmd 'set rtp+=./nvim' -l nvim/tests/preview_headless.lua
 nvim --headless -u NONE --cmd 'set rtp+=./nvim' -l nvim/tests/complete_headless.lua
 nvim --headless -u NONE --cmd 'set rtp+=./nvim' -l nvim/tests/lsp_headless.lua
 nvim --headless -u NONE --cmd 'set rtp+=./nvim' -l nvim/tests/syntax_headless.lua

@@ -4,12 +4,15 @@
 
 ## 当前重点
 
+- **[结果预览](tui.md#结果预览)** 已在源码中实现。CLI、TUI 和 Neovim 可查看上次成功输出、核对参数与查询结果、区分过期与失败。见[实测](analysis/performance.md#结果预览实测)和[双链依赖提案](analysis/reactive-links.md)。
+
 - **[v0.1.0 发布后审查](analysis/review-v0.1.0.md)**：v0.1.1 修复了草稿保护、同名笔记创建、输出路径与定时执行一致性问题，并完成[单库性能复测](analysis/performance.md)。下一步验证 Arch 软件包并提交 AUR。
 
 - **预编译发布**：在 Linux x86_64 仓库根目录运行 `./scripts/package.sh`，从 `target/dist/` 取得安装包和 SHA-256。推送与 Cargo 版本一致的 `v主.次.补丁` 标签会触发[发布工作流](../.github/workflows/release.yml)，通过完整检查、安装和示例测试后创建草稿。人工核对标签、附件和说明，再公开发布。
 
 - **安装脚本**：[安装脚本](../install.sh) 已覆盖用户级/系统级、nvim 插件、systemd 用户服务、桌面菜单项与图标。已在 [KDE 与 GNOME 隔离会话](testing.md#kde-与-gnome-桌面实测)验证菜单项、终端启动、通知投递和用户服务。完整登录后仍需确认 Plasma 通知服务就绪时机与重登录自启动。
 - **用户配置文件 v1**：[全局与工作区配置](settings.md)已接入默认编辑器、执行超时、TUI 键位和配色、定时笔记通知策略及 Python 语言服务开关，与工作区登记表分开。不做内嵌脚本语言、插件系统或事件钩子。
+- **[今日与待办](tui.md#今日与待办)** 按属性列出今天到期、已逾期和未来的任务。
 - **[TUI 结构化搜索](tui.md#按属性搜索)**：`/` 可组合关键词、标签、合集和自定义属性，也可单独筛选。
 - **[阅读器运行](tui.md#运行当前笔记)**：按 `R` 填写参数、确认执行并查看结果。
 - **[其他编辑器兼容](editors.md)**：已用 Helix 和 Emacs Eglot 实测 `notee lsp` 的诊断、补全、悬停和双链跳转。
@@ -46,12 +49,10 @@
 
 ## 以后（候选，未排期）
 
-- 重命名/移动时更新双链（仅作为用户确认的编辑器重构，不后台批改正文）；阅读视图内联渲染 `@query`/`@py` 结果；AI 接入（`notee mcp` 薄层或 `--json` 接口 + `AGENTS.md` 模板）；`notee export --html` 静态导出。
-- **按需渲染缓存**：打开带 `@py` 的笔记时按输入快照读取 `.state/rendered/` 结果；未变则显示上次结果和计算时间，变了标 stale 并手动重跑。不常驻依赖图、不接文件事件，先于推送式响应式评估；见 [analysis/reactive-links.md](analysis/reactive-links.md) §2.4。
-- **推送式响应式上下游联动（门槛后）**：仅当存在一个 `@query`/只读视图/按需缓存都替代不了、且必须提前算完的具体任务时再设计；默认只对显式声明依赖的下游生效，不做通用消息总线，文件事件只作为变更检测，批量外部写入默认不自动执行；见 [analysis/reactive-links.md](analysis/reactive-links.md) §1.2。
-- **双链绑定上下游依赖**：复用 `[[wikilink]]` 与反链索引，被链接笔记为上游、写链接笔记为下游（出链知道依赖谁，反链知道被谁依赖），不新增依赖清单；需划清知识链接与数据依赖的边界、处理循环依赖，并为 `@py` 提供链接上游的只读访问视图。
-- **其他候选方向**：属性驱动的今日/待办视图、LSP 快速修复、标题锚点级依赖；详见 [analysis/candidates.md](analysis/candidates.md)。
-- **响应式上下游联动 + 双链绑定依赖**的详细设计、边界与数据形态见 [analysis/reactive-links.md](analysis/reactive-links.md)。
+- 重命名/移动时更新双链（仅作为用户确认的编辑器重构，不后台批改正文）；AI 接入（`notee mcp` 薄层或 `--json` 接口 + `AGENTS.md` 模板）；`notee export --html` 静态导出。
+- **双链依赖** 拟用 `@depends before = [[基线]]` 把整篇上游笔记交给下游脚本。普通链接只用于导航。上游的脚本不会随之执行。
+- **保存后重算** 优先试验用户主动选择的“保存并刷新”。文件事件只能提示变化，自动执行需要另行验证需求与本机授权，详见[设计草案](analysis/reactive-links.md)第 5 节。
+- **其他候选方向** 包括 LSP 快速修复和标题锚点级依赖，详见[候选分析](analysis/candidates.md)。
 
 ## 更后面
 

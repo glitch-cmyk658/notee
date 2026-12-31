@@ -5,6 +5,7 @@ M.config = {
   bin = "notee",
   timeout = 30,
   output_height = 12,
+  preview = true,
   keymaps = true,
   -- Blink.cmp integration is opt-in: without it NoteE never installs
   -- insert-mode keymaps or opens the menu on its own.
@@ -69,6 +70,7 @@ end
 
 local function define_commands()
   local cmds = {
+    NoteePreview = { "preview", "open", tr("NoteE: 只读查看上次结果", "NoteE: view last result without running") },
     NoteeRun = { "run", "run_current", tr("NoteE: 编译并运行当前笔记", "NoteE: compile and run current note") },
     NoteeCheck = { "run", "check_current", tr("NoteE: 检查当前笔记语法，不运行", "NoteE: syntax-check current note without running") },
     NoteeClear = { "run", "clear", tr("NoteE: 清空输出面板和 quickfix", "NoteE: clear output panel and quickfix") },
@@ -101,6 +103,7 @@ function M.setup(opts)
   vim.g.loaded_notee = 1
 
   local group = vim.api.nvim_create_augroup("Notee", { clear = true })
+  require("notee.preview").setup(group)
   vim.api.nvim_create_autocmd({ "FileType", "BufEnter" }, {
     group = group,
     pattern = { "markdown", "markdown.mdx", "*.md", "*.markdown" },
@@ -213,6 +216,7 @@ function M.attach(buf)
     require("notee.complete").apply_keymaps(buf)
   end
   start_lsp(buf, root)
+  require("notee.preview").refresh(buf)
 end
 
 function M.apply_keymaps(buf)

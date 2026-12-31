@@ -59,6 +59,10 @@ In the collection list, press `A` to open Today. Use `←/→`, `h/l`, `Tab`, or
 - Use `j/k` to select, `Enter` to read, and `e` to edit the source. After changing the status to `done` and exiting the editor, the task disappears from both views. Notes without a status or with another status are not shown. Press `r` to reload after external changes.
 - `Esc` or `q` returns from the reader to the task list; pressing it again returns to the original collection. The view only reads properties: it does not check body checkboxes, and it does not send notifications or run code because of `due`. Reminders and scheduled execution are still controlled by `remind` and `@trigger`.
 
+## Result previews
+
+The reader shows the last successful output and its time below the note. Press `Enter` to jump to it or `r` to verify again. Verification runs in the background without executing Python. Changes to query results or their order show as “Stale”. A failed run shows its error separately from the previous success. To verify required inputs, use [`notee preview --input`](cli.en.md).
+
 ## Run the current note
 
 1. In the reader, press `R` and fill in each `@input` in declaration order. Press Enter to accept a default, or use Backspace to edit and Ctrl+U to clear. Required inputs cannot be empty. Terminals with bracketed paste convert pasted newlines to spaces; pasting does not replace the confirm key. Input values are stored in the workspace's `.state` and run history, so do not enter passwords.
