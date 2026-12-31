@@ -617,6 +617,26 @@ fn vault_cache_reuses_unchanged_notes_and_refreshes_changed_ones() {
         serde_json::from_str(&fs::read_to_string(&cache_path).unwrap()).unwrap();
     assert_eq!(repaired["version"], 3);
 
+    // A scan with a cache hit, a changed invalid note, and a new note must
+    // evict the obsolete entry while retaining the other records and stamps.
+    write(&root.join("b.md"), "# B\n");
+    Vault::load(root).unwrap();
+    write(&note, "@bad directive\n");
+    write(&root.join("c.md"), "# C\n");
+    let mixed = Vault::load(root).unwrap();
+    assert_eq!(mixed.warnings().len(), 1);
+    let cached: serde_json::Value =
+        serde_json::from_slice(&fs::read(&cache_path).unwrap()).unwrap();
+    let entries = cached["notes"].as_array().unwrap();
+    assert_eq!(entries.len(), 2);
+    for (entry, name) in entries.iter().zip(["b.md", "c.md"]) {
+        assert_eq!(entry["rel_path"], name);
+        assert!(entry.get("abs_path").is_none());
+        assert!(entry.get("mtime_ms").is_none());
+        assert!(entry["mtime_ns"].is_u64());
+        fs::remove_file(root.join(name)).unwrap();
+    }
+
     // Deleted files disappear and stale entries are pruned.
     fs::remove_file(&note).unwrap();
     assert!(Vault::load(root).unwrap().notes().is_empty());
@@ -1723,4 +1743,64 @@ fn explicit_execution_language_stays_with_the_error() {
         assert!(std::error::Error::source(&chinese).is_some());
         assert!(std::error::Error::source(&english).is_some());
     }
+}
+
+#[test]
+fn scheduled_run_skips_note_replaced_after_scan() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    write(
+        &root.join("a.md"),
+        r##"# First
+@trigger cron="* * * * *"
+@py
+from pathlib import Path
+Path("b.md").write_text("# Manual only\n@py\nprint(42)\n@end\n")
+@end
+"##,
+    );
+    write(
+        &root.join("b.md"),
+        "# Second\n@trigger cron=\"* * * * *\"\n",
+    );
+    let report = run_due(root, now_ms(), &schedule_opts()).unwrap();
+    assert_eq!(report.fired.len(), 2);
+    assert!(report.fired[0].report.as_ref().unwrap().ok);
+    assert!(report.fired[1].error.is_some());
+    assert!(!root.join(".state/b.md.json").exists());
+    assert_eq!(read_history(root).unwrap().len(), 1);
+    assert!(list_triggers(root, now_ms())
+        .unwrap()
+        .triggers
+        .iter()
+        .all(|t| t.note != "b.md"));
+}
+
+#[cfg(unix)]
+#[test]
+fn output_preserves_source_through_directory_alias() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let note = root.join("note.md");
+    std::os::unix::fs::symlink(root, root.join("alias")).unwrap();
+    let source = "# Source\n@output alias/note.md\n";
+    write(&note, source);
+    let result = run_note(&note, &run_opts(root, 10.0, &[]));
+    assert_eq!(fs::read_to_string(&note).unwrap(), source);
+    assert!(result.unwrap_err().to_string().contains("overwrite"));
+}
+
+#[cfg(unix)]
+#[test]
+fn output_rechecks_parent_after_execution_and_records_failure() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let note = root.join("note.md");
+    let source = "# Source\n@output out/note.md\n@py\nimport os\nos.symlink('.', 'out')\n@end\n";
+    write(&note, source);
+    let result = run_note(&note, &run_opts(root, 10.0, &[])).unwrap();
+    assert_eq!(fs::read_to_string(&note).unwrap(), source);
+    assert_eq!(result.status, RunStatus::Error);
+    assert!(!result.output_written);
+    assert_eq!(read_history(root).unwrap()[0].status, "error");
 }

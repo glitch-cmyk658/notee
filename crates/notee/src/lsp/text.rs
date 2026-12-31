@@ -40,11 +40,15 @@ pub(super) fn position_params(params: &Value) -> Option<(String, u32, u32)> {
 /// Convert all parser errors for a note into LSP diagnostics (whole-line ranges).
 pub(super) fn diagnostics_for(text: &str) -> Vec<Value> {
     let mut errors = parse_note_errors_in(text, crate::language::current());
+    if errors.is_empty() {
+        return Vec::new();
+    }
     errors.sort_by_key(|error| error.line);
+    let lines: Vec<_> = text.lines().collect();
     errors
         .into_iter()
         .filter_map(|error| {
-            let line_text = text.lines().nth(error.line.checked_sub(1)?)?;
+            let line_text = lines.get(error.line.checked_sub(1)?)?;
             let end = utf16_len(line_text);
             Some(json!({
                 "range": {

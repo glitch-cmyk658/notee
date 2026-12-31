@@ -192,6 +192,16 @@ check(
 vim.cmd("edit " .. vim.fn.fnameescape(alpha))
 buf = current_buf()
 set_cursor_on("[[missing]]", 4)
+-- A second editor can finish creating the file while the picker is open.
+vim.ui.select = function(items, _, on_choice)
+    vim.fn.writefile({ "# Other editor" }, root .. "/missing.md")
+    on_choice(items[1], 1)
+end
+check(links.create_from_cursor(buf) == true, "concurrent creation handled")
+check(vim.fn.readfile(root .. "/missing.md")[1] == "# Other editor", "preserve concurrent note")
+check(current_buf() == buf, "do not jump after failed creation")
+vim.fn.delete(root .. "/missing.md")
+links.invalidate()
 local select_calls = {}
 vim.ui.select = function(items, opts, on_choice)
     table.insert(select_calls, { items = items, prompt = opts and opts.prompt })

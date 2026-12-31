@@ -4,6 +4,8 @@
 
 ## 当前重点
 
+- **[v0.1.0 发布后审查](analysis/review-v0.1.0.md)**：开发版已修复草稿保护、同名笔记创建、输出路径与定时执行一致性问题，并完成[单库性能复测](analysis/performance.md)。优先验证维护版本，再评估 AUR 提交。
+
 - **预编译发布**：在 Linux x86_64 仓库根目录运行 `./scripts/package.sh`，从 `target/dist/` 取得安装包和 SHA-256。推送与 Cargo 版本一致的 `v主.次.补丁` 标签会触发[发布工作流](../.github/workflows/release.yml)，通过完整检查、安装和示例测试后创建草稿。人工核对标签、附件和说明，再公开发布。
 
 - **安装脚本**：[安装脚本](../install.sh) 已覆盖用户级/系统级、nvim 插件、systemd 用户服务、桌面菜单项与图标。已在 [KDE 与 GNOME 隔离会话](testing.md#kde-与-gnome-桌面实测)验证菜单项、终端启动、通知投递和用户服务。完整登录后仍需确认 Plasma 通知服务就绪时机与重登录自启动。

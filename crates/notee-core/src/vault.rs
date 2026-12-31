@@ -1,6 +1,7 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
@@ -29,8 +30,10 @@ pub struct QueryResultNote {
     pub path: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NoteRecord {
+    // Derived from the current vault root and file stamp on cache hits.
+    #[serde(skip)]
     pub abs_path: PathBuf,
     pub rel_path: PathBuf,
     pub title: String,
@@ -38,6 +41,7 @@ pub struct NoteRecord {
     pub collection: Option<String>,
     pub tags: Vec<String>,
     pub properties: BTreeMap<String, String>,
+    #[serde(skip)]
     pub mtime_ms: u128,
     pub triggers: Vec<Trigger>,
     pub required_inputs: Vec<String>,
@@ -64,42 +68,19 @@ struct FileStamp {
     ctime_ns: u64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-struct CachedNote {
-    rel_path: String,
-    size: u64,
-    mtime_ns: u64,
-    ctime_ns: u64,
-    title: String,
-    text: String,
-    collection: Option<String>,
-    tags: Vec<String>,
-    properties: BTreeMap<String, String>,
-    triggers: Vec<Trigger>,
-    required_inputs: Vec<String>,
+// Read owned records and serialize borrowed ones with the same v3 layout.
+#[derive(Serialize, Deserialize)]
+struct CachedNote<N> {
+    #[serde(flatten)]
+    stamp: FileStamp,
+    #[serde(flatten)]
+    note: N,
 }
 
-impl CachedNote {
-    fn record(&self, abs_path: PathBuf) -> NoteRecord {
-        NoteRecord {
-            abs_path,
-            rel_path: PathBuf::from(&self.rel_path),
-            title: self.title.clone(),
-            text: self.text.clone(),
-            collection: self.collection.clone(),
-            tags: self.tags.clone(),
-            properties: self.properties.clone(),
-            mtime_ms: u128::from(self.mtime_ns / 1_000_000),
-            triggers: self.triggers.clone(),
-            required_inputs: self.required_inputs.clone(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct IndexCache {
+#[derive(Serialize, Deserialize)]
+struct IndexCache<N = NoteRecord> {
     version: u32,
-    notes: Vec<CachedNote>,
+    notes: Vec<CachedNote<N>>,
 }
 
 fn record_from_doc(
@@ -185,39 +166,33 @@ impl Vault {
         } else {
             None
         };
-        let mut cache: HashMap<String, CachedNote> = old
-            .as_ref()
-            .map(|cache| {
-                cache
-                    .notes
-                    .iter()
-                    .cloned()
-                    .map(|entry| (entry.rel_path.clone(), entry))
-                    .collect()
-            })
-            .unwrap_or_default();
         let mut dirty = old.is_none();
+        let mut cache: HashMap<_, _> = old
+            .into_iter()
+            .flat_map(|cache| cache.notes)
+            .map(|entry| (entry.note.rel_path.clone(), entry))
+            .collect();
         let mut notes = Vec::with_capacity(files.len());
-        let mut fresh = Vec::new();
+        let mut stamps = Vec::new();
         let mut warnings = Vec::new();
 
         for file in files {
             let stamp = file_stamp(&file.abs_path);
-            let key = file.rel_path.to_str().map(str::to_owned);
-            let cached = match (&key, &stamp) {
-                (Some(key), Some(stamp)) => cache.remove(key).filter(|entry| {
-                    entry.size == stamp.size
-                        && entry.mtime_ns == stamp.mtime_ns
-                        && entry.ctime_ns == stamp.ctime_ns
-                }),
-                _ => None,
-            };
-            if let Some(entry) = cached {
-                notes.push(entry.record(file.abs_path));
-                fresh.push(entry);
-                continue;
+            let mtime_ms = stamp
+                .as_ref()
+                .map_or(0, |stamp| u128::from(stamp.mtime_ns / 1_000_000));
+            if let Some(entry) = cache.remove(&file.rel_path) {
+                if Some(&entry.stamp) == stamp.as_ref() {
+                    let mut note = entry.note;
+                    note.abs_path = file.abs_path;
+                    note.mtime_ms = mtime_ms;
+                    stamps.push((notes.len(), entry.stamp));
+                    notes.push(note);
+                    continue;
+                }
+                // Even a failed parse must evict the obsolete record.
+                dirty = true;
             }
-            dirty = true;
             let text = match fs::read_to_string(&file.abs_path) {
                 Ok(text) => text,
                 Err(source) => {
@@ -244,36 +219,33 @@ impl Vault {
                     continue;
                 }
             };
-            let mtime = stamp
-                .as_ref()
-                .map_or(0, |stamp| u128::from(stamp.mtime_ns / 1_000_000));
-            let record = record_from_doc(file.abs_path.clone(), file.rel_path, text, doc, mtime);
-            if let (true, Some(key), Some(stamp)) = (use_cache, key, stamp) {
-                fresh.push(CachedNote {
-                    rel_path: key,
-                    size: stamp.size,
-                    mtime_ns: stamp.mtime_ns,
-                    ctime_ns: stamp.ctime_ns,
-                    title: record.title.clone(),
-                    text: record.text.clone(),
-                    collection: record.collection.clone(),
-                    tags: record.tags.clone(),
-                    properties: record.properties.clone(),
-                    triggers: record.triggers.clone(),
-                    required_inputs: record.required_inputs.clone(),
-                });
+            if use_cache && file.rel_path.to_str().is_some() {
+                if let Some(stamp) = stamp {
+                    stamps.push((notes.len(), stamp));
+                }
             }
-            notes.push(record);
-        }
-        if !cache.is_empty() {
             dirty = true;
+            notes.push(record_from_doc(
+                file.abs_path,
+                file.rel_path,
+                text,
+                doc,
+                mtime_ms,
+            ));
         }
-        if use_cache && dirty {
-            let cache = IndexCache {
+        if use_cache && (dirty || !cache.is_empty()) {
+            drop(cache);
+            let fresh = IndexCache {
                 version: INDEX_CACHE_VERSION,
-                notes: fresh,
+                notes: stamps
+                    .into_iter()
+                    .map(|(index, stamp)| CachedNote {
+                        stamp,
+                        note: &notes[index],
+                    })
+                    .collect(),
             };
-            let _ = save_index_cache(&root_abs, &cache);
+            let _ = save_index_cache(&root_abs, &fresh);
         }
         Ok(Self::from_notes_with_warnings(
             root_abs,
@@ -316,36 +288,38 @@ impl Vault {
         }
     }
 
-    /// Replace (or add) one note from editor text without touching the on-disk
-    /// cache. Used for live nvim buffers that contain unsaved changes.
-    pub(crate) fn with_overlay(&self, abs_path: &Path, text: &str) -> Self {
-        let doc = parse_note_lenient(text);
-        let rel_path = abs_path
-            .strip_prefix(&self.root)
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|_| abs_path.to_path_buf());
-        let mut notes = self.notes.clone();
-        let mtime = self.note(abs_path).map_or(0, |note| note.mtime_ms);
-        let record = record_from_doc(
-            abs_path.to_path_buf(),
-            rel_path,
-            text.to_string(),
-            doc,
-            mtime,
-        );
-        match notes.iter_mut().find(|note| note.abs_path == abs_path) {
-            Some(existing) => *existing = record,
-            None => {
-                notes.push(record);
-                notes.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+    /// Apply editor buffers in memory, rebuilding the lookup maps just once.
+    pub(crate) fn with_overlays(mut self, overlays: Vec<(PathBuf, &str)>) -> Self {
+        if overlays.is_empty() {
+            return self;
+        }
+        let original_len = self.notes.len();
+        for (path, text) in overlays {
+            let rel_path = path
+                .strip_prefix(&self.root)
+                .expect("resolved overlay path")
+                .to_owned();
+            let index = self.by_path.get(&path).copied();
+            let mtime = index.map_or(0, |i| self.notes[i].mtime_ms);
+            let record = record_from_doc(
+                path,
+                rel_path,
+                text.to_owned(),
+                parse_note_lenient(text),
+                mtime,
+            );
+            if let Some(i) = index {
+                self.notes[i] = record;
+            } else {
+                self.by_path
+                    .insert(record.abs_path.clone(), self.notes.len());
+                self.notes.push(record);
             }
         }
-        Self::from_notes_with_warnings(
-            self.root.clone(),
-            notes,
-            self.warnings.clone(),
-            self.property_orders.clone(),
-        )
+        if self.notes.len() != original_len {
+            self.notes.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+        }
+        Self::from_notes_with_warnings(self.root, self.notes, self.warnings, self.property_orders)
     }
 
     pub fn root(&self) -> &Path {
@@ -436,18 +410,13 @@ fn load_index_cache(root: &Path) -> Option<IndexCache> {
     (cache.version == INDEX_CACHE_VERSION).then_some(cache)
 }
 
-fn save_index_cache(root: &Path, cache: &IndexCache) -> Result<(), NoteeError> {
-    let path = index_cache_path(root);
-    let mut bytes = serde_json::to_vec(cache).map_err(|e| {
-        NoteeError::Invalid(localized!(
-            diagnostics(Language::English),
-            "序列化笔记库索引失败：{e}",
-            "failed to serialize vault index: {e}"
-        ))
-    })?;
-    bytes.push(b'\n');
-    crate::exec::atomic_write(&path, &bytes)
-        .map_err(|source| NoteeError::io(path.display(), source))
+fn save_index_cache(root: &Path, cache: &IndexCache<&NoteRecord>) -> std::io::Result<()> {
+    crate::exec::atomic_write_with(&index_cache_path(root), |file| {
+        let mut writer = BufWriter::new(file);
+        serde_json::to_writer(&mut writer, cache)?;
+        writer.write_all(b"\n")?;
+        writer.flush()
+    })
 }
 
 fn file_stamp(path: &Path) -> Option<FileStamp> {

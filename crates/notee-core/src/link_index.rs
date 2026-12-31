@@ -136,7 +136,7 @@ impl LinkIndex {
     /// (unsaved changes). The override is in-memory only and never touches the
     /// on-disk vault cache.
     pub fn build_with_overlay(root: &Path, note: &Path, text: &str) -> Result<Self, NoteeError> {
-        Self::build_with_overlays(root, &[(note.to_path_buf(), text.to_string())])
+        Self::build_with_buffers(root, [(note, text)])
     }
 
     /// Build the index with several notes' text overridden by editor buffers
@@ -146,13 +146,25 @@ impl LinkIndex {
         root: &Path,
         notes: &[(PathBuf, String)],
     ) -> Result<Self, NoteeError> {
-        let mut vault = Vault::load(root)?;
-        let root_abs = vault.root().to_path_buf();
-        for (note, text) in notes {
-            let abs_path = resolve_overlay_path(&root_abs, note)?;
-            vault = vault.with_overlay(&abs_path, text);
-        }
-        Ok(Self::from_vault(&vault))
+        Self::build_with_buffers(
+            root,
+            notes
+                .iter()
+                .map(|(path, text)| (path.as_path(), text.as_str())),
+        )
+    }
+
+    /// Borrow open editor buffers while building a single in-memory index.
+    pub fn build_with_buffers<'a>(
+        root: &Path,
+        buffers: impl IntoIterator<Item = (&'a Path, &'a str)>,
+    ) -> Result<Self, NoteeError> {
+        let vault = Vault::load(root)?;
+        let overlays = buffers
+            .into_iter()
+            .map(|(note, text)| Ok((resolve_overlay_path(vault.root(), note)?, text)))
+            .collect::<Result<Vec<_>, NoteeError>>()?;
+        Ok(Self::from_vault(&vault.with_overlays(overlays)))
     }
 
     pub fn from_vault(vault: &Vault) -> Self {

@@ -1,4 +1,5 @@
 use std::fs;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use notee_core::NoteeError;
@@ -38,15 +39,33 @@ pub fn sanitize_stem(title: &str) -> String {
     }
 }
 
-pub fn unique_note_path(root: &Path, stem: &str) -> PathBuf {
-    let first = root.join(format!("{stem}.md"));
-    if !first.exists() {
-        return first;
+/// Publish the complete note without replacing a name won by another editor.
+pub fn write_new_note(root: &Path, stem: &str, content: &str) -> Result<PathBuf, NoteeError> {
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(fs::Permissions::from_mode(0o666));
     }
-    (2u32..)
-        .map(|n| root.join(format!("{stem}-{n}.md")))
-        .find(|path| !path.exists())
-        .expect("an unused filename exists")
+    let mut temp = builder
+        .tempfile_in(root)
+        .map_err(|source| NoteeError::io(root.display(), source))?;
+    temp.write_all(content.as_bytes())
+        .map_err(|source| NoteeError::io(root.display(), source))?;
+    for n in 1u64.. {
+        let name = if n == 1 {
+            format!("{stem}.md")
+        } else {
+            format!("{stem}-{n}.md")
+        };
+        let path = root.join(name);
+        match temp.persist_noclobber(&path) {
+            Ok(_) => return Ok(path),
+            Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => temp = error.file,
+            Err(error) => return Err(NoteeError::io(path.display(), error.error)),
+        }
+    }
+    unreachable!("exhausted all note filenames")
 }
 
 /// Create a new note from a title, optionally filing it into a collection.
@@ -64,7 +83,6 @@ pub fn create_note(
                 .to_string(),
         ));
     }
-    let path = unique_note_path(root, &sanitize_stem(title));
     let mut content = String::new();
     if let Some(collection) = collection.map(str::trim).filter(|value| !value.is_empty()) {
         content.push_str(&format!(
@@ -73,14 +91,38 @@ pub fn create_note(
         ));
     }
     content.push_str(&format!("# {title}\n"));
-    fs::write(&path, content)
-        .map_err(|source| NoteeError::io(path.display().to_string(), source))?;
-    Ok(path)
+    write_new_note(root, &sanitize_stem(title), &content)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn concurrent_writers_keep_each_note_and_skip_occupied_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::os::unix::fs::symlink("absent", root.join("same.md")).unwrap();
+        let start = std::sync::Barrier::new(8);
+        std::thread::scope(|scope| {
+            let start = &start;
+            let handles: Vec<_> = (0..8)
+                .map(|i| {
+                    scope.spawn(move || {
+                        start.wait();
+                        write_new_note(root, "same", &i.to_string()).unwrap()
+                    })
+                })
+                .collect();
+            let paths: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+            for (i, path) in paths.iter().enumerate() {
+                assert_eq!(fs::read_to_string(path).unwrap(), i.to_string());
+            }
+        });
+        assert!(!root.join("absent").exists());
+        assert!(root.join("same-9.md").exists());
+    }
 
     #[test]
     fn creates_note_with_collection_and_unique_names() {

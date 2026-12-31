@@ -21,8 +21,8 @@ pub use process::{find_in_path, python_lsp_command, PY_LSP_ENV};
 pub use server::{PyEvent, PyServer};
 #[allow(unused_imports)]
 pub use translate::{
-    translate_completion, translate_definition, translate_diagnostics, translate_hover,
-    translate_resolved_item,
+    completion_for_python, translate_completion, translate_definition, translate_diagnostics,
+    translate_hover, translate_resolved_item,
 };
 #[allow(unused_imports)]
 pub use virtual_doc::{build_virtual, VirtualDoc};

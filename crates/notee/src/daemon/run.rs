@@ -5,8 +5,8 @@ use std::thread;
 use std::time::Duration;
 
 use notee_core::{
-    format_local_ms, list_triggers, minute_of_ms, now_ms, run_due, run_due_since, NoteeError,
-    ScheduleOptions, TickReport, TriggerRun,
+    format_local_ms, minute_of_ms, now_ms, run_due, run_due_since, NoteeError, ScheduleOptions,
+    TickReport, TriggerRun,
 };
 use serde_json::{json, Value};
 
@@ -40,6 +40,7 @@ enum VaultTick {
         tick_now: u64,
         notifications: Notifications,
         result: Result<TickReport, NoteeError>,
+        lock: crate::workspace::FileLock,
     },
 }
 
@@ -56,6 +57,7 @@ fn handle_vault_done(
         tick_now,
         notifications,
         result,
+        lock: _lock, // Keep the per-vault lock through the final heartbeat.
     } = done;
     in_flight.remove(&root);
     match result {
@@ -104,6 +106,30 @@ fn handle_vault_done(
         );
         emit_warning(json_mode, &message, seen_warnings);
     }
+}
+
+fn print_watched_roots(roots: &[PathBuf]) {
+    println!(
+        "{}",
+        message!(
+            "notee daemon: 现在监听 {} 个工作区",
+            "notee daemon: watching {} workspaces",
+            roots.len()
+        )
+    );
+    for root in roots {
+        println!("  {}", shorten_home(root));
+    }
+}
+
+fn previous_evaluation(root: &Path, local: Option<u64>, now: u64) -> u64 {
+    let disk = read_heartbeat_at(&heartbeat_path(root)).map(|beat| beat.evaluated_ms);
+    local
+        .into_iter()
+        .chain(disk)
+        .filter(|&time| time <= now)
+        .max()
+        .unwrap_or(0)
 }
 
 pub fn run_daemon(
@@ -256,51 +282,12 @@ pub fn run_daemon(
             );
         }
     } else {
-        let mut total = 0usize;
-        let multi = watched_roots.len() != 1;
-        for root in &watched_roots {
-            let list = match list_triggers(root, now_ms()) {
-                Ok(list) => list,
-                Err(error) => {
-                    let message = prefixed_warning(root, &error.to_string(), multi);
-                    emit_warning(json_mode, &message, &mut seen_warnings);
-                    continue;
-                }
-            };
-            total += list.triggers.len();
-            for warning in &list.warnings {
-                let message = prefixed_warning(root, warning, multi);
-                emit_warning(json_mode, &message, &mut seen_warnings);
-            }
-        }
-        match &fixed {
-            Some(root) => println!(
-                "notee daemon: watching {} @trigger(s) in {}",
-                total,
-                root.display()
-            ),
-            None => {
-                println!(
-                    "notee daemon: watching {} @trigger(s) in {} workspace(s)",
-                    total,
-                    watched_roots.len()
-                );
-                for root in &watched_roots {
-                    println!("  {}", shorten_home(root));
-                }
-            }
-        }
+        // Let the first tick scan each vault once. A synchronous trigger
+        // count here would delay reminders and all other vaults at startup.
+        print_watched_roots(&watched_roots);
     }
 
     let mut last_evaluated: HashMap<PathBuf, u64> = HashMap::new();
-    let startup_now = now_ms();
-    for root in &watched_roots {
-        if let Some(beat) = read_heartbeat_at(&heartbeat_path(root)) {
-            if beat.evaluated_ms > 0 && beat.evaluated_ms <= startup_now {
-                last_evaluated.insert(root.clone(), beat.evaluated_ms);
-            }
-        }
-    }
     let mut last_minute: Option<i64> = None;
     let (tick_tx, tick_rx) = mpsc::channel::<VaultTick>();
     let mut in_flight: BTreeSet<PathBuf> = BTreeSet::new();
@@ -352,17 +339,7 @@ pub fn run_daemon(
                         })
                     );
                 } else {
-                    println!(
-                        "{}",
-                        message!(
-                            "notee daemon: 现在监听 {} 个工作区",
-                            "notee daemon: watching {} workspaces",
-                            watched_roots.len()
-                        )
-                    );
-                    for root in &watched_roots {
-                        println!("  {}", shorten_home(root));
-                    }
+                    print_watched_roots(&watched_roots);
                 }
             }
             last_evaluated.retain(|root, _| scope.roots.contains(root));
@@ -387,7 +364,11 @@ pub fn run_daemon(
                     }
                     continue;
                 };
-                let evaluated_ms = last_evaluated.get(root).copied().unwrap_or(0);
+                // Another process may have finished a tick while we were
+                // waiting. Read its progress only after acquiring the lock.
+                let evaluated_ms =
+                    previous_evaluation(root, last_evaluated.get(root).copied(), now);
+                last_evaluated.insert(root.clone(), evaluated_ms);
                 if let Err(error) =
                     write_heartbeat_at(&heartbeat_path(root), &heartbeat_for(now, evaluated_ms))
                 {
@@ -398,11 +379,11 @@ pub fn run_daemon(
                     );
                     emit_warning(json_mode, &message, &mut seen_warnings);
                 }
-                let since_ms = last_evaluated
-                    .get(root)
-                    .copied()
-                    .filter(|since| *since <= now)
-                    .unwrap_or_else(|| now.saturating_sub(60_000));
+                let since_ms = if evaluated_ms == 0 {
+                    now.saturating_sub(60_000)
+                } else {
+                    evaluated_ms
+                };
                 let thread_root = root.clone();
                 let python = python.to_string();
                 let tx = tick_tx.clone();
@@ -410,7 +391,6 @@ pub fn run_daemon(
                 // Run each vault on its own thread so a slow note in one
                 // workspace does not delay other workspaces or reminders.
                 thread::spawn(move || {
-                    let _lock = lock;
                     let result = timeouts.for_root(&thread_root).and_then(|timeout| {
                         run_due_since(
                             &thread_root,
@@ -425,6 +405,7 @@ pub fn run_daemon(
                         tick_now: now,
                         notifications,
                         result,
+                        lock,
                     });
                 });
             }
@@ -519,5 +500,22 @@ fn print_fired_human(run: &TriggerRun, root: &Path, show_root: bool) {
                 )
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn handoff_uses_latest_completed_tick_and_ignores_future_times() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let path = heartbeat_path(root);
+        write_heartbeat_at(&path, &heartbeat_for(950, 900)).unwrap();
+        assert_eq!(previous_evaluation(root, Some(500), 1000), 900);
+        assert_eq!(previous_evaluation(root, Some(920), 1000), 920);
+        assert_eq!(previous_evaluation(root, Some(500), 800), 500);
+        assert_eq!(previous_evaluation(root, None, 800), 0);
     }
 }

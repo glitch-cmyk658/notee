@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -117,7 +117,7 @@ pub fn append_history(root: &Path, entry: &HistoryEntry) -> Result<(), NoteeErro
     })?;
     line.push('\n');
     let mut options = OpenOptions::new();
-    options.create(true).append(true);
+    options.create(true).read(true).append(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -126,45 +126,69 @@ pub fn append_history(root: &Path, entry: &HistoryEntry) -> Result<(), NoteeErro
     let mut file = options
         .open(&path)
         .map_err(|source| NoteeError::io(path.display().to_string(), source))?;
-    file.write_all(line.as_bytes())
-        .and_then(|_| file.flush())
-        .map_err(|source| NoteeError::io(path.display().to_string(), source))?;
+    append_line(&mut file, line.as_bytes())
+        .map_err(|source| NoteeError::io(path.display(), source))?;
     trim_history(&path)
+}
+
+fn append_line(file: &mut fs::File, line: &[u8]) -> std::io::Result<()> {
+    // Keep a truncated final record separate from the next successful run.
+    if file.metadata()?.len() > 0 {
+        let mut last = [0];
+        file.seek(SeekFrom::End(-1))?;
+        file.read_exact(&mut last)?;
+        if last[0] != b'\n' {
+            file.write_all(b"\n")?;
+        }
+    }
+    file.write_all(line)?;
+    file.flush()
 }
 
 /// Read every valid history entry in chronological (append) order. Malformed
 /// lines are skipped because the history log is derived data.
 pub fn read_history(root: &Path) -> Result<Vec<HistoryEntry>, NoteeError> {
     let path = history_path(root);
-    let text = match fs::read_to_string(&path) {
-        Ok(text) => text,
+    let bytes = match fs::read(&path) {
+        Ok(bytes) => bytes,
         Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(source) => return Err(NoteeError::io(path.display().to_string(), source)),
     };
-    let entries = text
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .filter_map(|line| serde_json::from_str::<HistoryEntry>(line).ok())
-        .collect();
-    Ok(entries)
+    Ok(bytes
+        .split(|&b| b == b'\n')
+        .filter_map(|line| serde_json::from_slice::<HistoryEntry>(line).ok())
+        .collect())
 }
 
 fn trim_history(path: &Path) -> Result<(), NoteeError> {
-    let text = fs::read_to_string(path)
-        .map_err(|source| NoteeError::io(path.display().to_string(), source))?;
-    let valid: Vec<&str> = text
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .filter(|line| serde_json::from_str::<HistoryEntry>(line).is_ok())
-        .collect();
-    if valid.len() <= HISTORY_MAX_ENTRIES + HISTORY_TRIM_SLACK {
+    let bytes = fs::read(path).map_err(|source| NoteeError::io(path.display(), source))?;
+    let threshold = HISTORY_MAX_ENTRIES + HISTORY_TRIM_SLACK;
+    // Appends end in a newline. Skip parsing when even the raw line count
+    // cannot exceed the threshold.
+    if bytes
+        .iter()
+        .filter(|&&b| b == b'\n')
+        .nth(threshold)
+        .is_none()
+    {
         return Ok(());
     }
-    let keep = &valid[valid.len() - HISTORY_MAX_ENTRIES..];
-    let mut body = keep.join("\n");
-    body.push('\n');
-    crate::exec::atomic_write(path, body.as_bytes())
-        .map_err(|source| NoteeError::io(path.display().to_string(), source))
+    let valid: Vec<_> = bytes
+        .split(|&b| b == b'\n')
+        .filter(|line| serde_json::from_slice::<HistoryEntry>(line).is_ok())
+        .collect();
+    if valid.len() <= threshold {
+        return Ok(());
+    }
+    crate::exec::atomic_write_with(path, |file| {
+        let mut writer = BufWriter::new(file);
+        for line in &valid[valid.len() - HISTORY_MAX_ENTRIES..] {
+            writer.write_all(line)?;
+            writer.write_all(b"\n")?;
+        }
+        writer.flush()
+    })
+    .map_err(|source| NoteeError::io(path.display(), source))
 }
 
 #[cfg(test)]
@@ -243,6 +267,27 @@ mod tests {
         rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
         handle.join().unwrap();
         assert_eq!(read_history(&root).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn append_recovers_after_a_truncated_or_unterminated_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let path = history_path(root);
+        fs::create_dir(root.join(".state")).unwrap();
+        fs::write(&path, serde_json::to_vec(&entry(1)).unwrap()).unwrap();
+        append_history(root, &entry(2)).unwrap();
+        OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(b"{\"stdout\":\"\xe4\xb8")
+            .unwrap();
+        append_history(root, &entry(3)).unwrap();
+        assert_eq!(
+            read_history(root).unwrap(),
+            vec![entry(1), entry(2), entry(3)]
+        );
     }
 
     #[test]

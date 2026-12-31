@@ -2,11 +2,36 @@ use serde_json::{json, Value};
 
 use super::map::DocMap;
 
-fn map_text_edit(edit: &Value, map: &DocMap) -> Option<Value> {
-    let range = edit.get("range")?;
-    let mapped = map.map_range(range)?;
+// Unlike display ranges, edits must never be clamped into a document or
+// cross Markdown between two @py blocks. Resolve requests travel in the
+// opposite direction and need their original virtual coordinates back.
+#[derive(Clone, Copy)]
+enum Direction {
+    ToNote,
+    ToPython,
+}
+
+fn map_text_edit(edit: &Value, map: &DocMap, direction: Direction) -> Option<Value> {
     let mut out = edit.clone();
-    out["range"] = mapped;
+    let range = out.get_mut("range")?;
+    let mut convert = |key: &str| {
+        let line = range.get_mut(key)?.get_mut("line")?;
+        let original = u32::try_from(line.as_u64()?).ok()?;
+        let (note, mapped) = match direction {
+            Direction::ToNote => {
+                let note = original.checked_sub(map.header_lines)?;
+                (note, note)
+            }
+            Direction::ToPython => (original, original.checked_add(map.header_lines)?),
+        };
+        *line = json!(mapped);
+        Some(note)
+    };
+    let start = convert("start")?;
+    let end = convert("end")?;
+    if end < start || end >= map.line_count || !(start..=end).all(|line| map.code_line(line)) {
+        return None;
+    }
     Some(out)
 }
 
@@ -111,19 +136,23 @@ pub fn translate_definition(result: Value, map: &DocMap) -> Value {
     }
 }
 
-fn translate_completion_item(item: &Value, map: &DocMap) -> Option<Value> {
+fn translate_completion_item(item: &Value, map: &DocMap, direction: Direction) -> Option<Value> {
     let mut out = item.clone();
     if let Some(edit) = item.get("textEdit") {
-        out["textEdit"] = map_text_edit(edit, map)?;
+        out["textEdit"] = map_text_edit(edit, map, direction)?;
     }
     if let Some(edits) = item.get("additionalTextEdits").and_then(Value::as_array) {
         let mapped: Vec<Value> = edits
             .iter()
-            .map(|edit| map_text_edit(edit, map))
+            .map(|edit| map_text_edit(edit, map, direction))
             .collect::<Option<Vec<_>>>()?;
         out["additionalTextEdits"] = Value::Array(mapped);
     }
     Some(out)
+}
+
+pub fn completion_for_python(item: &Value, map: &DocMap) -> Option<Value> {
+    translate_completion_item(item, map, Direction::ToPython)
 }
 
 pub fn translate_completion(result: Value, map: &DocMap) -> Value {
@@ -131,14 +160,14 @@ pub fn translate_completion(result: Value, map: &DocMap) -> Value {
         Value::Array(items) => Value::Array(
             items
                 .iter()
-                .filter_map(|item| translate_completion_item(item, map))
+                .filter_map(|item| translate_completion_item(item, map, Direction::ToNote))
                 .collect(),
         ),
         Value::Object(mut object) => {
             if let Some(items) = object.get("items").and_then(Value::as_array).cloned() {
                 let mapped = items
                     .iter()
-                    .filter_map(|item| translate_completion_item(item, map))
+                    .filter_map(|item| translate_completion_item(item, map, Direction::ToNote))
                     .collect();
                 object.insert("items".to_string(), Value::Array(mapped));
             }
@@ -150,7 +179,7 @@ pub fn translate_completion(result: Value, map: &DocMap) -> Value {
 
 pub fn translate_resolved_item(mut item: Value, map: &DocMap) -> Value {
     if let Some(edit) = item.get("textEdit").cloned() {
-        match map_text_edit(&edit, map) {
+        match map_text_edit(&edit, map, Direction::ToNote) {
             Some(mapped) => item["textEdit"] = mapped,
             None => {
                 if let Some(object) = item.as_object_mut() {
@@ -166,7 +195,7 @@ pub fn translate_resolved_item(mut item: Value, map: &DocMap) -> Value {
     {
         let mapped: Vec<Value> = edits
             .iter()
-            .filter_map(|edit| map_text_edit(edit, map))
+            .filter_map(|edit| map_text_edit(edit, map, Direction::ToNote))
             .collect();
         if mapped.is_empty() {
             if let Some(object) = item.as_object_mut() {

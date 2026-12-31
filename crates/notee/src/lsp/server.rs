@@ -393,18 +393,21 @@ impl Server {
         };
         if stale {
             let root_abs = normalize_doc_path(&root);
-            let mut overlays: Vec<(PathBuf, String)> = Vec::new();
+            let mut overlays = Vec::new();
             for doc in self.docs.values() {
                 if let Some(path) = &doc.path {
                     let abs = normalize_doc_path(path);
                     if abs.starts_with(&root_abs) {
-                        overlays.push((abs, doc.text.clone()));
+                        overlays.push((abs, doc.text.as_str()));
                     }
                 }
             }
-            let built = LinkIndex::build_with_overlays(&root_abs, &overlays)
-                .or_else(|_| LinkIndex::build(&root_abs))
-                .ok();
+            let built = LinkIndex::build_with_buffers(
+                &root_abs,
+                overlays.iter().map(|(path, text)| (path.as_path(), *text)),
+            )
+            .or_else(|_| LinkIndex::build(&root_abs))
+            .ok();
             self.cache = Some(CachedIndex {
                 generation: self.generation,
                 at: Instant::now(),

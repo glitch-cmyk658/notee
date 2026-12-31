@@ -205,3 +205,26 @@ fn virtual_doc_handles_bom_first_line() {
     assert_eq!(doc.code_lines, BTreeSet::from([1]));
     assert!(doc.text.ends_with("\nx = 1\n"));
 }
+
+#[test]
+fn completion_edits_round_trip_and_stay_inside_one_python_block() {
+    let doc = build_virtual("# Intro\n@py\nx = 1\nprint(x)\n@end\nText\n@py\ny = 2\n@end\n");
+    let map = DocMap::new("file:///doc.md", "file:///doc.md.py", &doc);
+    let edit = |start, end| {
+        json!({
+            "range": {"start": {"line": start, "character": 0}, "end": {"line": end, "character": 1}},
+            "newText": "x"
+        })
+    };
+    let item = json!({"label": "x", "textEdit": edit(3, 3), "additionalTextEdits": [edit(2, 2)]});
+    let request = completion_for_python(&item, &map).unwrap();
+    assert_eq!(
+        request["textEdit"]["range"]["start"]["line"],
+        doc.header_lines + 3
+    );
+    assert_eq!(translate_resolved_item(request, &map), item);
+    for (a, b) in [(5, 5), (2, 7), (2, 50)] {
+        let bad = json!([{"label":"x", "additionalTextEdits":[edit(doc.header_lines+a, doc.header_lines+b)]}]);
+        assert_eq!(translate_completion(bad, &map), json!([]));
+    }
+}

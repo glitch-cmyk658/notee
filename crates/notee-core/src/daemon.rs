@@ -7,7 +7,7 @@ use serde::Serialize;
 
 use crate::ast::Trigger;
 use crate::error::NoteeError;
-use crate::exec::{run_note, RunOptions, RunReport};
+use crate::exec::{run_reviewed_note_in, RunOptions, RunReport};
 use crate::language::{diagnostics, localized, Language};
 use crate::schedule::{
     content_fingerprint, format_local_minute, latest_match_minute_in, minute_of_ms, next_run_ms,
@@ -200,7 +200,14 @@ pub fn run_due_since(
             inputs: BTreeMap::new(),
             trigger: Some(history_label),
         };
-        match run_note(&note.abs_path, &run_options) {
+        // Earlier tasks or an editor can change this note during the tick.
+        // Never apply a stale schedule to new code.
+        match run_reviewed_note_in(
+            &note.abs_path,
+            &note.text,
+            &run_options,
+            diagnostics(Language::English),
+        ) {
             Ok(report) => {
                 for (is_at, display, matched_minute) in &due {
                     let record = if *is_at {

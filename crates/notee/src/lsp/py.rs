@@ -332,10 +332,13 @@ impl Server {
             if self.py.is_none() {
                 return Ok(false);
             }
+            let Some(mapped) = lsp_py::completion_for_python(params, &map) else {
+                return Ok(false);
+            };
             let py_id = self.next_py_id;
             self.next_py_id += 1;
             let sent = match self.py.as_mut() {
-                Some(py) => py.send_request(py_id, method, params.clone()).is_ok(),
+                Some(py) => py.send_request(py_id, method, mapped).is_ok(),
                 None => false,
             };
             if !sent {

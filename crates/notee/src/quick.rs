@@ -11,7 +11,7 @@ use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use ratatui::Frame;
 
-use crate::note_file::{escape_property_value, sanitize_stem, unique_note_path};
+use crate::note_file::{escape_property_value, sanitize_stem, write_new_note};
 use crate::ui::{accent_bold, dim, draw_popup, edit_style, edit_text, fit, shorten_home};
 use crate::workspace::{self, Registry, WorkspaceEntry};
 
@@ -21,12 +21,8 @@ fn draft_path(root: &Path) -> PathBuf {
     root.join(".state").join("quick-draft.md")
 }
 
-fn quick_init_path(root: &Path) -> PathBuf {
-    root.join(".state").join("notee-quick-init.lua")
-}
-
-fn write_file(path: &Path, data: &str) -> Result<(), NoteeError> {
-    fs::write(path, data).map_err(|source| NoteeError::io(path.display().to_string(), source))
+fn read_draft(path: &Path) -> Result<String, NoteeError> {
+    fs::read_to_string(path).map_err(|source| NoteeError::io(path.display(), source))
 }
 
 /// Use the real (lenient) parser so directives/fences are skipped when naming
@@ -50,15 +46,14 @@ fn finalize_draft(
     draft_file: &Path,
     collection: Option<&str>,
 ) -> Result<PathBuf, NoteeError> {
-    let draft = fs::read_to_string(draft_file)
-        .map_err(|source| NoteeError::io(draft_file.display().to_string(), source))?;
+    let draft = read_draft(draft_file)?;
     let body = draft.trim_end();
     if body.trim().is_empty() {
         return Err(NoteeError::Invalid(
             tr!("草稿是空的", "Draft is empty").to_string(),
         ));
     }
-    let path = unique_note_path(root, &sanitize_stem(&draft_title(&draft)));
+    let stem = sanitize_stem(&draft_title(&draft));
     let declared = notee_core::parse_note_lenient(&draft).property.collection;
     let mut content = String::new();
     if let (Some(collection), None) = (
@@ -72,9 +67,16 @@ fn finalize_draft(
     }
     content.push_str(body.trim_start_matches('\n'));
     content.push('\n');
-    write_file(&path, &content)?;
-    if fs::remove_file(draft_file).is_err() {
-        let _ = fs::write(draft_file, "");
+    let path = write_new_note(root, &stem, &content)?;
+    if let Err(error) = fs::remove_file(draft_file) {
+        eprintln!(
+            "{}",
+            message!(
+                "已收纳到 {}，但未能删除草稿：{error}",
+                "Filed as {}, but could not remove draft: {error}",
+                path.display()
+            )
+        );
     }
     Ok(path)
 }
@@ -98,7 +100,7 @@ fn existing_collections(root: &Path) -> Vec<String> {
 
 fn launch_editor(init: &Path, draft: &Path) -> Result<(), NoteeError> {
     let nvim = env::var_os("NOTEE_NVIM").unwrap_or_else(|| OsString::from("nvim"));
-    Command::new(nvim)
+    let status = Command::new(nvim)
         .arg("-c")
         .arg("lua vim.cmd('luafile ' .. vim.fn.fnameescape(vim.env.NOTEE_QUICK_INIT))")
         .arg(draft)
@@ -111,6 +113,13 @@ fn launch_editor(init: &Path, draft: &Path) -> Result<(), NoteeError> {
                 "cannot launch nvim for quick note: {source} (set NOTEE_NVIM to override)"
             ))
         })?;
+    if !status.success() {
+        return Err(NoteeError::Invalid(message!(
+            "速记编辑器异常退出（{status}），草稿保留在 {}",
+            "Quick note editor failed ({status}). Draft kept at {}",
+            draft.display()
+        )));
+    }
     Ok(())
 }
 
@@ -135,62 +144,59 @@ fn interactive_terminal_error() -> NoteeError {
     )
 }
 
+fn lock_draft(path: &Path) -> Result<workspace::FileLock, NoteeError> {
+    workspace::try_acquire_file_lock(&workspace::lock_path_for(path))?.ok_or_else(|| {
+        NoteeError::Invalid(message!(
+            "另一个随手记窗口正在使用草稿 {}",
+            "Another quick note window is already using draft {}",
+            path.display()
+        ))
+    })
+}
+
 pub fn run_quick(root: Option<&Path>) -> Result<(), NoteeError> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err(interactive_terminal_error());
     }
     let explicit_root = root.is_some() || env::var_os("NOTEE_ROOT").is_some();
-    if explicit_root {
+    let (root, workspaces, draft) = if explicit_root {
         let root = workspace::resolve_vault_root(root)?;
-        let state_dir = root.join(".state");
-        fs::create_dir_all(&state_dir)
-            .map_err(|source| NoteeError::io(state_dir.display().to_string(), source))?;
         let draft = draft_path(&root);
-        if !draft.exists() {
-            write_file(&draft, "")?;
+        (Some(root), Vec::new(), draft)
+    } else {
+        let registry = Registry::load_default()?;
+        let workspaces: Vec<WorkspaceEntry> = registry
+            .entries()
+            .into_iter()
+            .filter(|entry| entry.valid)
+            .collect();
+        if workspaces.is_empty() {
+            return Err(NoteeError::Invalid(
+                tr!(
+                    "还没有可用的工作区；先用 `notee workspace add <路径>` 登记",
+                    "No workspace available. Register one with `notee workspace add <path>`"
+                )
+                .to_string(),
+            ));
         }
-        let init = quick_init_path(&root);
-        write_file(&init, QUICK_INIT)?;
-        launch_editor(&init, &draft)?;
-        let draft_text = fs::read_to_string(&draft).unwrap_or_default();
-        if draft_text.trim().is_empty() {
-            let _ = fs::remove_file(&draft);
-            return Ok(());
+        (
+            None,
+            workspaces,
+            workspace::default_state_dir()?.join("quick-draft.md"),
+        )
+    };
+    // Keep ownership through both editing and filing, including the picker.
+    let _lock = lock_draft(&draft)?;
+    if let Err(error) = fs::File::create_new(&draft) {
+        if error.kind() != io::ErrorKind::AlreadyExists {
+            return Err(NoteeError::io(draft.display(), error));
         }
-        let mut picker = Picker::new(Some(root.clone()), Vec::new(), None, &draft_text, draft);
-        run_picker_loop(&mut picker)?;
-        if picker.filed_root.is_some() {
-            record_workspace_use(&root);
-        }
-        return Ok(());
+        read_draft(&draft)?;
     }
-
-    let registry = Registry::load_default()?;
-    let workspaces: Vec<WorkspaceEntry> = registry
-        .entries()
-        .into_iter()
-        .filter(|entry| entry.valid)
-        .collect();
-    if workspaces.is_empty() {
-        return Err(NoteeError::Invalid(
-            tr!(
-                "还没有可用的工作区；先用 `notee workspace add <路径>` 登记",
-                "No workspace available. Register one with `notee workspace add <path>`"
-            )
-            .to_string(),
-        ));
-    }
-    let state_dir = workspace::default_state_dir()?;
-    fs::create_dir_all(&state_dir)
-        .map_err(|source| NoteeError::io(state_dir.display().to_string(), source))?;
-    let draft = state_dir.join("quick-draft.md");
-    if !draft.exists() {
-        write_file(&draft, "")?;
-    }
-    let init = state_dir.join("notee-quick-init.lua");
-    write_file(&init, QUICK_INIT)?;
+    let init = draft.with_file_name("notee-quick-init.lua");
+    fs::write(&init, QUICK_INIT).map_err(|source| NoteeError::io(init.display(), source))?;
     launch_editor(&init, &draft)?;
-    let draft_text = fs::read_to_string(&draft).unwrap_or_default();
+    let draft_text = read_draft(&draft)?;
     if draft_text.trim().is_empty() {
         let _ = fs::remove_file(&draft);
         return Ok(());
@@ -198,7 +204,7 @@ pub fn run_quick(root: Option<&Path>) -> Result<(), NoteeError> {
     let preferred = env::current_dir()
         .ok()
         .and_then(|cwd| workspace::vault_ancestor(&cwd));
-    let mut picker = Picker::new(None, workspaces, preferred, &draft_text, draft);
+    let mut picker = Picker::new(root, workspaces, preferred, &draft_text, draft);
     run_picker_loop(&mut picker)?;
     if let Some(root) = picker.filed_root.clone() {
         record_workspace_use(&root);
@@ -575,6 +581,20 @@ mod tests {
 
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn draft_lock_is_exclusive_and_read_failure_preserves_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = draft_path(dir.path());
+        let lock = lock_draft(&path).unwrap();
+        assert!(lock_draft(&path).is_err());
+        drop(lock);
+        let _lock = lock_draft(&path).unwrap();
+        fs::write(&path, b"draft\xff").unwrap();
+        assert!(read_draft(&path).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"draft\xff");
     }
 
     #[test]

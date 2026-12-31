@@ -270,7 +270,7 @@ function M.toggle_backlinks(buf)
   local lines = {}
   for i, b in ipairs(entries) do
     local context = trim(b.text or "")
-    context = #context > 90 and (context:sub(1, 89) .. "…") or context
+    context = vim.fn.strchars(context) > 90 and (vim.fn.strcharpart(context, 0, 89) .. "…") or context
     local parts = {
       { ("%2d. "):format(i), "NoteeHint" },
       { vim.fn.fnamemodify(b.source, ":~:."), "NoteePath" },
@@ -330,7 +330,7 @@ function M.create_from_cursor(buf)
     return true
   end
   local path = normalize(ctx.root .. "/" .. safe .. ".md")
-  if uv().fs_stat(path) then
+  if uv().fs_lstat(path) then
     echo(tr("NoteE: 文件已存在：%s", "NoteE: File already exists: %s"):format(path), "WarningMsg")
     return true
   end
@@ -353,9 +353,21 @@ function M.create_from_cursor(buf)
     local property = collection ~= ""
       and ('@property collection="%s"'):format(collection:gsub("\\", "\\\\"):gsub('"', '\\"'))
     local lines = property and { property, "", "# " .. target, "" } or { "# " .. target, "" }
-    local ok, err = pcall(vim.fn.writefile, lines, path)
-    if not ok then
-      echo(tr("NoteE: 创建笔记失败：", "NoteE: Could not create note: ") .. tostring(err), "ErrorMsg")
+    -- The picker is asynchronous. Claim the filename only when saving.
+    local fd, err, code = uv().fs_open(path, "wx", 420)
+    if not fd then
+      if code == "EEXIST" then
+        echo(tr("NoteE: 文件已存在：%s", "NoteE: File already exists: %s"):format(path), "WarningMsg")
+      else
+        echo(tr("NoteE: 创建笔记失败：", "NoteE: Could not create note: ") .. tostring(err), "ErrorMsg")
+      end
+      return
+    end
+    local data = table.concat(lines, "\n") .. "\n"
+    local written, write_err = uv().fs_write(fd, data, 0)
+    local closed, close_err = uv().fs_close(fd)
+    if written ~= #data or not closed then
+      echo(tr("NoteE: 写入笔记失败：", "NoteE: Could not write note: ") .. tostring(write_err or close_err or path), "ErrorMsg")
       return
     end
     links_index.invalidate()

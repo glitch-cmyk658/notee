@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::Write;
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -15,7 +15,7 @@ use crate::history::{append_history, truncate_history_output, HistoryEntry};
 use crate::language::{diagnostics, localized, Language};
 use crate::parser::{note_title, parse_note_in};
 use crate::schedule::trigger_display;
-use crate::vault::Vault;
+use crate::vault::{QueryResultNote, Vault};
 
 const PY_BOOTSTRAP: &str = r#"
 import json
@@ -269,7 +269,7 @@ pub fn check_note_in(
         "queries": {},
         "blocks": blocks_payload(&doc),
     });
-    let python = run_python(note_dir, &payload, &opts.python, opts.timeout, language)?;
+    let python = run_python(note_dir, payload, &opts.python, opts.timeout, language)?;
     let ok = !python.timed_out && python.exit_code == Some(0);
     let error = (!ok).then(|| {
         if python.timed_out {
@@ -375,25 +375,20 @@ pub fn run_reviewed_note_in(
     opts: &RunOptions,
     language: Language,
 ) -> Result<RunReport, NoteeError> {
-    run_reviewed_loaded(read_note_in(note, language)?, note, source, opts, language)
-}
-
-fn run_reviewed_loaded(
-    loaded: (PathBuf, String, Document),
-    note: &Path,
-    source: &str,
-    opts: &RunOptions,
-    language: Language,
-) -> Result<RunReport, NoteeError> {
+    let loaded = read_note_in(note, language)?;
     if loaded.0 != note || loaded.1 != source {
-        return Err(NoteeError::Invalid(
-            language
-                .text(
-                    "笔记已变化，请重新核对后再运行",
-                    "Note changed. Review it again before running.",
-                )
-                .into(),
-        ));
+        let message = if opts.trigger.is_some() {
+            language.text(
+                "扫描后笔记已变化，已跳过本次定时执行",
+                "Note changed after scanning. Skipped this scheduled run.",
+            )
+        } else {
+            language.text(
+                "笔记已变化，请重新核对后再运行",
+                "Note changed. Review it again before running.",
+            )
+        };
+        return Err(NoteeError::Invalid(message.into()));
     }
     run_loaded(loaded, opts, language)
 }
@@ -473,19 +468,14 @@ fn run_loaded(
         )));
     }
 
-    let mut queries = serde_json::Map::new();
+    let mut queries = BTreeMap::new();
     if !doc.blocks.is_empty() && !doc.queries.is_empty() {
         let vault = Vault::load(&root_abs)?;
         for query in &doc.queries {
-            let results = vault.query(&query.filter, Some(&note_abs));
-            let value = serde_json::to_value(&results).map_err(|error| {
-                NoteeError::Invalid(localized!(
-                    language,
-                    "序列化查询结果失败：{error}",
-                    "failed to serialize query results: {error}"
-                ))
-            })?;
-            queries.insert(query.var.clone(), value);
+            queries.insert(
+                query.var.as_str(),
+                vault.query(&query.filter, Some(&note_abs)),
+            );
         }
     }
 
@@ -497,21 +487,6 @@ fn run_loaded(
     };
     let note_dir = note_abs.parent().unwrap_or_else(|| Path::new("."));
 
-    let note_info = json!({
-        "title": note_title(&doc, &note_abs),
-        "collection": doc.property.collection.clone(),
-        "tags": doc.property.tags.clone(),
-        "properties": doc.property.properties.clone(),
-        "path": note_abs.to_string_lossy().into_owned(),
-    });
-    let payload = json!({
-        "mode": "run",
-        "filename": note_abs.to_string_lossy().into_owned(),
-        "inputs": inputs.clone(),
-        "queries": queries,
-        "note": note_info,
-        "blocks": blocks_payload(&doc),
-    });
     let started_at_ms = now_ms();
     // Reminder-only notes (no @py blocks) succeed immediately without spawning
     // Python: the daemon turns the note title into a desktop notification.
@@ -524,7 +499,21 @@ fn run_loaded(
             duration_ms: 0,
         }
     } else {
-        run_python(note_dir, &payload, &opts.python, opts.timeout, language)?
+        let payload = RunPayload {
+            mode: "run",
+            filename: note_abs.to_string_lossy().into_owned(),
+            inputs: &inputs,
+            queries,
+            note: json!({
+                "title": note_title(&doc, &note_abs),
+                "collection": doc.property.collection,
+                "tags": doc.property.tags,
+                "properties": doc.property.properties,
+                "path": note_abs.to_string_lossy(),
+            }),
+            blocks: blocks_payload(&doc),
+        };
+        run_python(note_dir, payload, &opts.python, opts.timeout, language)?
     };
     let PythonResult {
         stdout: stdout_bytes,
@@ -570,8 +559,15 @@ fn run_loaded(
 
     let mut output_written = false;
     if ok {
-        if let (Some(relative), Some(target)) = (&doc.output, &output_target) {
-            match atomic_write(target, &stdout_bytes) {
+        if let Some(relative) = &doc.output {
+            // Directories may have changed while Python was running. Report
+            // a failed write in history without losing the execution result.
+            let write_result = resolve_output_target(&root_abs, &note_abs, relative, language)
+                .and_then(|target| {
+                    atomic_write(&target, &stdout_bytes)
+                        .map_err(|source| NoteeError::io_in(language, target.display(), source))
+                });
+            match write_result {
                 Ok(()) => output_written = true,
                 Err(source) => {
                     ok = false;
@@ -657,6 +653,18 @@ fn blocks_payload(doc: &Document) -> Vec<serde_json::Value> {
         .collect()
 }
 
+// Keep query results in their original representation until they are
+// streamed to disk. Building a JSON value tree would copy every note body.
+#[derive(Serialize)]
+struct RunPayload<'a> {
+    mode: &'static str,
+    filename: String,
+    inputs: &'a BTreeMap<String, String>,
+    queries: BTreeMap<&'a str, Vec<QueryResultNote>>,
+    note: serde_json::Value,
+    blocks: Vec<serde_json::Value>,
+}
+
 struct PythonResult {
     stdout: Vec<u8>,
     stderr: Vec<u8>,
@@ -667,7 +675,7 @@ struct PythonResult {
 
 fn run_python(
     cwd: &Path,
-    payload: &serde_json::Value,
+    payload: impl Serialize,
     python: &str,
     timeout: Duration,
     language: Language,
@@ -675,18 +683,22 @@ fn run_python(
     let temp_file = |label: &str| {
         NamedTempFile::new().map_err(|source| NoteeError::io_in(language, label, source))
     };
-    let mut payload_file = temp_file(language.text("临时执行数据文件", "temporary payload file"))?;
-    let payload_bytes = serde_json::to_vec(payload).map_err(|source| {
-        NoteeError::Invalid(localized!(
-            language,
-            "序列化执行数据失败：{source}",
-            "failed to serialize execution payload: {source}"
-        ))
-    })?;
-    payload_file
-        .write_all(&payload_bytes)
-        .and_then(|_| payload_file.flush())
-        .map_err(|source| NoteeError::io_in(language, payload_file.path().display(), source))?;
+    let payload_label = language.text("临时执行数据文件", "temporary payload file");
+    let mut payload_file = temp_file(payload_label)?;
+    {
+        let mut writer = BufWriter::new(payload_file.as_file_mut());
+        serde_json::to_writer(&mut writer, &payload).map_err(|source| {
+            NoteeError::Invalid(localized!(
+                language,
+                "序列化执行数据失败：{source}",
+                "failed to serialize execution payload: {source}"
+            ))
+        })?;
+        writer
+            .flush()
+            .map_err(|source| NoteeError::io_in(language, payload_label, source))?;
+    }
+    drop(payload);
 
     // Capture output through regular temp files instead of pipes. With pipes,
     // a background descendant that inherits stdout/stderr keeps the write end
@@ -749,8 +761,12 @@ fn run_python(
     })?;
     let (status, timed_out) = wait_with_timeout(child, python, deadline, language)?;
 
-    let stdout = fs::read(stdout_file.path()).unwrap_or_default();
-    let stderr = fs::read(stderr_file.path()).unwrap_or_default();
+    let read_capture = |file: &NamedTempFile| {
+        fs::read(file.path())
+            .map_err(|source| NoteeError::io_in(language, file.path().display(), source))
+    };
+    let stdout = read_capture(&stdout_file)?;
+    let stderr = read_capture(&stderr_file)?;
     let duration_ms = started.elapsed().as_millis() as u64;
     Ok(PythonResult {
         stdout,
@@ -914,6 +930,13 @@ fn now_ms() -> u64 {
 }
 
 pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    atomic_write_with(path, |file| file.write_all(bytes))
+}
+
+pub(crate) fn atomic_write_with(
+    path: &Path,
+    write: impl FnOnce(&mut fs::File) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     let parent = path.parent().ok_or_else(|| {
         std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -927,7 +950,7 @@ pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     })?;
     fs::create_dir_all(parent)?;
     let mut temp = NamedTempFile::new_in(parent)?;
-    temp.write_all(bytes)?;
+    write(temp.as_file_mut())?;
     temp.flush()?;
     temp.persist(path).map_err(|error| error.error)?;
     Ok(())
@@ -945,13 +968,6 @@ fn resolve_output_target(
 ) -> Result<PathBuf, NoteeError> {
     let note_dir = note_abs.parent().unwrap_or_else(|| Path::new("."));
     let target = note_dir.join(relative);
-    if target == note_abs {
-        return Err(NoteeError::Invalid(localized!(
-            language,
-            "`@output` 路径不能覆盖笔记本身",
-            "`@output` path must not overwrite the note itself"
-        )));
-    }
     let parent = target.parent().ok_or_else(|| {
         NoteeError::Invalid(localized!(
             language,
@@ -981,6 +997,16 @@ fn resolve_output_target(
             language,
             "`@output {relative}` 解析后的路径位于笔记库根目录之外",
             "`@output {relative}` resolves outside the vault root"
+        )));
+    }
+    if target
+        .file_name()
+        .is_some_and(|name| resolved.join(name) == note_abs)
+    {
+        return Err(NoteeError::Invalid(localized!(
+            language,
+            "`@output` 路径不能覆盖笔记本身",
+            "`@output` path must not overwrite the note itself"
         )));
     }
     Ok(target)

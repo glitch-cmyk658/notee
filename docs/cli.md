@@ -36,6 +36,7 @@ notee [--lang auto|zh-CN|en] [--root DIR] [--python CMD] [--timeout SECS] [<comm
 - 给 nvim 插件和测试用的机器接口（`inspect`、`links --stdin-note`、`--json`、`tui --cwd-file`、`daemon --once`）仍然保留，但已从 `--help` 隐藏，属于内部 API；人类日常只需要上面这组命令。
 - 工作区登记表在 `~/.config/notee/config.json`，最近使用/上次合集在 `~/.local/state/notee/state.json`（遵循 `XDG_CONFIG_HOME`/`XDG_STATE_HOME`）；daemon 心跳写在各库自己的 `.state/daemon.json`（每个库独立，同一个库同一时间只有一个 daemon 实际执行，另起的 daemon 会靠 `.state/daemon.lock` 跳过该库；不同库可以各跑各的）。配置和状态文件带 `version: 1` 字段（读取兼容缺失/`0`/`1`，`>1` 报错拒绝）；保存时加锁并重新读盘合并外部改动（例如 TUI 开着时另开终端 `notee workspace add` 不会丢），再原子写回。`notee workspace` 每行打印一个绝对路径（方便复制）；`notee workspace add DIR` 登记一个目录（目录里没有 `.notee` 时会自动创建标记），`notee workspace remove DIR` 只移出登记表、不动文件。不再扫描 home 自动发现库；`notee tui --root DIR`、TUI 工作区选择页按 `a` 新建/添加、或 `quick` 收纳进某库时会把打开的库自动登记。
 - 笔记读取/解析失败（包括仍使用已移除 `@notify` 的旧笔记）会被跳过而不是静默吞掉：`links`/`triggers`/`daemon` 的 JSON 与 stderr、TUI 状态栏、触发器浮层都会带 `warnings`/警告。Markdown 围栏代码块、`@py...@end` 和缩进代码块里的 `[[...]]`/`#` 不算链接或标题。
+- `daemon` 启动时列出监听的工作区。用 `notee triggers` 查看触发计划。如果扫描后、执行前笔记发生变化，daemon 会跳过该次运行并报告原因。下一轮扫描读取更新后的计划。
 - 触发器和提醒的投递语义是 at-least-once：先执行/发送成功，才记录已触发（`.state/triggers.json` 或提醒状态）；如果保存状态失败只告警、不记已触发，下一次 tick 可能把同一分钟/同一条提醒再执行或再通知一次。宁可重复，也不静默漏发。
 - TUI 优先使用 `--root DIR`，其次使用 `NOTEE_ROOT`，最后才从当前目录向上查找最近的 `.notee` 标记。确定库根后，TUI 会直接打开并自动登记该库。三者都没有时显示**工作区选择页**。`quick` 显式给出 `--root`/`NOTEE_ROOT` 时直接写进指定库并跳过工作区选择；否则写完先选工作区再选合集。
 - 全局 `daemon.notifications` 可设为 `"all"`（默认）、`"failures"` 或 `"off"`，只控制定时笔记的桌面通知，详见[用户配置](settings.md)。
