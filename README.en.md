@@ -109,10 +109,10 @@ To test the source package, replace `notee-bin` with `notee` in the second comma
 
 Download the matching `linux-x86_64.tar.gz` archive and `.tar.gz.sha256` file from [GitHub Releases](https://github.com/glitch-cmyk658/notee/releases) into an empty directory. Packages target Linux x86_64 with glibc, built on Ubuntu 24.04. You need Bash and Python 3.9+. You can skip Rust. For older systems or other architectures, build from source.
 
-Replace `v0.1.0` with your version below. Stop if verification fails. The checksum detects corruption. Also verify that both files came from the official repository.
+Replace `v0.1.1` with your version below. Stop if verification fails. The checksum detects corruption. Also verify that both files came from the official repository.
 
 ```bash
-pkg=notee-v0.1.0-linux-x86_64
+pkg=notee-v0.1.1-linux-x86_64
 sha256sum -c "$pkg.tar.gz.sha256" &&
   tar -xzf "$pkg.tar.gz" &&
   cd "$pkg" &&

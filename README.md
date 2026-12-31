@@ -109,10 +109,10 @@ notee demo --lang zh-CN
 
 从 [GitHub Releases](https://github.com/glitch-cmyk658/notee/releases) 下载同一版本的 `linux-x86_64.tar.gz` 和 `.tar.gz.sha256` 两个附件，放在空目录里。适用于 Linux x86_64（在 Ubuntu 24.04 上构建，使用 glibc），需要 Bash 和 Python 3.9+，无需 Rust。旧系统或其他架构请从源码安装。
 
-以下以 `v0.1.0` 为例，按下载的版本修改第一行。校验失败请停止安装。校验和能检查下载是否损坏，请同时确认文件来自官方仓库。
+以下以 `v0.1.1` 为例，按下载的版本修改第一行。校验失败请停止安装。校验和能检查下载是否损坏，请同时确认文件来自官方仓库。
 
 ```bash
-pkg=notee-v0.1.0-linux-x86_64
+pkg=notee-v0.1.1-linux-x86_64
 sha256sum -c "$pkg.tar.gz.sha256" &&
   tar -xzf "$pkg.tar.gz" &&
   cd "$pkg" &&
