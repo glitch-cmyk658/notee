@@ -105,6 +105,18 @@ For the implementation challenges of LSP quick fixes and section-level dependenc
 
 ## Even later
 
+### Desktop GUI exploration (unscheduled)
+
+After updating an expense, follow a backlink to the travel journal that mentions the ledger. Switch to the dependency graph to see which monthly reports read it. Select a stale report, fill in its inputs, and confirm the run to see the updated spending chart beside the source text.
+
+- **Customizable workspace**. Draw on Codex and Claude Code to bring notes, a command prompt, run history, and results into one workspace. Explore Obsidian-style customization with themes, draggable and dockable panels, and saved layouts for writing, analysis, and dashboards.
+- **Wiki-link graph**. Switch between a vault overview and the current note’s neighborhood. Filter or color nodes by tag or collection and click a node to open the note.
+- **Run dependency graph**. Draw arrows from data notes to reports that read them via `@depends`. Highlight stale reports and failed runs. Browsing the graph never runs Python.
+
+The desktop client could reuse local Markdown files and the NoteE core. Editing, running notes, and viewing results would work offline, with AI interactions as an optional extension.
+
+### Other directions
+
 AI CLI session protocols, SQLite caching (revisit when data grows), functional `@query` expressions, web/mobile clients, sync adapters, plugin security metadata, and similar items.
 
 ## Explicit non-goals (for now)
