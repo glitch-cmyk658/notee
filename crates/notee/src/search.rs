@@ -198,7 +198,7 @@ pub fn run_search(
                 "{}",
                 message!(
                     "（共 {total} 篇匹配，显示前 {} 篇；用 --limit 调整）",
-                    "({total} matching notes, showing the first {}. Adjust with --limit.)",
+                    "Showing the first {} of {total} matching notes. Use --limit to show more.",
                     hits.len()
                 )
             );

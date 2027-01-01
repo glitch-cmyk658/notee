@@ -267,24 +267,26 @@ function M.toggle_backlinks(buf)
   end
   local entry = links_index.find_note(index, note_path)
   local entries = entry and entry.backlinks or {}
+  local float_width = ui.float_width(0.6, 100)
   local lines = {}
   for i, b in ipairs(entries) do
-    local context = trim(b.text or "")
-    context = vim.fn.strchars(context) > 90 and (vim.fn.strcharpart(context, 0, 89) .. "…") or context
+    local source = vim.fn.fnamemodify(b.source, ":~:.")
+    local prefix = ("%2d. "):format(i) .. source .. ":" .. b.line .. "  "
+    local context = ui.fit(trim(b.text or ""), math.max(8, float_width - ui.width(prefix)))
     local parts = {
       { ("%2d. "):format(i), "NoteeHint" },
-      { vim.fn.fnamemodify(b.source, ":~:."), "NoteePath" },
+      { source, "NoteePath" },
       { ":" .. b.line, "NoteeLine" },
       { "  " },
     }
     vim.list_extend(parts, wikilink_segments(context))
-    lines[i] = parts
+    lines[i] = ui.clip_segments(parts, float_width)
   end
   if #lines == 0 then
     lines = { { { tr("(没有反向链接)", "(no backlinks)"), "NoteeMeta" } } }
   end
   lines[#lines + 1] = ""
-  lines[#lines + 2] = { { tr("j/k 选择 · Enter 跳转 · q 关闭", "j/k select · Enter jump · q close"), "NoteeHint" } }
+  lines[#lines + 2] = { { ui.fit(tr("j/k 选择 · Enter 跳转 · q 关闭", "j/k select · Enter jump · q close"), float_width), "NoteeHint" } }
   close_float(backlinks)
   local title = (entry and entry.title) or vim.fn.fnamemodify(note_path, ":t:r")
   backlinks = open_float(tr(" NoteE 反向链接 · %s · %d ", " NoteE backlinks · %s · %d "):format(title, #entries), lines, "notee-backlinks", 0.6, 0.5, 100)

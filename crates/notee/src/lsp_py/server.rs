@@ -181,7 +181,7 @@ impl PyServer {
                     io::ErrorKind::TimedOut,
                     tr!(
                         "Python 语言服务器初始化超时",
-                        "python language server initialize timed out"
+                        "Python language server initialize timed out"
                     ),
                 ));
             };
@@ -192,7 +192,7 @@ impl PyServer {
                         io::ErrorKind::TimedOut,
                         tr!(
                             "Python 语言服务器初始化超时",
-                            "python language server initialize timed out"
+                            "Python language server initialize timed out"
                         ),
                     ));
                 }
@@ -201,7 +201,7 @@ impl PyServer {
                         io::ErrorKind::UnexpectedEof,
                         tr!(
                             "Python 语言服务器在初始化期间关闭",
-                            "python language server closed during initialize"
+                            "Python language server closed during initialize"
                         ),
                     ));
                 }
@@ -214,7 +214,7 @@ impl PyServer {
                         if let Some(error) = message.get("error") {
                             return Err(io::Error::other(message!(
                                 "Python 语言服务器初始化失败：{error}",
-                                "python language server initialize failed: {error}"
+                                "Python language server initialize failed: {error}"
                             )));
                         }
                         break;
@@ -229,7 +229,7 @@ impl PyServer {
                         io::ErrorKind::UnexpectedEof,
                         tr!(
                             "Python 语言服务器在初始化期间关闭",
-                            "python language server closed during initialize"
+                            "Python language server closed during initialize"
                         ),
                     ))
                 }

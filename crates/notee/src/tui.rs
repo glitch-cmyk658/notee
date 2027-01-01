@@ -13,7 +13,7 @@ mod app;
 mod execution;
 mod picker;
 mod preview;
-mod render;
+pub(crate) mod render;
 mod search;
 mod session;
 #[cfg(test)]

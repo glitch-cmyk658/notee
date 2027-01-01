@@ -607,7 +607,7 @@ impl App {
             localized!(
                 self.prefs.language,
                 "已创建合集：{name}（按 {} 新建笔记）",
-                "Created collection: {name} ({} New note)",
+                "Created collection: {name} (press {} for a new note)",
                 self.prefs.keys.get('n')
             )
         };

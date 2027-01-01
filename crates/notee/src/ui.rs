@@ -55,6 +55,12 @@ pub fn fit(text: &str, max: usize) -> String {
     out
 }
 
+/// Pad a terminal cell to `width` display columns so localized columns align.
+pub fn pad_right(text: &str, width: usize) -> String {
+    let used = UnicodeWidthStr::width(text);
+    format!("{text}{}", " ".repeat(width.saturating_sub(used)))
+}
+
 pub fn shorten_home(path: &Path) -> String {
     if let Some(home) = env::var_os("HOME") {
         if let Ok(rest) = path.strip_prefix(PathBuf::from(home)) {
@@ -138,6 +144,7 @@ pub fn draw_popup(
 ) {
     let popup = centered(frame.area(), width, height);
     frame.render_widget(Clear, popup);
+    let title = fit(title, popup.width.saturating_sub(2) as usize);
     let block = Block::bordered()
         .title(title)
         .style(Style::default().bg(background));

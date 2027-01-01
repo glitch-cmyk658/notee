@@ -221,7 +221,7 @@ impl Report {
             Ok(t) => self.add(
                 "timeout",
                 Good,
-                message!("执行超时 {} 秒", "Execution timeout: {} s", t.as_secs_f64()),
+                message!("执行超时 {} 秒", "Execution timeout: {}s", t.as_secs_f64()),
             ),
             Err(e) => self.add("timeout", Error, e.to_string()),
         }
@@ -273,7 +273,7 @@ impl Report {
                     Warning,
                     message!(
                         "{} 定时执行缺少 @input 默认值：{}",
-                        "{} missing @input defaults for scheduled execution: {}",
+                        "{}: scheduled run needs defaults for @input: {}",
                         note.rel_path.display(),
                         note.required_inputs.join(", ")
                     ),
@@ -282,14 +282,17 @@ impl Report {
         }
         self.scheduler(root, scheduled);
         let index = LinkIndex::from_vault(&vault);
+        let notes = index.stats.notes;
+        let links = index.stats.links;
+        let note_word = if notes == 1 { "note" } else { "notes" };
+        let link_word = if links == 1 { "link" } else { "links" };
         self.add(
             "vault",
             Info,
-            message!(
-                "已读取 {} 篇笔记，{} 个链接",
-                "Read {} notes and {} links",
-                index.stats.notes,
-                index.stats.links
+            localized!(
+                crate::language::current(),
+                "已读取 {notes} 篇笔记，{links} 个链接",
+                "Read {notes} {note_word} and {links} {link_word}"
             ),
         );
         for note in index.notes {
@@ -354,7 +357,7 @@ impl Report {
                             if fresh { Good } else { inactive },
                             message!(
                                 "心跳{}（{}前）",
-                                "Heartbeat {} ({} ago)",
+                                "Heartbeat: {} ({} ago)",
                                 if fresh {
                                     tr!("正常", "fresh")
                                 } else {
@@ -457,15 +460,13 @@ pub fn run(root: Option<&Path>, python: &str, json_mode: bool) -> ExitCode {
             for warning in scope.warnings {
                 report.add("workspace", Warning, warning);
             }
-            report.add(
-                "scope",
-                Level::Info,
-                message!(
-                    "检查 {} 个工作区",
-                    "Workspaces to check: {}",
-                    scope.roots.len()
-                ),
-            );
+            let count = scope.roots.len();
+            let scope_message = if count == 1 {
+                message!("检查 {} 个工作区", "Checking {} workspace", count)
+            } else {
+                message!("检查 {} 个工作区", "Checking {} workspaces", count)
+            };
+            report.add("scope", Level::Info, scope_message);
             for root in scope.roots {
                 report.vault(&root, timeouts);
             }

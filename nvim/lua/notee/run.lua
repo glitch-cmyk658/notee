@@ -203,7 +203,8 @@ local function handle_result(ctx, command, result)
   local ok, err = data.ok == true, error_text(data)
   local parts = { "NoteE " .. command, ok and tr("成功", "ok") or tr("失败", "FAILED") }
   if data.blocks ~= nil then
-    parts[#parts + 1] = tostring(data.blocks) .. tr(" 个代码块", " block(s)")
+    local blocks = tonumber(data.blocks) or 0
+    parts[#parts + 1] = tostring(data.blocks) .. tr(" 个代码块", blocks == 1 and " block" or " blocks")
   end
   if data.duration_ms ~= nil then
     parts[#parts + 1] = tostring(data.duration_ms) .. " ms"
@@ -241,7 +242,11 @@ local function handle_result(ctx, command, result)
         items = items,
       })
       lines[#lines + 1] = ""
-      lines[#lines + 1] = tr("-- quickfix: %d 个错误 · :copen --", "-- quickfix: %d error(s) · :copen --"):format(#items)
+      local noun = #items == 1 and "error" or "errors"
+      lines[#lines + 1] = tr(
+        "-- quickfix: %d 个错误 · :copen --",
+        "-- quickfix: %d " .. noun .. " · :copen --"
+      ):format(#items)
     end
   end
   M.show_output(lines, ok and "NoteeOutputOk" or "NoteeOutputErr")

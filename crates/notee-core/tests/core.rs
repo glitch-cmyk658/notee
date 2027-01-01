@@ -312,7 +312,7 @@ fn inputs_use_defaults_overrides_and_error_on_missing_or_unknown() {
     let err = run_note(&note, &run_opts(root, 10.0, &[])).unwrap_err();
     match err {
         NoteeError::Input(message) => {
-            assert!(message.contains("missing required input(s): who"));
+            assert!(message.contains("missing required input: who"));
         }
         other => panic!("unexpected error: {other:#?}"),
     }
@@ -323,7 +323,7 @@ fn inputs_use_defaults_overrides_and_error_on_missing_or_unknown() {
     )
     .unwrap_err();
     match err {
-        NoteeError::Input(message) => assert!(message.contains("unknown input(s): nope")),
+        NoteeError::Input(message) => assert!(message.contains("unknown input: nope")),
         other => panic!("unexpected error: {other:#?}"),
     }
 }
@@ -1730,7 +1730,7 @@ fn explicit_execution_language_stays_with_the_error() {
             &b"@py\npass\n@end\n"[..],
             "python_not_found",
             "找不到 Python 解释器",
-            "python interpreter",
+            "Python interpreter",
         ),
     ] {
         fs::write(&note, bytes).unwrap();

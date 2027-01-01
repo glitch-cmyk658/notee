@@ -13,7 +13,10 @@ use ratatui::Frame;
 
 use crate::language::Language;
 use crate::note_file::{escape_property_value, sanitize_stem, write_new_note};
-use crate::ui::{accent_bold, dim, draw_popup, edit_style, edit_text, fit, shorten_home};
+use crate::tui::render::search_line;
+use crate::ui::{
+    accent_bold, dim, draw_popup, edit_style, edit_text, fit, shorten_home, width as display_width,
+};
 use crate::workspace::{self, Registry, WorkspaceEntry};
 
 const QUICK_INIT: &str = include_str!("../../../nvim/quick.lua");
@@ -286,7 +289,7 @@ impl Picker {
         if index < self.collections.len() {
             self.collections[index].clone()
         } else if index == self.collections.len() {
-            tr!("＋ 新建合集…", "＋ New collection…").to_string()
+            tr!("＋ 新建合集…", "+ New collection…").to_string()
         } else {
             tr!("（不归类，放未收纳）", "Unfiled (no collection)").to_string()
         }
@@ -308,13 +311,23 @@ fn move_wrapped(selected: &mut usize, len: usize, delta: isize) {
 }
 
 fn render_picker(frame: &mut Frame, picker: &Picker) {
-    let width = frame.area().width.saturating_sub(8).clamp(30, 72);
+    let width = frame
+        .area()
+        .width
+        .saturating_sub(8)
+        .clamp(30, 72)
+        .min(frame.area().width);
     let inner = width.saturating_sub(2) as usize;
+    let line_word = if picker.draft_lines == 1 {
+        "line"
+    } else {
+        "lines"
+    };
     let mut lines = vec![Line::from(Span::styled(
         fit(
             &message!(
                 " 收纳随手记：{}（{} 行）",
-                " File quick note: {} (lines: {})",
+                " File quick note: {} ({} {line_word})",
                 picker.draft_title,
                 picker.draft_lines
             ),
@@ -325,9 +338,12 @@ fn render_picker(frame: &mut Frame, picker: &Picker) {
     match picker.mode {
         PickMode::Workspace => {
             lines.push(Line::from(Span::styled(
-                tr!(
-                    " 先选放到哪个工作区，再选合集；草稿收纳后清空",
-                    " Choose a workspace, then a collection. Filing clears the draft."
+                fit(
+                    tr!(
+                        " 先选放到哪个工作区，再选合集；草稿收纳后清空",
+                        " Choose a workspace, then a collection. Filing clears the draft."
+                    ),
+                    inner,
                 ),
                 dim(),
             )));
@@ -354,13 +370,20 @@ fn render_picker(frame: &mut Frame, picker: &Picker) {
                     Style::default().fg(Color::Yellow),
                 )));
             }
-            lines.push(Line::from(Span::styled(
-                tr!(
-                    " ↑/↓ 选择  Enter 确认  Esc 跳过（草稿保留）  q 跳过",
-                    " ↑/↓ Select  Enter Confirm  Esc/q Keep draft"
-                ),
-                dim(),
-            )));
+            let full = tr!(
+                " ↑/↓ 选择  Enter 确认  Esc 跳过（草稿保留）  q 跳过",
+                " ↑/↓ Select  Enter Confirm  Esc/q Keep draft"
+            );
+            let short = tr!(
+                " ↑/↓ 选择  Enter 确认  Esc/q 保留草稿",
+                " ↑/↓ Select  Enter Confirm  Esc/q Keep draft"
+            );
+            let help = if display_width(full) <= inner {
+                full
+            } else {
+                short
+            };
+            lines.push(Line::from(Span::styled(fit(help, inner), dim())));
         }
         PickMode::Collection => {
             if let Some(root) = &picker.root {
@@ -373,9 +396,12 @@ fn render_picker(frame: &mut Frame, picker: &Picker) {
                 )));
             }
             lines.push(Line::from(Span::styled(
-                tr!(
-                    " 选一个合集收纳；草稿选完后自动清空",
-                    " Choose a collection. Filing clears the draft."
+                fit(
+                    tr!(
+                        " 选一个合集收纳；草稿选完后自动清空",
+                        " Choose a collection. Filing clears the draft."
+                    ),
+                    inner,
                 ),
                 dim(),
             )));
@@ -388,7 +414,7 @@ fn render_picker(frame: &mut Frame, picker: &Picker) {
                 };
                 let prefix = if selected { " ▶  " } else { "    " };
                 lines.push(Line::from(Span::styled(
-                    format!("{prefix}{}", picker.option_label(index)),
+                    fit(&format!("{prefix}{}", picker.option_label(index)), inner),
                     style,
                 )));
             }
@@ -403,13 +429,20 @@ fn render_picker(frame: &mut Frame, picker: &Picker) {
             } else {
                 tr!("  ← 换工作区", "  ← Workspace")
             };
-            lines.push(Line::from(Span::styled(
-                message!(
-                    " ↑/↓ 选择  Enter 确认  Esc 跳过（草稿保留）  q 跳过{back}",
-                    " ↑/↓ Select  Enter Confirm  Esc/q Keep draft{back}"
-                ),
-                dim(),
-            )));
+            let full = message!(
+                " ↑/↓ 选择  Enter 确认  Esc 跳过（草稿保留）  q 跳过{back}",
+                " ↑/↓ Select  Enter Confirm  Esc/q Keep draft{back}"
+            );
+            let short = message!(
+                " ↑/↓ 选择  Enter 确认  Esc/q 保留{back}",
+                " ↑/↓ Select  Enter Confirm  Esc/q Keep{back}"
+            );
+            let help = if display_width(&full) <= inner {
+                full
+            } else {
+                short
+            };
+            lines.push(Line::from(Span::styled(fit(&help, inner), dim())));
         }
         PickMode::Input => {
             if let Some(root) = &picker.root {
@@ -422,11 +455,11 @@ fn render_picker(frame: &mut Frame, picker: &Picker) {
                 )));
             }
             lines.push(Line::from(Span::styled(
-                tr!(" 新合集名：", " New collection name:"),
+                fit(tr!(" 新合集名：", " New collection name:"), inner),
                 Style::default().fg(Color::Gray),
             )));
             lines.push(Line::from(Span::styled(
-                format!("  {}▏", picker.input),
+                search_line(&picker.input, inner),
                 edit_style(),
             )));
             if !picker.message.is_empty() {
@@ -436,9 +469,12 @@ fn render_picker(frame: &mut Frame, picker: &Picker) {
                 )));
             }
             lines.push(Line::from(Span::styled(
-                tr!(
-                    " Enter 确认 · Esc 返回列表",
-                    " Enter Confirm · Esc Back to list"
+                fit(
+                    tr!(
+                        " Enter 确认 · Esc 返回列表",
+                        " Enter Confirm · Esc Back to list"
+                    ),
+                    inner,
                 ),
                 dim(),
             )));
@@ -774,6 +810,37 @@ mod tests {
             "@property collection=\"空合集\"\n\n# 新笔记\n正文\n"
         );
         assert!(!draft_file.exists());
+    }
+
+    #[test]
+    fn picker_render_clamps_to_tiny_terminal() {
+        use ratatui::{backend::TestBackend, Terminal};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("a");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join(".notee"), "").unwrap();
+        let draft_file = dir.path().join("draft.md");
+        fs::write(&draft_file, "# 新笔记\n").unwrap();
+        let mut picker = Picker::new(
+            None,
+            vec![workspace_entry(&root)],
+            Some(root.clone()),
+            "# 新笔记\n",
+            draft_file,
+        );
+        picker.mode = PickMode::Collection;
+        picker.root = Some(root);
+        let mut terminal = Terminal::new(TestBackend::new(16, 16)).unwrap();
+        terminal
+            .draw(|frame| render_picker(frame, &picker))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let width = buffer.area.width as usize;
+        let has_top_border = buffer.content().chunks(width).any(|row| {
+            let text: String = row.iter().map(|cell| cell.symbol()).collect();
+            text.contains('┌') && text.contains('┐')
+        });
+        assert!(has_top_border);
     }
 
     #[test]

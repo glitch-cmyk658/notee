@@ -88,8 +88,8 @@ pub fn run_history(root: Option<&Path>, limit: usize, json_mode: bool) -> Result
                 entry.note.clone()
             };
             let mut line = format!(
-                "{time}  {:<7}  {:>6}ms  {}  [{}]",
-                super::status::run_status_label(&entry.status),
+                "{time}  {}  {:>6}ms  {}  [{}]",
+                crate::ui::pad_right(super::status::run_status_label(&entry.status), 7),
                 entry.duration_ms,
                 note,
                 trigger

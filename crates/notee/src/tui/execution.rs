@@ -307,7 +307,7 @@ impl App {
                     for line in [
                         lang.text(
                             "输入会记录到 .state，请勿填写密码",
-                            "No passwords. Inputs saved in .state.",
+                            "No passwords. Inputs are saved in .state.",
                         ),
                         lang.text(
                             "Enter 下一步 · Ctrl+U 清空 · Esc 取消",
@@ -414,23 +414,49 @@ fn format_report(lang: crate::language::Language, report: RunReport) -> String {
     text
 }
 
-// Split long lines by display columns and keep terminal control bytes out of the frame.
+// Split long lines by display columns and keep terminal control bytes out of
+// the frame. Prefer whitespace boundaries; URLs and CJK without spaces still
+// wrap at the exact column.
 pub(super) fn wrap(text: &str, width: usize) -> Vec<String> {
+    let width = width.max(1);
     let mut rows = Vec::new();
     for line in text.lines() {
-        let mut row = String::new();
-        let mut used = 0;
-        for ch in line.chars() {
-            let ch = if ch.is_control() { ' ' } else { ch };
-            let size = ch.width().unwrap_or(0);
-            if used + size > width && used > 0 {
-                rows.push(std::mem::take(&mut row));
-                used = 0;
+        let cleaned: String = line
+            .chars()
+            .map(|ch| if ch.is_control() { ' ' } else { ch })
+            .collect();
+        let mut rest = cleaned.as_str();
+        while !rest.is_empty() {
+            let total: usize = rest.chars().map(|ch| ch.width().unwrap_or(0)).sum();
+            if total <= width {
+                rows.push(rest.to_string());
+                break;
             }
-            row.push(ch);
-            used += size;
+            let mut used = 0;
+            let mut cut = 0;
+            let mut last_space = None;
+            for (index, ch) in rest.char_indices() {
+                let size = ch.width().unwrap_or(0);
+                if used + size > width {
+                    break;
+                }
+                if ch == ' ' && index > 0 {
+                    last_space = Some(index);
+                }
+                used += size;
+                cut = index + ch.len_utf8();
+            }
+            if cut == 0 {
+                // A single character wider than the requested width.
+                let ch = rest.chars().next().unwrap();
+                rows.push(ch.to_string());
+                rest = &rest[ch.len_utf8()..];
+                continue;
+            }
+            let split = last_space.unwrap_or(cut);
+            rows.push(rest[..split].trim_end().to_string());
+            rest = rest[split..].trim_start_matches(' ');
         }
-        rows.push(row);
     }
     rows
 }
@@ -456,6 +482,20 @@ mod tests {
             output_written: false,
             inputs: std::collections::BTreeMap::new(),
         }
+    }
+
+    #[test]
+    fn wrap_prefers_whitespace_and_keeps_cjk_and_urls_bounded() {
+        assert_eq!(
+            wrap("alpha beta gamma delta", 11),
+            vec!["alpha beta", "gamma delta"]
+        );
+        assert_eq!(wrap("abcdefghijkl", 5), vec!["abcde", "fghij", "kl"]);
+        let rows = wrap("中文😀链接", 5);
+        assert!(rows
+            .iter()
+            .all(|row| { row.chars().map(|ch| ch.width().unwrap_or(0)).sum::<usize>() <= 5 }));
+        assert_eq!(rows.concat(), "中文😀链接");
     }
 
     #[test]

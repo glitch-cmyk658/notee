@@ -33,10 +33,10 @@ end
 local function wait_for(s)
   assert(vim.wait(3000, function() return virtual():find(s, 1, true) end, 10), virtual())
 end
-local prompt, answer, asks = "", 1, 0
-vim.fn.confirm = function(text, _, default)
+local prompt, buttons, answer, asks = "", "", 1, 0
+vim.fn.confirm = function(text, btns, default)
   assert(default == 1)
-  prompt, asks = text, asks + 1
+  prompt, buttons, asks = text, btns, asks + 1
   return answer
 end
 vim.cmd.NoteeDeps()
@@ -44,6 +44,7 @@ assert(output():find("item.md", 1, true), output())
 vim.cmd.NoteeClear()
 vim.cmd.NoteeRun()
 assert(asks == 1 and prompt:find("data = [[Stock]]", 1, true) and prompt:find("item.md", 1, true), prompt)
+assert(buttons == expected("取消(&C)\n运行(&R)", "&Cancel\n&Run"), "localized confirm buttons: " .. tostring(buttons))
 assert(vim.fn.filereadable(root .. "/runs") == 0)
 answer = 2
 vim.cmd.NoteeRun()

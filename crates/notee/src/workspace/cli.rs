@@ -32,7 +32,7 @@ pub fn print_workspace_list(json_mode: bool) -> Result<(), NoteeError> {
             "{}",
             tr!(
                 "notee: 还没有登记任何工作区；用 `notee workspace add <路径>` 添加",
-                "notee: No workspaces registered. Use `notee workspace add <path>` to add one."
+                "notee: no workspaces registered; use `notee workspace add <path>` to add one."
             )
         );
         return Ok(());

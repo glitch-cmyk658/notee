@@ -635,22 +635,43 @@ fn run_inspect(root: Option<&Path>, note: &Path, json_mode: bool) -> Result<(), 
 }
 
 fn print_note_info(info: &NoteInfo) {
-    println!("note: {}", info.note);
-    println!("title: {}", info.title);
-    println!("blocks: {}", info.blocks);
+    let lang = language::current();
+    println!("{} {}", localized!(lang, "笔记：", "note:"), info.note);
+    println!("{} {}", localized!(lang, "标题：", "title:"), info.title);
+    println!(
+        "{} {}",
+        localized!(lang, "代码块：", "blocks:"),
+        info.blocks
+    );
     if let Some(collection) = &info.collection {
-        println!("collection: {collection}");
+        println!("{} {collection}", localized!(lang, "合集：", "collection:"));
     }
     if !info.tags.is_empty() {
-        println!("tags: {}", info.tags.join(", "));
+        println!(
+            "{} {}",
+            localized!(lang, "标签：", "tags:"),
+            info.tags.join(", ")
+        );
     }
     for (key, value) in &info.properties {
-        println!("property: {key} = {value:?}");
+        println!(
+            "{} {key} = {value:?}",
+            localized!(lang, "属性：", "property:")
+        );
     }
     for input in &info.inputs {
         match &input.default {
-            Some(default) => println!("input: {} = {default:?}", input.name),
-            None => println!("input: {} (required)", input.name),
+            Some(default) => println!(
+                "{} {} = {default:?}",
+                localized!(lang, "输入：", "input:"),
+                input.name
+            ),
+            None => println!(
+                "{} {} {}",
+                localized!(lang, "输入：", "input:"),
+                input.name,
+                localized!(lang, "（必填）", "(required)")
+            ),
         }
     }
     for query in &info.queries {
@@ -670,13 +691,18 @@ fn print_note_info(info: &NoteInfo) {
             ));
         }
         parts.push(format!("sort={}", query.sort));
-        println!("query: {} ({})", query.var, parts.join(", "));
+        println!(
+            "{} {} ({})",
+            localized!(lang, "查询：", "query:"),
+            query.var,
+            parts.join(", ")
+        );
     }
     for trigger in &info.triggers {
-        println!("trigger: {trigger}");
+        println!("{} {trigger}", localized!(lang, "触发器：", "trigger:"));
     }
     if let Some(output) = &info.output {
-        println!("output: {output}");
+        println!("{} {output}", localized!(lang, "输出：", "output:"));
     }
 }
 

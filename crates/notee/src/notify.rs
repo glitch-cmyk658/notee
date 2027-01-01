@@ -133,7 +133,7 @@ mod tests {
             error: if ok {
                 None
             } else {
-                Some("python exited with status 1".to_string())
+                Some("Python exited with status 1".to_string())
             },
             duration_ms: 1,
             state_path: PathBuf::from(".state/note.md.json"),
@@ -161,7 +161,7 @@ mod tests {
         let output_only = notification_for(&run_with("", true));
         assert_eq!(output_only.1, "已写入 今日复习.md");
         let failed = notification_for(&run_with("hi", false));
-        assert_eq!(failed.1, "运行失败：python exited with status 1");
+        assert_eq!(failed.1, "运行失败：Python exited with status 1");
         let plain = TriggerRun {
             note: "复习.md".into(),
             title: "去看一下电路实验吧".into(),

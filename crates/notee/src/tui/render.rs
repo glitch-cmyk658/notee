@@ -15,7 +15,7 @@ use crate::ui::{accent_bold, draw_popup, fit, relative_to, shorten_home, width};
 use super::{message_style, scroll_into, App, MessageKind, Tab, CARD_HEIGHT};
 
 // The cursor is always at the end, including when revising long filters.
-pub(super) fn search_line(query: &str, inner: usize) -> String {
+pub(crate) fn search_line(query: &str, inner: usize) -> String {
     if width(query) + 3 <= inner {
         return format!("  {query}▏");
     }
@@ -207,9 +207,12 @@ impl App {
             )));
         }
         lines.push(Line::from(Span::styled(
-            self.prefs
-                .language
-                .text(" Enter 搜索 · Esc 取消", " Enter Search · Esc Cancel"),
+            fit(
+                self.prefs
+                    .language
+                    .text(" Enter 搜索 · Esc 取消", " Enter Search · Esc Cancel"),
+                inner,
+            ),
             Style::default().fg(self.prefs.theme.muted),
         )));
         let height = (lines.len() as u16 + 2).min(area.height);
@@ -267,9 +270,12 @@ impl App {
             )));
         }
         lines.push(Line::from(Span::styled(
-            self.prefs
-                .language
-                .text(" Enter 创建 · Esc 取消", " Enter Create · Esc Cancel"),
+            fit(
+                self.prefs
+                    .language
+                    .text(" Enter 创建 · Esc 取消", " Enter Create · Esc Cancel"),
+                inner,
+            ),
             Style::default().fg(self.prefs.theme.muted),
         )));
         let height = (lines.len() as u16 + 2).min(area.height);
@@ -319,9 +325,12 @@ impl App {
             )));
         }
         lines.push(Line::from(Span::styled(
-            self.prefs
-                .language
-                .text(" Enter 创建 · Esc 取消", " Enter Create · Esc Cancel"),
+            fit(
+                self.prefs
+                    .language
+                    .text(" Enter 创建 · Esc 取消", " Enter Create · Esc Cancel"),
+                inner,
+            ),
             Style::default().fg(self.prefs.theme.muted),
         )));
         let height = (lines.len() as u16 + 2).min(area.height);
@@ -348,12 +357,26 @@ impl App {
         let selected = picker.selected.min(picker.entries.len().saturating_sub(1));
         let start = selected.saturating_sub(max_rows.saturating_sub(1));
         let inner = width.saturating_sub(2) as usize;
+        let status_width = picker
+            .entries
+            .iter()
+            .map(|info| {
+                crate::ui::width(crate::language::trigger_status_label(
+                    &info.status,
+                    self.prefs.language,
+                ))
+            })
+            .max()
+            .unwrap_or(0);
         let mut lines = Vec::new();
         if picker.entries.is_empty() {
             lines.push(Line::from(Span::styled(
-                self.prefs
-                    .language
-                    .text("  （暂无 @trigger）", "  (No @trigger entries)"),
+                fit(
+                    self.prefs
+                        .language
+                        .text("  （暂无 @trigger）", "  (No @trigger entries)"),
+                    inner,
+                ),
                 Style::default().fg(self.prefs.theme.muted),
             )));
         }
@@ -364,11 +387,12 @@ impl App {
             } else {
                 &info.title
             };
+            let status = crate::language::trigger_status_label(&info.status, self.prefs.language);
+            let status_pad = " ".repeat(status_width.saturating_sub(crate::ui::width(status)));
             let text = format!(
-                "{}{}  {}  {}  [{}]",
+                "{}{}  {status}{status_pad}  {}  [{}]",
                 if active { "▶ " } else { "  " },
                 info.next_run.as_deref().unwrap_or("—"),
-                crate::language::trigger_status_label(&info.status, self.prefs.language),
                 title,
                 info.trigger
             );
@@ -392,19 +416,32 @@ impl App {
             };
             lines.push(Line::from(Span::styled(fit(&detail, inner), style)));
         }
+        let full_title = localized!(
+            self.prefs.language,
+            " 触发器 · {}/{} 选择 · Enter 打开 · {} 刷新 · Esc 关闭 ",
+            " Triggers · {}/{} Select · Enter Open · {} Refresh · Esc Close ",
+            self.prefs.keys.get('j'),
+            self.prefs.keys.get('k'),
+            self.prefs.keys.get('r')
+        );
+        let compact_title = localized!(
+            self.prefs.language,
+            " 触发器 · {}/{} 选择 · Enter 打开 · Esc 关闭 ",
+            " Triggers · {}/{} Select · Enter Open · Esc Close ",
+            self.prefs.keys.get('j'),
+            self.prefs.keys.get('k')
+        );
+        let title = if crate::ui::width(&full_title) <= inner {
+            full_title
+        } else {
+            compact_title
+        };
         draw_popup(
             frame,
             self.prefs.theme.popup_bg,
             width,
             height,
-            &localized!(
-                self.prefs.language,
-                " 触发器 · {}/{} 选择 · Enter 打开 · {} 刷新 · Esc 关闭 ",
-                " Triggers · {}/{} Select · Enter Open · {} Refresh · Esc Close ",
-                self.prefs.keys.get('j'),
-                self.prefs.keys.get('k'),
-                self.prefs.keys.get('r')
-            ),
+            &title,
             lines,
         );
     }
@@ -489,14 +526,14 @@ impl App {
                 localized!(
                     self.prefs.language,
                     "  这个合集里还没有笔记（按 {} 新建）",
-                    "  Empty collection ({} New note)",
+                    "  Empty collection (press {} for a new note)",
                     self.prefs.keys.get('n')
                 )
             } else {
                 localized!(
                     self.prefs.language,
                     "  未收纳里还没有笔记（按 {} 新建）",
-                    "  No unfiled notes ({} New note)",
+                    "  No unfiled notes (press {} for a new note)",
                     self.prefs.keys.get('n')
                 )
             };
@@ -565,35 +602,60 @@ impl App {
             status_area,
         );
         let keys = &self.prefs.keys;
+        let fits = |text: &str| width(text) < width_px;
         let help = if self.agenda.is_some() {
-            localized!(
+            let full = localized!(
                 self.prefs.language,
                 "←/→ 切换 ↑/↓ 选择 Enter 阅读 {} 编辑 {} 刷新 Esc 返回合集",
                 "←/→ Switch ↑/↓ Select Enter Read {} Edit {} Refresh Esc Back",
                 keys.get('e'),
                 keys.get('r')
-            )
+            );
+            let compact = localized!(
+                self.prefs.language,
+                "↑/↓ 选择 Enter 阅读 {} 编辑 Esc 返回合集",
+                "↑/↓ Select Enter Read {} Edit Esc Back",
+                keys.get('e')
+            );
+            if fits(&full) {
+                full
+            } else {
+                compact
+            }
         } else {
             let agenda = keys
                 .optional_key('A')
                 .map(|key| localized!(self.prefs.language, "{key} 今日/待办 ", "{key} Agenda "))
                 .unwrap_or_default();
-            if width_px < 108 {
-                localized!(
-                    self.prefs.language,
-                    "{} 搜索 {agenda}←/→ 合集 Enter 阅读 {} 编辑 {} 新建 {} 工作区 {} 退出",
-                    "{} Search {agenda}←/→ Tabs Enter Read {} Edit {} New {} Workspaces {} Quit",
-                    keys.get('/'),
-                    keys.get('e'),
-                    keys.get('n'),
-                    keys.get('w'),
-                    keys.get('q')
-                )
+            let full = localized!(self.prefs.language,
+                "{} 搜索 {agenda}←/→ 合集 {}/{} 选择 Enter 阅读 {} 编辑 {} 新建 {} 新合集 {} 触发器 {} 工作区 {} 退出",
+                "{} Search {agenda}←/→ Tabs {}/{} Select Enter Read {} Edit {} New {} Collection {} Triggers {} Workspaces {} Quit",
+                keys.get('/'), keys.get('j'), keys.get('k'), keys.get('e'), keys.get('n'), keys.get('c'), keys.get('t'), keys.get('w'), keys.get('q'));
+            let short = localized!(
+                self.prefs.language,
+                "{} 搜索 {agenda}←/→ 合集 Enter 阅读 {} 编辑 {} 新建 {} 工作区 {} 退出",
+                "{} Search {agenda}←/→ Tabs Enter Read {} Edit {} New {} Workspaces {} Quit",
+                keys.get('/'),
+                keys.get('e'),
+                keys.get('n'),
+                keys.get('w'),
+                keys.get('q')
+            );
+            let core = localized!(
+                self.prefs.language,
+                "{} 搜索 {} 编辑 {} 新建 {} 退出",
+                "{} Search {} Edit {} New {} Quit",
+                keys.get('/'),
+                keys.get('e'),
+                keys.get('n'),
+                keys.get('q')
+            );
+            if fits(&full) {
+                full
+            } else if fits(&short) {
+                short
             } else {
-                localized!(self.prefs.language,
-                    "{} 搜索 {agenda}←/→ 合集 {}/{} 选择 Enter 阅读 {} 编辑 {} 新建 {} 新合集 {} 触发器 {} 工作区 {} 退出",
-                    "{} Search {agenda}←/→ Tabs {}/{} Select Enter Read {} Edit {} New {} Collection {} Triggers {} Workspaces {} Quit",
-                    keys.get('/'), keys.get('j'), keys.get('k'), keys.get('e'), keys.get('n'), keys.get('c'), keys.get('t'), keys.get('w'), keys.get('q'))
+                core
             }
         };
         frame.render_widget(
@@ -680,7 +742,7 @@ impl App {
                     Some(first) if hit.matches.len() > 1 => localized!(
                         self.prefs.language,
                         "  L{}: {}（共 {} 行）",
-                        "  L{}: {} (lines matched: {})",
+                        "  L{}: {} ({} matching lines)",
                         first.line,
                         first.text,
                         hit.matches.len()
@@ -737,7 +799,7 @@ impl App {
             Paragraph::new(Line::from(Span::styled(fit(&text, width_px), style))),
             status_area,
         );
-        let help = localized!(
+        let full_help = localized!(
             self.prefs.language,
             "{}/{} 选择 Enter 阅读 {} 编辑 {} 改搜索词 Esc 返回列表 {} 返回",
             "{}/{} Select Enter Read {} Edit {} Change search Esc List {} Back",
@@ -747,6 +809,19 @@ impl App {
             self.prefs.keys.get('/'),
             self.prefs.keys.get('q')
         );
+        let compact_help = localized!(
+            self.prefs.language,
+            "{}/{} 选择 Enter 阅读 {} 编辑 Esc 返回",
+            "{}/{} Select Enter Read {} Edit Esc Back",
+            self.prefs.keys.get('j'),
+            self.prefs.keys.get('k'),
+            self.prefs.keys.get('e')
+        );
+        let help = if width(&full_help) < width_px {
+            full_help
+        } else {
+            compact_help
+        };
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 fit(&format!(" {help}"), width_px),
@@ -905,22 +980,37 @@ impl App {
             Paragraph::new(Line::from(Span::styled(fit(&status, width_px), style))),
             status_area,
         );
-        let help = localized!(
+        let run = self
+            .prefs
+            .keys
+            .run_key()
+            .map(|key| localized!(self.prefs.language, "{key} 运行 ", "{key} Run "))
+            .unwrap_or_default();
+        let full_help = localized!(
             self.prefs.language,
-            "{}/{} 滚动 PgUp/PgDn 翻页 {} 编辑 {}{} 触发器 {} 工作区 {} 列表",
-            "{}/{} Scroll PgUp/PgDn Page {} Edit {}{} Triggers {} Workspaces {} List",
+            "{}/{} 滚动 PgUp/PgDn 翻页 {} 编辑 {run}{} 触发器 {} 工作区 {} 列表",
+            "{}/{} Scroll PgUp/PgDn Page {} Edit {run}{} Triggers {} Workspaces {} List",
             self.prefs.keys.get('j'),
             self.prefs.keys.get('k'),
             self.prefs.keys.get('e'),
-            self.prefs
-                .keys
-                .run_key()
-                .map(|key| localized!(self.prefs.language, "{key} 运行 ", "{key} Run "))
-                .unwrap_or_default(),
             self.prefs.keys.get('t'),
             self.prefs.keys.get('w'),
             self.prefs.keys.get('q')
         );
+        let compact_help = localized!(
+            self.prefs.language,
+            "{}/{} 滚动 {} 编辑 {run}{} 列表",
+            "{}/{} Scroll {} Edit {run}{} List",
+            self.prefs.keys.get('j'),
+            self.prefs.keys.get('k'),
+            self.prefs.keys.get('e'),
+            self.prefs.keys.get('q')
+        );
+        let help = if width(&full_help) < width_px {
+            full_help
+        } else {
+            compact_help
+        };
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 fit(&format!(" {help}"), width_px),

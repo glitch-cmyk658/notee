@@ -309,13 +309,13 @@ pub fn check_note_at_in(
             localized!(
                 language,
                 "Python 编译检查失败（退出码 {code}）",
-                "python compile check failed (exit code {code})"
+                "Python compile check failed (exit code {code})"
             )
         } else {
             localized!(
                 language,
                 "Python 编译检查被信号终止",
-                "python compile check terminated by signal"
+                "Python compile check was terminated by a signal"
             )
         }
     });
@@ -464,10 +464,15 @@ pub(crate) fn merged_inputs(
         .map(|decl| decl.name.as_str())
         .collect();
     if !missing.is_empty() {
+        let noun = if missing.len() == 1 {
+            "input"
+        } else {
+            "inputs"
+        };
         return Err(NoteeError::Input(localized!(
             language,
             "缺少必填输入：{}（请使用 --input name=value）",
-            "missing required input(s): {} (pass --input name=value)",
+            "missing required {noun}: {} (pass --input name=value)",
             missing.join(", ")
         )));
     }
@@ -477,10 +482,15 @@ pub(crate) fn merged_inputs(
         .map(String::as_str)
         .collect();
     if !unknown.is_empty() {
+        let noun = if unknown.len() == 1 {
+            "input"
+        } else {
+            "inputs"
+        };
         return Err(NoteeError::Input(localized!(
             language,
             "未知输入：{}",
-            "unknown input(s): {}",
+            "unknown {noun}: {}",
             unknown.join(", ")
         )));
     }
@@ -683,12 +693,12 @@ fn run_loaded(
             Some(code) => localized!(
                 language,
                 "Python 退出，状态码为 {code}",
-                "python exited with status {code}"
+                "Python exited with status {code}"
             ),
             None => localized!(
                 language,
                 "Python 进程被信号终止",
-                "python terminated by signal"
+                "Python was terminated by a signal"
             ),
         })
     };

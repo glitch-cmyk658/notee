@@ -23,7 +23,7 @@ pub enum NoteeError {
         #[source]
         source: std::io::Error,
     },
-    #[error("{}", localized!(*language, "找不到 Python 解释器 `{python}`", "python interpreter `{python}` not found"))]
+    #[error("{}", localized!(*language, "找不到 Python 解释器 `{python}`", "Python interpreter `{python}` not found"))]
     PythonNotFound {
         python: String,
         language: Language,

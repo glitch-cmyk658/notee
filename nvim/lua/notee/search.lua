@@ -27,23 +27,6 @@ local function error_text(data)
   return type(err) == "string" and err or nil
 end
 
--- Cut text to roughly `width` display columns so CJK snippets stay readable.
-local function fit(text, width)
-  text = trim(text or "")
-  if vim.fn.strdisplaywidth(text) <= width then
-    return text
-  end
-  local lo, hi = 0, vim.fn.strchars(text)
-  while lo < hi do
-    local mid = math.ceil((lo + hi) / 2)
-    if vim.fn.strdisplaywidth(vim.fn.strcharpart(text, 0, mid)) <= width - 1 then
-      lo = mid
-    else
-      hi = mid - 1
-    end
-  end
-  return vim.fn.strcharpart(text, 0, lo) .. "…"
-end
 
 -- Split `:NoteeSearch` arguments into CLI flags and query words. Flags mirror
 -- `notee search`; `--` ends flag parsing so a query can start with `-`.
@@ -105,8 +88,8 @@ end
 
 -- Highlight plain query words inside a truncated snippet. Regex queries keep
 -- the snippet uncolored (Rust's regex syntax may not match Vim's).
-local function snippet_segments(text, query, plain)
-  local shown = fit(text, 90)
+local function snippet_segments(text, query, plain, max_width)
+  local shown = ui.fit(text, max_width or 90)
   if #shown == 0 then
     return { { tr("(空行)", "(empty line)"), "NoteeMeta" } }
   end
@@ -162,7 +145,7 @@ local function snippet_segments(text, query, plain)
   return parts
 end
 
-local function build_rows(data, root)
+local function build_rows(data, root, line_width)
   local query = data.query or ""
   local plain = data.regex ~= true
   local rows, lines = {}, {}
@@ -177,26 +160,40 @@ local function build_rows(data, root)
     local matches = type(hit.matches) == "table" and hit.matches or {}
     if #matches == 0 then
       rows[#rows + 1] = { path = path, line = 1, text = tr("(匹配标题/文件名)", "(title or filename match)") }
-      lines[#lines + 1] = {
+      lines[#lines + 1] = ui.clip_segments({
         { rel, "NoteePath" },
         { tr("  (匹配标题/文件名)", "  (title or filename match)"), "NoteeMeta" },
-      }
+      }, line_width)
     else
       for _, matched in ipairs(matches) do
         local lnum = tonumber(matched.line) or 1
         local text = trim(tostring(matched.text or ""))
         rows[#rows + 1] = { path = path, line = lnum, text = text }
+        local prefix_width = ui.width(rel) + ui.width(":" .. lnum) + 2
+        local snippet_width = math.max(8, line_width - prefix_width)
         local parts = {
           { rel, "NoteePath" },
           { ":" .. lnum, "NoteeLine" },
           { "  " },
         }
-        vim.list_extend(parts, snippet_segments(text, query, plain))
-        lines[#lines + 1] = parts
+        vim.list_extend(parts, snippet_segments(text, query, plain, snippet_width))
+        lines[#lines + 1] = ui.clip_segments(parts, line_width)
       end
     end
   end
   return rows, lines, #hits
+end
+
+local function clip_lines(lines, line_width)
+  local out = {}
+  for i, line in ipairs(lines) do
+    if type(line) == "string" then
+      out[i] = ui.fit(line, line_width)
+    else
+      out[i] = ui.clip_segments(line, line_width)
+    end
+  end
+  return out
 end
 
 local function set_quickfix(query, rows)
@@ -218,7 +215,8 @@ function M.search_root(root, args)
     echo(tr("NoteE: 搜索失败：", "NoteE: Search failed: ") .. (err or tr("未知错误", "unknown error")), "WarningMsg")
     return false
   end
-  local rows, lines, notes = build_rows(data, root)
+  local float_width = ui.float_width(0.85, 110)
+  local rows, lines, notes = build_rows(data, root, float_width)
   local query = data.query or args.query
   set_quickfix(query, rows)
 
@@ -233,17 +231,18 @@ function M.search_root(root, args)
     body[#body + 1] = ""
     body[#body + 1] = { { tr("警告（%d）", "Warnings (%d)"):format(#warnings), "NoteeHeading" } }
     for _, warning in ipairs(warnings) do
-      body[#body + 1] = { { "  " .. fit(warning, 100), "NoteeWarning" } }
+      body[#body + 1] = { { "  " .. ui.fit(warning, math.max(1, float_width - 2)), "NoteeWarning" } }
     end
   end
   body[#body + 1] = ""
   body[#body + 1] = { { tr("j/k 选择 · Enter 跳转 · q 关闭", "j/k select · Enter jump · q close"), "NoteeHint" } }
+  body = clip_lines(body, float_width)
 
   if open_float_state then
     ui.close_float(open_float_state)
     open_float_state = nil
   end
-  local short_query = fit(query, 40)
+  local short_query = ui.fit(query, math.max(8, float_width - 34))
   local title = #rows == 0
     and tr(" NoteE 搜索 · %s · 没有匹配 ", " NoteE search · %s · no matches "):format(short_query)
     or tr(" NoteE 搜索 · %s · %d 篇 / %d 处 ", " NoteE search · %s · notes %d / matches %d "):format(short_query, notes, #rows)

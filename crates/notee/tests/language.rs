@@ -150,7 +150,7 @@ fn low_level_errors_keep_their_kind_and_context_in_both_languages() {
             &["run", "input.md"],
             "input",
             "缺少必填输入：who",
-            "missing required input(s): who",
+            "missing required input: who",
         ),
         (
             &["run", "input.md", "--input", "bad"],
@@ -168,7 +168,7 @@ fn low_level_errors_keep_their_kind_and_context_in_both_languages() {
             &["check", "run.md", "--python", "./no-python"],
             "python_not_found",
             "找不到 Python 解释器 `./no-python`",
-            "python interpreter `./no-python` not found",
+            "Python interpreter `./no-python` not found",
         ),
         (
             &["search", "--regex", "["],
@@ -244,7 +244,7 @@ fn runtime_errors_translate_the_summary_and_preserve_python_stderr() {
     .unwrap();
     for (lang, summary) in [
         ("zh-CN", "Python 退出，状态码为 1"),
-        ("en", "python exited with status 1"),
+        ("en", "Python exited with status 1"),
     ] {
         let out = cli(home)
             .args(["--lang", lang, "--json", "run", "run.md"])

@@ -371,9 +371,12 @@ impl PickerState {
                 )));
             }
             lines.push(Line::from(Span::styled(
-                self.prefs
-                    .language
-                    .text(" Enter 确认 · Esc 取消", " Enter Confirm · Esc Cancel"),
+                fit(
+                    self.prefs
+                        .language
+                        .text(" Enter 确认 · Esc 取消", " Enter Confirm · Esc Cancel"),
+                    inner,
+                ),
                 Style::default().fg(self.prefs.theme.muted),
             )));
             let height = (lines.len() as u16 + 2).min(area.height);

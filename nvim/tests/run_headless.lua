@@ -105,6 +105,7 @@ local ok = wait_for(function()
 end)
 check(ok, "NoteeRun printed hello world; output: " .. output_text())
 check(output_text():find(expected("NoteE run · 成功", "NoteE run · ok"), 1, true) ~= nil, "run header present: " .. output_text())
+check(output_text():find(expected("1 个代码块", "1 block"), 1, true) ~= nil, "singular block label: " .. output_text())
 local outbuf = find_output()
 check(outbuf ~= nil and #vim.fn.win_findbuf(outbuf) > 0, "output window opened")
 check(vim.api.nvim_get_current_buf() == note_buf, "focus returned to the note buffer")
@@ -147,6 +148,9 @@ check(ok, "syntax error shown in output and quickfix; output: " .. output_text()
 local qf = vim.fn.getqflist({ title = 1, items = 1 })
 check(qf.title and qf.title:find("NoteE", 1, true) ~= nil, "quickfix title is NoteE")
 check(#qf.items >= 1 and qf.items[1].lnum == 4, "quickfix points at line 4")
+if #qf.items == 1 then
+  check(output_text():find(expected("-- quickfix: 1 个错误", "-- quickfix: 1 error"), 1, true) ~= nil, "singular quickfix label: " .. output_text())
+end
 check(
   qf.items[1].bufnr and vim.api.nvim_buf_get_name(qf.items[1].bufnr) == bad,
   "quickfix entry points at bad.md"

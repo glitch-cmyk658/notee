@@ -53,28 +53,28 @@ pub fn normalize_collection_name_in(raw: &str, language: Language) -> Result<Str
         return Err(NoteeError::Invalid(localized!(
             language,
             "合集名不能为空",
-            "Enter a collection name"
+            "Collection name cannot be empty"
         )));
     }
     if name == INBOX_COLLECTION_NAME {
         return Err(NoteeError::Invalid(localized!(
             language,
             "「{INBOX_COLLECTION_NAME}」是保留名称，不能用作合集名",
-            "“{INBOX_COLLECTION_NAME}” is reserved"
+            "“{INBOX_COLLECTION_NAME}” is a reserved collection name"
         )));
     }
     if name.chars().any(|ch| ch.is_control()) {
         return Err(NoteeError::Invalid(localized!(
             language,
             "合集名不能包含换行或控制字符",
-            "Remove line breaks and control characters from the collection name"
+            "Collection name cannot contain line breaks or control characters"
         )));
     }
     if name.chars().count() > MAX_COLLECTION_NAME_CHARS {
         return Err(NoteeError::Invalid(localized!(
             language,
             "合集名太长（最多 {MAX_COLLECTION_NAME_CHARS} 个字符）",
-            "Use at most {MAX_COLLECTION_NAME_CHARS} characters for the collection name"
+            "Collection name is too long (max {MAX_COLLECTION_NAME_CHARS} characters)"
         )));
     }
     Ok(name.to_string())

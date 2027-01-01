@@ -109,14 +109,21 @@ fn handle_vault_done(
 }
 
 fn print_watched_roots(roots: &[PathBuf]) {
-    println!(
-        "{}",
+    let count = roots.len();
+    let text = if count == 1 {
+        message!(
+            "notee daemon: 现在监听 {} 个工作区",
+            "notee daemon: watching {} workspace",
+            count
+        )
+    } else {
         message!(
             "notee daemon: 现在监听 {} 个工作区",
             "notee daemon: watching {} workspaces",
-            roots.len()
+            count
         )
-    );
+    };
+    println!("{text}");
     for root in roots {
         println!("  {}", shorten_home(root));
     }

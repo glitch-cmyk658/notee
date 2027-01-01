@@ -194,10 +194,10 @@ fn cli_inspect_reports_parsed_metadata_without_executing() {
     let human = run_notee(root, &["inspect", note.to_str().unwrap()]);
     assert_eq!(human.status.code(), Some(0));
     let stdout = String::from_utf8_lossy(&human.stdout);
-    assert!(stdout.contains("title: Inspect me"), "stdout: {stdout}");
-    assert!(stdout.contains("input: who (required)"), "stdout: {stdout}");
+    assert!(stdout.contains("标题： Inspect me"), "stdout: {stdout}");
+    assert!(stdout.contains("输入： who （必填）"), "stdout: {stdout}");
     assert!(
-        stdout.contains("trigger: every day 08:00"),
+        stdout.contains("触发器： every day 08:00"),
         "stdout: {stdout}"
     );
 

@@ -207,6 +207,10 @@ vim.ui.select = function(items, opts, on_choice)
     table.insert(select_calls, { items = items, prompt = opts and opts.prompt })
     check(items[1] == expected("（不归类，放未收纳）", "(Leave in Inbox)"), "localized Inbox choice")
     check(items[#items] == expected("＋ 新建合集…", "+ New collection…"), "localized new collection choice")
+    check(
+        opts and opts.prompt and opts.prompt:find(expected("选择合集", "Choose a collection"), 1, true) ~= nil,
+        "localized collection prompt: " .. tostring(opts and opts.prompt)
+    )
     on_choice(items[1], 1)
 end
 check(links.create_from_cursor(buf) == true, "create_from_cursor returns true")
@@ -599,6 +603,69 @@ if s_win then
     vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("q", true, false, true), "mx", false)
 end
 check(find_float() == nil, ":ns search float closes with q")
+-- Narrow terminals clip every search/backlinks row to the float width.
+local old_columns, old_lines = vim.o.columns, vim.o.lines
+vim.o.columns, vim.o.lines = 60, 24
+write("a-very-long-search-result-filename-for-narrow-layout-checks.md", {
+    "# Long",
+    "beta " .. string.rep("word ", 30),
+    "",
+})
+links.invalidate()
+check(search.open(buf, { "beta" }) == true, "narrow search returns true")
+s_win = find_float()
+check(s_win ~= nil, "narrow search float opened")
+if s_win then
+    local width = vim.api.nvim_win_get_config(s_win).width
+    local function flatten(value)
+        if type(value) == "string" then
+            return value
+        elseif type(value) == "table" then
+            local parts = {}
+            for _, item in ipairs(value) do
+                parts[#parts + 1] = flatten(item)
+            end
+            return table.concat(parts)
+        end
+        return ""
+    end
+    local title = flatten(vim.api.nvim_win_get_config(s_win).title)
+    check(vim.fn.strdisplaywidth(title) <= width, "search title fits narrow float: " .. title)
+    for _, line in ipairs(vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(s_win), 0, -1, false)) do
+        check(
+            vim.fn.strdisplaywidth(line) <= width,
+            "search row exceeds narrow float width: " .. line
+        )
+    end
+    vim.api.nvim_set_current_win(s_win)
+    vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("q", true, false, true), "mx", false)
+end
+check(find_float() == nil, "narrow search float closes")
+
+vim.cmd("edit " .. vim.fn.fnameescape(beta))
+buf = current_buf()
+links.toggle_backlinks(buf)
+local b_win = nil
+for _, win in ipairs(vim.api.nvim_list_wins()) do
+    if vim.api.nvim_win_get_config(win).relative ~= "" then
+        b_win = win
+    end
+end
+check(b_win ~= nil, "narrow backlinks float opened")
+if b_win then
+    local width = vim.api.nvim_win_get_config(b_win).width
+    for _, line in ipairs(vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(b_win), 0, -1, false)) do
+        check(
+            vim.fn.strdisplaywidth(line) <= width,
+            "backlinks row exceeds narrow float width: " .. line
+        )
+    end
+    links.toggle_backlinks(buf)
+end
+vim.o.columns, vim.o.lines = old_columns, old_lines
+vim.fn.delete(root .. "/a-very-long-search-result-filename-for-narrow-layout-checks.md")
+links.invalidate()
+
 -- Force a rebuild of the link index after adding meta.md for later tests.
 links.invalidate()
 

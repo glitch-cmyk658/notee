@@ -176,12 +176,13 @@ pub(super) fn trigger_line(
     last_run: Option<(&HistoryEntry, bool, bool)>,
 ) -> String {
     let when = format!("{:<16}", info.next_run.as_deref().unwrap_or("—"));
-    let mut line = format!(
-        "{when}  {:<8}  {} ({})  [{}]",
+    let status = crate::ui::pad_right(
         crate::language::trigger_status_label(&info.status, crate::language::current()),
-        info.title,
-        info.note,
-        info.trigger
+        8,
+    );
+    let mut line = format!(
+        "{when}  {status}  {} ({})  [{}]",
+        info.title, info.note, info.trigger
     );
     if let Some(message) = &info.message {
         line.push_str(&format!("  — {message}"));

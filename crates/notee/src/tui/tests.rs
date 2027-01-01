@@ -1508,9 +1508,71 @@ fn english_input_warning_fits_small_terminals() {
     type_chars(&mut app, "R");
     let prompt = run_frame(&mut app, 40);
     assert!(
-        prompt.contains("No passwords. Inputs saved in .state."),
+        prompt.contains("No passwords. Inputs are saved in"),
         "{prompt}"
     );
+    assert!(prompt.contains(".state."), "{prompt}");
+}
+
+#[test]
+fn english_narrow_footers_keep_core_actions() {
+    let (_dir, mut app) = make_app();
+    std::rc::Rc::get_mut(&mut app.prefs).unwrap().language = crate::language::Language::English;
+    let list = run_frame(&mut app, 40);
+    for action in ["Search", "Edit", "New", "Quit"] {
+        assert!(
+            list.contains(action),
+            "missing {action} in list footer: {list}"
+        );
+    }
+
+    let (_reader_dir, mut reader) = reader_app("@py\nprint(1)\n@end\n");
+    std::rc::Rc::get_mut(&mut reader.prefs).unwrap().language = crate::language::Language::English;
+    let reading = run_frame(&mut reader, 40);
+    for action in ["Scroll", "Edit", "Run", "List"] {
+        assert!(
+            reading.contains(action),
+            "missing {action} in reader footer: {reading}"
+        );
+    }
+
+    type_chars(&mut app, "/A");
+    app.handle_key(key(KeyCode::Enter));
+    let search = run_frame(&mut app, 40);
+    for action in ["Select", "Read", "Edit", "Back"] {
+        assert!(
+            search.contains(action),
+            "missing {action} in search footer: {search}"
+        );
+    }
+}
+
+#[test]
+fn trigger_picker_uses_compact_title_on_narrow_terminals() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("vault");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join(".notee"), "").unwrap();
+    fs::write(
+        root.join("a.md"),
+        "# Note A\n@trigger every day 08:00\n@py\nprint(1)\n@end\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("b.md"),
+        "# Note B\n@input who\n@trigger cron=\"* * * * *\"\n@py\nprint(who)\n@end\n",
+    )
+    .unwrap();
+    let vault = Vault::load(&root).unwrap();
+    let mut app = App::new(Default::default(), root, vault);
+    std::rc::Rc::get_mut(&mut app.prefs).unwrap().language = crate::language::Language::English;
+    app.handle_key(key(KeyCode::Char('t')));
+    let screen = run_frame(&mut app, 60);
+    assert!(
+        screen.contains("Triggers · j/k Select · Enter Open · Esc Close"),
+        "{screen}"
+    );
+    assert!(screen.contains("Enter Open") && screen.contains("Esc Close"));
 }
 
 #[test]
