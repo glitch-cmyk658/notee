@@ -482,10 +482,11 @@ fn print_fired_human(run: &TriggerRun, root: &Path, show_root: bool) {
     } else {
         run.trigger.clone()
     };
+    let action = tr!("运行", "run");
     match &run.report {
         Some(report) => {
             println!(
-                "{time}  run {note} [{}] → {} ({}ms)",
+                "{time}  {action} {note} [{}] → {} ({}ms)",
                 trigger,
                 report.status.label(crate::language::current()),
                 report.duration_ms
@@ -502,8 +503,8 @@ fn print_fired_human(run: &TriggerRun, root: &Path, show_root: bool) {
             println!(
                 "{}",
                 message!(
-                    "{time}  run {note} [{trigger}] → 未执行: {error}",
-                    "{time}  run {note} [{trigger}] → skipped: {error}"
+                    "{time}  {action} {note} [{trigger}] → 未执行：{error}",
+                    "{time}  {action} {note} [{trigger}] → skipped: {error}"
                 )
             );
         }

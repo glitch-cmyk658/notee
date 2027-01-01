@@ -26,6 +26,31 @@ struct Check {
     message: String,
 }
 
+impl Check {
+    // Keep the stable check name in JSON and translate only the terminal label.
+    fn label(&self) -> &str {
+        let zh = match self.name {
+            "settings" => "配置",
+            "scope" => "检查范围",
+            "workspace" => "工作区",
+            "vault" => "笔记库",
+            "marker" => "根目录标记",
+            "timeout" => "超时",
+            "cache" => "索引缓存",
+            "note" => "笔记",
+            "trigger" => "触发器",
+            "link" => "链接",
+            "daemon" => "守护进程",
+            "daemon.lock" => "守护进程锁",
+            "notifications" => "桌面通知",
+            "python" => "Python",
+            "python-lsp" => "Python 语言服务",
+            other => other,
+        };
+        crate::language::current().text(zh, self.name)
+    }
+}
+
 #[derive(Default)]
 struct Report {
     root: Option<String>,
@@ -76,7 +101,7 @@ impl Report {
                     Level::Warning => "!",
                     Level::Error => "✗",
                 };
-                writeln!(out, "{icon} {}  {}", item.name, clean(&item.message))?;
+                writeln!(out, "{icon} {}  {}", item.label(), clean(&item.message))?;
             }
             writeln!(
                 out,

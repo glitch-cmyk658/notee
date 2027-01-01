@@ -28,6 +28,10 @@ fn help_and_commands_follow_settings_and_global_overrides() {
     assert!(output(home, &["search", "--lang", "auto", "--help"]).contains("Full-text search"));
     assert!(output(home, &["--root", ".", "history"]).contains("暂无执行历史"));
     assert!(output(home, &["--root", ".", "history", "--lang", "en"]).contains("No run history"));
+    let zh = output(home, &["--root", ".", "doctor"]);
+    assert!(zh.contains("配置  ") && zh.contains("笔记库  "), "{zh}");
+    let json = output(home, &["--root", ".", "doctor", "--json"]);
+    assert!(json.contains(r#""name":"vault""#));
     fs::write(&settings, "language = 'en'").unwrap();
     assert!(output(home, &["--root", ".", "search", "missing"]).contains("No matching notes"));
     assert!(output(home, &["--root", ".", "triggers"]).contains("no heartbeat"));

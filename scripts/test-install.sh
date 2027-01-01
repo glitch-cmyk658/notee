@@ -25,6 +25,16 @@ LC_ALL=zh_CN.UTF-8 ./install.sh --lang zh-CN --help | grep -q '安装 NoteE'
 printf 'language = "zh-CN"\n' >"$XDG_CONFIG_HOME/notee/settings.toml"
 LC_ALL=C.UTF-8 ./install.sh --help | grep -q '安装 NoteE'
 LC_ALL=C.UTF-8 ./install.sh --lang en --help | grep -q 'Install NoteE'
+LC_ALL=C ./install.sh --lang auto --help | grep -q 'Install NoteE'
+LC_ALL=C ./install.sh --lang=zh-CN --help >"$tmp/help"
+grep -q '用法' "$tmp/help"
+grep -q '显示此帮助' "$tmp/help"
+expect_error ./install.sh --lang zh-CN --bad
+grep -q '无法识别的参数.*--bad' "$tmp/error"
+expect_error ./install.sh --lang zh-CN --binary
+grep -q '需要一个参数' "$tmp/error"
+expect_error ./install.sh --lang bad
+grep -q '无效选项' "$tmp/error"
 rm -f "$XDG_CONFIG_HOME/notee/settings.toml"
 if ./install.sh --lang en --uninstall --all >"$tmp/error" 2>&1; then
   echo 'unexpected success: --uninstall --all'; exit 1

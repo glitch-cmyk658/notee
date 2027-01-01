@@ -426,25 +426,28 @@ pub(super) fn wrap(text: &str, width: usize) -> Vec<String> {
             .map(|ch| if ch.is_control() { ' ' } else { ch })
             .collect();
         let mut rest = cleaned.as_str();
+        if rest.is_empty() {
+            rows.push(String::new());
+        }
         while !rest.is_empty() {
-            let total: usize = rest.chars().map(|ch| ch.width().unwrap_or(0)).sum();
-            if total <= width {
-                rows.push(rest.to_string());
-                break;
-            }
+            // Scan only this row. Measuring the entire suffix per row is quadratic.
             let mut used = 0;
             let mut cut = 0;
             let mut last_space = None;
             for (index, ch) in rest.char_indices() {
                 let size = ch.width().unwrap_or(0);
-                if used + size > width {
-                    break;
-                }
                 if ch == ' ' && index > 0 {
                     last_space = Some(index);
                 }
+                if used + size > width {
+                    break;
+                }
                 used += size;
                 cut = index + ch.len_utf8();
+            }
+            if cut == rest.len() {
+                rows.push(rest.to_string());
+                break;
             }
             if cut == 0 {
                 // A single character wider than the requested width.
@@ -482,6 +485,16 @@ mod tests {
             output_written: false,
             inputs: std::collections::BTreeMap::new(),
         }
+    }
+
+    #[test]
+    fn wrap_preserves_blank_lines_and_long_output() {
+        assert_eq!(wrap("a\n\nb\n", 20), ["a", "", "b"]);
+        assert_eq!(wrap("alpha beta gamma", 10), ["alpha beta", "gamma"]);
+        let line = "x".repeat(256 * 1024);
+        let rows = wrap(&line, 60);
+        assert_eq!(rows.len(), line.len().div_ceil(60));
+        assert_eq!(rows.concat(), line);
     }
 
     #[test]

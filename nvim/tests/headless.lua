@@ -603,6 +603,15 @@ if s_win then
     vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("q", true, false, true), "mx", false)
 end
 check(find_float() == nil, ":ns search float closes with q")
+do
+    local ui = require("notee.ui")
+    local old = vim.o.ambiwidth
+    vim.o.ambiwidth = "double"
+    for width = 1, 5 do
+        check(ui.width(ui.fit("abcdef", width)) <= width, "double-width ellipsis fits " .. width)
+    end
+    vim.o.ambiwidth = old
+end
 -- Narrow terminals clip every search/backlinks row to the float width.
 local old_columns, old_lines = vim.o.columns, vim.o.lines
 vim.o.columns, vim.o.lines = 60, 24

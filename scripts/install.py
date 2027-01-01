@@ -40,7 +40,7 @@ def preference(argv):
             return args[index + 1]
         if arg.startswith("--lang="):
             return arg.split("=", 1)[1]
-    return "auto"
+    return None
 
 
 def locale_language():
@@ -77,7 +77,24 @@ def resolve_language(value):
         return "zh-CN"
     if value == "en":
         return "en"
+    if value == "auto":
+        return locale_language()
     return settings_language() or locale_language()
+
+
+# argparse uses gettext even for generated headings and errors. Translate
+# its templates before interpolation so paths and user arguments stay intact.
+ARGPARSE_ZH = {
+    "usage: ": "用法：",
+    "options": "选项",
+    "optional arguments": "可选参数",
+    "show this help message and exit": "显示此帮助并退出",
+    "argument %(argument_name)s: %(message)s": "参数 %(argument_name)s：%(message)s",
+    "unrecognized arguments: %s": "无法识别的参数：%s",
+    "expected one argument": "需要一个参数",
+    "ignored explicit argument %r": "不接受参数值 %r",
+    "invalid choice: %(value)r (choose from %(choices)s)": "无效选项 %(value)r（可选值：%(choices)s）",
+}
 
 
 class Parser(argparse.ArgumentParser):
@@ -88,6 +105,16 @@ class Parser(argparse.ArgumentParser):
 def options(argv):
     global _LANGUAGE
     _LANGUAGE = resolve_language(preference(argv))
+    gettext = argparse._
+    try:
+        argparse._ = lambda text: tr(ARGPARSE_ZH.get(text, text), text)
+        return parse_options(argv)
+    finally:
+        argparse._ = gettext
+
+
+def parse_options(argv):
+    global _LANGUAGE
     parser = Parser(
         allow_abbrev=False,
         prog="./install.sh",
@@ -99,10 +126,9 @@ def options(argv):
     parser.add_argument(
         "--lang",
         choices=("auto", "zh-CN", "en"),
-        default="auto",
         help=tr(
-            "界面语言：auto 跟随 settings.toml 或系统 locale（默认）",
-            "Interface language: auto follows settings.toml or the system locale (default)",
+            "默认读取全局配置，再看系统语言。auto 跳过配置",
+            "Use global settings, then the system locale. auto skips settings.",
         ),
     )
     parser.add_argument(

@@ -35,13 +35,14 @@ function M.fit(text, max)
   if M.width(text) <= max then
     return text
   end
-  if max == 1 then
-    return "…"
+  local budget = max - M.width("…")
+  if budget < 0 then
+    return ""
   end
   local lo, hi = 0, vim.fn.strchars(text)
   while lo < hi do
     local mid = math.ceil((lo + hi) / 2)
-    if M.width(vim.fn.strcharpart(text, 0, mid)) <= max - 1 then
+    if M.width(vim.fn.strcharpart(text, 0, mid)) <= budget then
       lo = mid
     else
       hi = mid - 1

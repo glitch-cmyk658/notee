@@ -144,6 +144,7 @@ Run the installer as a regular user from a trusted checkout or extracted package
 ./install.sh --system --uninstall
 ```
 
+- The installer checks the global `language` setting first, then the system locale. Pass `--lang en` or `--lang zh-CN` for this installation. Use `--lang auto` to skip the setting and follow the system locale.
 - To reuse a build, pass `--binary ./target/release/notee`. For packaging, set `DESTDIR` to an absolute staging path to avoid sudo. The installer uses standard Linux paths. If you customize XDG data directories, include the corresponding `share` directory in your search path.
 - Upgrades keep previously installed options. The installer checks files against `share/notee/install.json` under the installation prefix. It stops on unmanaged files, symlinks, or local edits. Inspect and move conflicts aside before retrying. Uninstalling preserves notes, settings, runtime data, and empty directories.
 - `--nvim` installs to `share/nvim/site/pack/notee/start/notee`. Add `require("notee").setup()` to your own Neovim configuration. The installer leaves it untouched. Skip this option if a plugin manager already loads NoteE.

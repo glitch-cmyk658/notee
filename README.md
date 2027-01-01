@@ -144,6 +144,7 @@ notee demo --lang zh-CN
 ./install.sh --system --uninstall
 ```
 
+- 安装器默认先读取全局设置中的 `language`，再按系统语言选择。用 `--lang zh-CN` 或 `--lang en` 指定本次安装的语言，`--lang auto` 跳过配置，直接跟随系统语言。
 - 已有构建可加 `--binary ./target/release/notee`。打包时可指定绝对路径 `DESTDIR` 暂存文件，此时不调用 sudo。安装路径采用 Linux 默认目录，自定义 XDG 数据目录时需确保相应的 `share` 在搜索路径中。
 - 再次安装会保留之前选装的组件。脚本依据安装前缀下的 `share/notee/install.json` 校验文件。遇到同名外部文件、软链接或本地修改会停止，请先检查并移走冲突项。卸载保留笔记、配置、运行数据和空目录。
 - `--nvim` 安装到 `share/nvim/site/pack/notee/start/notee`。在自己的 nvim 配置里调用 `require("notee").setup()`，脚本不修改配置。已通过插件管理器加载时跳过该选项。

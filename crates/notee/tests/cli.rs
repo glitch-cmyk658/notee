@@ -212,6 +212,23 @@ fn cli_inspect_reports_parsed_metadata_without_executing() {
 }
 
 #[test]
+fn cli_daemon_once_localizes_run_label() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    write(&root.join(".notee"), "");
+    write(
+        &root.join("timer.md"),
+        "# Timer\n@trigger cron=\"* * * * *\"\n",
+    );
+    let out = common::daemon_once(root).output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success() && text.contains("运行 timer.md"),
+        "{out:?}"
+    );
+}
+
+#[test]
 fn cli_daemon_once_history_and_triggers() {
     let dir = tempdir().unwrap();
     let root = dir.path();
