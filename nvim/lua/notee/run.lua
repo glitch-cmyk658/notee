@@ -300,7 +300,7 @@ local function run_command(ctx, command, extra)
   local ok, err = pcall(vim.system, args, { text = true }, function(result)
     vim.schedule(function()
       handle_result(ctx, command, result)
-      if command == "run" then
+      if command == "run" and ctx.buf then
         require("notee.preview").refresh(ctx.buf)
       end
     end)
@@ -353,10 +353,21 @@ function M.dependents(buf)
   show_deps(buf, true)
 end
 
+local function changed()
+  error_msg(tr("NoteE: 笔记已变化，请重新核对", "NoteE: Note changed. Review it again."))
+  return false
+end
+
+-- Ignore access time: inspecting a report can itself change it.
+local function revision(path)
+  local stat = vim.uv.fs_stat(path)
+  return stat and { stat.dev, stat.ino, stat.size, stat.mtime, stat.ctime }
+end
+
 local function confirm_bindings(ctx, extra)
-  -- Rust decides which lines really declare dependencies, including fences.
-  local lines = vim.api.nvim_buf_get_lines(ctx.buf, 0, -1, false)
-  if not vim.iter(lines):any(function(line) return line:find("@depends", 1, true) end) then
+  -- An unopened report has no buffer. Always check its actual dependencies.
+  local lines = ctx.buf and vim.api.nvim_buf_get_lines(ctx.buf, 0, -1, false)
+  if not ctx.report and not vim.iter(lines):any(function(line) return line:find("@depends", 1, true) end) then
     return true
   end
   local data, err = metadata(ctx.note_path, ctx.root, "deps")
@@ -364,14 +375,26 @@ local function confirm_bindings(ctx, extra)
     error_msg("NoteE: " .. err)
     return false
   end
-  if #data.dependencies == 0 then
+  if ctx.report then
+    -- A picker or input prompt can stay open while files move or links change.
+    local direct = vim.iter(data.dependencies):any(function(dep)
+      return vim.uv.fs_realpath(ctx.root .. "/" .. dep.path) == ctx.source
+    end)
+    if not direct then
+      return changed()
+    end
+  elseif #data.dependencies == 0 then
     return true
   end
   local function unchanged()
-    local ok, disk = pcall(vim.fn.readfile, ctx.note_path)
-    if not ok or not vim.deep_equal(disk, lines) or vim.bo[ctx.buf].modified then
-      error_msg(tr("NoteE: 笔记已变化，请重新核对", "NoteE: Note changed. Review it again."))
-      return false
+    if ctx.report and (not ctx.source_unchanged() or not vim.deep_equal(ctx.revision, revision(ctx.note_path))) then
+      return changed()
+    end
+    if ctx.buf then
+      local ok, disk = pcall(vim.fn.readfile, ctx.note_path)
+      if not ok or not vim.deep_equal(disk, lines) or vim.bo[ctx.buf].modified then
+        return changed()
+      end
     end
     return true
   end
@@ -394,7 +417,9 @@ local function confirm_bindings(ctx, extra)
   end
   vim.list_extend(extra, { "--review-id", data.review_id })
   if #prompt > 0 then
-    prompt[#prompt + 1] = tr("按以上绑定运行当前笔记？", "Run the current note with these bindings?")
+    prompt[#prompt + 1] = ctx.report
+      and tr("按以上绑定运行报告 %s？", "Run report %s with these bindings?"):format(vim.fn.strtrans(ctx.report))
+      or tr("按以上绑定运行当前笔记？", "Run the current note with these bindings?")
     if vim.fn.confirm(table.concat(prompt, "\n"), tr("取消(&C)\n运行(&R)", "&Cancel\n&Run"), 1) ~= 2 then
       return false
     end
@@ -402,11 +427,7 @@ local function confirm_bindings(ctx, extra)
   return unchanged()
 end
 
-function M.run_current()
-  local ctx = prepare(vim.api.nvim_get_current_buf())
-  if not ctx then
-    return
-  end
+local function run_note(ctx)
   local names, err = M.required_inputs(ctx.note_path, ctx.root)
   if not names then
     error_msg(tr("NoteE: 读取 @input 声明失败: ", "NoteE: Could not read @input declarations: ") .. tostring(err))
@@ -419,6 +440,76 @@ function M.run_current()
   if confirm_bindings(ctx, extra) then
     run_command(ctx, "run", extra)
   end
+end
+
+function M.run_current()
+  local ctx = prepare(vim.api.nvim_get_current_buf())
+  if ctx then
+    run_note(ctx)
+  end
+end
+
+function M.refresh(buf)
+  local ctx = prepare(buf)
+  if not ctx then
+    return
+  end
+  local source = vim.uv.fs_realpath(ctx.note_path)
+  local saved = revision(ctx.note_path)
+  local data, err = metadata(ctx.note_path, ctx.root, "deps", true)
+  if not data then
+    return error_msg("NoteE: " .. err)
+  end
+  local reports, seen = {}, {}
+  for _, item in ipairs(data.consumers) do
+    if seen[item.source] == nil then
+      reports[#reports + 1] = item.source
+      seen[item.source] = revision(ctx.root .. "/" .. item.source) or false
+    end
+  end
+  if #reports == 0 then
+    return vim.api.nvim_echo({ { tr("NoteE: 没有直接依赖此笔记的报告", "NoteE: No reports depend directly on this note") } },
+      true, {})
+  end
+  local function source_unchanged()
+    return source and saved and vim.deep_equal(saved, revision(source))
+      and vim.api.nvim_buf_is_loaded(buf) and not vim.bo[buf].modified
+      and vim.uv.fs_realpath(vim.api.nvim_buf_get_name(buf)) == source
+  end
+  vim.ui.select(reports, {
+    prompt = tr("选择要运行的报告（将执行 Python）", "Choose a report to run (executes Python)"),
+    format_item = vim.fn.strtrans,
+  }, function(report)
+    if not report then
+      return
+    end
+    if not source_unchanged() then
+      return changed()
+    end
+    local path = ctx.root .. "/" .. report
+    local target = vim.uv.fs_realpath(path)
+    if not target or target == source or not vim.deep_equal(seen[report], revision(path)) then
+      return changed()
+    end
+    local report_buf
+    for _, b in ipairs(vim.api.nvim_list_bufs()) do
+      if vim.api.nvim_buf_is_loaded(b) and vim.uv.fs_realpath(vim.api.nvim_buf_get_name(b)) == target then
+        if vim.bo[b].modified then
+          return error_msg(tr("NoteE: 请先保存报告 %s", "NoteE: Save report %s first"):format(vim.fn.strtrans(report)))
+        end
+        report_buf = b
+      end
+    end
+    run_note({
+      buf = report_buf,
+      root = ctx.root,
+      note_path = path,
+      report = report,
+      source = source,
+      revision = seen[report],
+      source_unchanged = source_unchanged,
+    })
+  end)
 end
 
 function M.check_current()

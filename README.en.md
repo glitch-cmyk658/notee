@@ -175,7 +175,7 @@ Use `~/.config/notee/settings.toml` to configure language, terminal editor, shor
 
 Python runs with your user permissions, without a sandbox. It can access files, use the network, and launch processes. Output path restrictions and `--timeout` help prevent mistakes and hangs. They provide no isolation.
 
-You explicitly start each run with `notee run` or Neovim’s `:ce`. **Enabling `notee daemon` allows scheduled execution across all registered workspaces.** Any note with an `@trigger` is eligible if every declared `@input` has a default.
+You can run a note with `notee run` or Neovim’s `:ce`. In the source version, [`:NoteeRefresh`](docs/nvim.en.md) saves the data note and runs the dependent report you select. **Enabling `notee daemon` allows scheduled execution across all registered workspaces.** Any note with an `@trigger` is eligible if every declared `@input` has a default.
 
 **Opening a vault in the TUI registers it automatically.** This includes starting `notee` or `notee tui` inside a vault or any of its subdirectories, setting `NOTEE_ROOT`, or passing `--root DIR` to the TUI. You can also register a workspace with `notee workspace add`, by pressing `a` in the workspace picker, or by filing a quick note.
 

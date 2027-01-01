@@ -39,10 +39,13 @@ cd ~/notee-playground && nvim welcome.md
 | `:co` | Close the output split and clear quickfix entries written by this plugin |
 | `:NoteeRun` / `:NoteeCheck` / `:NoteeClear` | Long forms of the three commands above |
 | `:NoteeDeps` / `:NoteeDependents` | Read-only view of `@depends` sources on disk or reports that directly use the current note |
+| `:NoteeRefresh` | Save the current note and choose one direct `@depends` report to run |
 | `:NoteePreview` | Read-only verification and a view of the last successful result and recent errors in the output split, without saving or running the note |
 | `:NoteeBacklinks` | Toggle the backlinks floating window |
 | `:links` / `:NoteeLinks` | Link statistics float: totals/resolved/broken/ambiguous/missing headings/orphans, per-collection stats, and broken links (`<CR>` jumps to the source line) |
 | `:NoteeSearch` / `:ns` | Full-text search in the current vault (`notee search` arguments: `--regex`/`--collection`/`--tag`/`--property`/`--limit`; prompts when no query is given). Results go to quickfix and appear in a floating list (`j/k` select, `<CR>` jump to the match, `q`/`<Esc>` close; paths, line numbers, matched words, and hints use distinct highlights, and the selected row is highlighted) |
+
+After changing a budget from 100 to 120, run `:NoteeRefresh` and choose the balance report by its vault-relative path. Selecting it authorizes running its Python, even when there is only one choice. Required inputs and binding checks work as in `:ce`. The output opens in a split while you stay in the budget note. Save any edits to the report first. If the data note or report changes on disk while you choose a report, enter inputs or confirm dependencies, the refresh stops. Review the changes before running `:NoteeRefresh` again. Cancelling keeps the data note saved and skips execution. A normal `:w` never runs Python. The list excludes indirect dependencies, ordinary links and `@query` matches.
 
 When running a report with [`@depends`](cli.en.md#single-note-inputs), `:ce` first saves the current note and lists variables, links, and actual paths on the first binding or when a target changes. The default is cancel; choose run to execute. If the vault contains unsaved notes, it warns that this run reads only from disk. Upstream scripts are never executed.
 

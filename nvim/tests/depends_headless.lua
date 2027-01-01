@@ -76,5 +76,86 @@ vim.cmd.NoteeRun()
 runs(3)
 assert(vim.deep_equal(vim.fn.readfile(root .. "/runs"), { "Stock", "Stock", "Replacement" }))
 assert(vim.fn.filereadable(root .. "/bad") == 0)
+-- Refresh from the data note without opening the selected report.
+local balance = "reports/余额 report.md"
+vim.fn.mkdir(root .. "/reports", "p")
+local code = { "@depends budget = [[Stock]]", "@input expense", "@py",
+  'value = int(budget["text"].splitlines()[1]) - int(expense)',
+  'print("balance", value)', 'with open("../runs", "a") as f: f.write(str(value) + "\\n")', "@end" }
+vim.fn.writefile(code, root .. "/" .. balance)
+vim.fn.writefile({ "@depends other = [[report]]", "@py", "open('bad','w')", "@end" }, root .. "/indirect.md")
+vim.cmd.split(vim.fn.fnameescape(root .. "/Stock.md"))
+local stock = vim.api.nvim_get_current_buf()
+vim.api.nvim_buf_set_lines(stock, 1, -1, false, { "100", "@py", "open('bad','w')", "@end" })
+local pick, picks, inputs = nil, 0, 0
+vim.ui.select = function(items, opts, callback)
+  assert(vim.deep_equal(items, { "report.md", balance }), vim.inspect(items))
+  assert(opts.prompt == expected("选择要运行的报告（将执行 Python）", "Choose a report to run (executes Python)"))
+  assert(opts.format_item(items[2]) == balance)
+  picks, pick = picks + 1, callback
+end
+vim.fn.input = function(label)
+  assert(label == "expense: ")
+  inputs = inputs + 1
+  return "30"
+end
+vim.cmd.write()
+assert(picks == 0)
+vim.api.nvim_buf_set_lines(stock, 1, 2, false, { "120" })
+vim.cmd.NoteeRefresh()
+assert(picks == 1 and vim.fn.readfile(root .. "/Stock.md")[2] == "120")
+pick(nil)
+assert(inputs == 0)
+vim.api.nvim_buf_set_lines(buf, 0, 1, false, { "# Unsaved" })
+vim.cmd.NoteeRefresh()
+pick("report.md")
+assert(vim.bo[buf].modified and vim.fn.readfile(report)[1] == "# Report")
+vim.api.nvim_buf_set_lines(buf, 0, 1, false, { "# Report" })
+vim.bo[buf].modified = false
+vim.cmd.NoteeRefresh()
+vim.fn.writefile({ "@py", "open('bad','w')", "@end" }, root .. "/" .. balance)
+pick(balance)
+vim.fn.writefile(code, root .. "/" .. balance)
+-- A file can change after selecting a report, during input or confirmation.
+local function change_stock(value)
+  local lines = vim.api.nvim_buf_get_lines(stock, 0, -1, false)
+  lines[2] = value
+  vim.fn.writefile(lines, root .. "/Stock.md")
+end
+local function expect_changed()
+  vim.cmd("messages clear")
+  vim.cmd.NoteeRefresh()
+  pick(balance)
+  local messages = vim.fn.execute("messages")
+  assert(messages:find(expected("笔记已变化，请重新核对", "Note changed. Review it again."), 1, true), messages)
+  change_stock("120")
+end
+local input, confirm = vim.fn.input, vim.fn.confirm
+vim.fn.input = function() change_stock("1000") return "30" end
+expect_changed()
+vim.fn.input = input
+vim.fn.confirm = function() change_stock("2000") return 2 end
+expect_changed()
+vim.fn.confirm = confirm
+answer = 1
+vim.cmd.NoteeRefresh()
+pick(balance)
+assert(asks == 6 and prompt:find(balance, 1, true), prompt)
+answer = 2
+vim.cmd.NoteeRefresh()
+pick(balance)
+assert(inputs == 3)
+assert(vim.wait(4000, function() return output():find("balance 90", 1, true) end, 10), output())
+assert(vim.api.nvim_get_current_buf() == stock and vim.fn.bufloaded(root .. "/" .. balance) == 0)
+runs(4)
+assert(vim.fn.readfile(root .. "/runs")[4] == "90")
+vim.cmd.NoteeRefresh()
+pick("report.md")
+runs(5)
+assert(vim.fn.readfile(root .. "/runs")[5] == "Replacement")
+vim.cmd.edit(vim.fn.fnameescape(root .. "/indirect.md"))
+vim.cmd.NoteeRefresh()
+assert(picks == 8)
+assert(vim.fn.filereadable(root .. "/bad") == 0)
 vim.fn.delete(root, "rf")
 print("NoteE dependency tests passed")

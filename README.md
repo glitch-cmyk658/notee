@@ -170,7 +170,7 @@ notee demo --lang zh-CN
 
 ## 安全模型
 
-NoteE 里的 Python 以你当前用户权限运行，没有沙箱；`@output` 路径限制和 `--timeout` 只是防误操作与可靠性保护，不是安全边界。手动 `notee run` / nvim `:ce` 是显式触发，但**启用 `notee daemon` 就等于把已登记工作区里带 `@trigger` 且所有 `@input` 都有默认值的笔记交给它定时自动执行**（网络、文件、子进程都不受限）。
+NoteE 里的 Python 以你当前用户权限运行，没有沙箱；`@output` 路径限制和 `--timeout` 只是防误操作与可靠性保护，不是安全边界。手动 `notee run` 和 nvim `:ce` 是显式触发，源码版 [`:NoteeRefresh`](docs/nvim.md) 保存数据笔记后运行你选中的报告，但**启用 `notee daemon` 就等于把已登记工作区里带 `@trigger` 且所有 `@input` 都有默认值的笔记交给它定时自动执行**（网络、文件、子进程都不受限）。
 
 **用 TUI 打开笔记库会自动登记该库。** 在库根目录或其子目录运行 `notee` 或 `notee tui`，以及通过 `NOTEE_ROOT` 或 `--root DIR` 指定 TUI 打开的库，都会触发登记。使用 `notee workspace add`、在工作区选择页按 `a` 添加目录或用 `quick` 收纳笔记也会登记工作区。
 

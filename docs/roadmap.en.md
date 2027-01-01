@@ -55,11 +55,10 @@ These are alternative features and a suggested order. Command syntax and behavio
 
 ### Note linkage
 
-Start by experimenting with "save and refresh". For example, after changing a budget from 100 to 120, choosing to refresh a balance report should show the balance change from 70 to 90 after subtracting a 30 lunch expense. A normal save still only writes files; the user decides when to run the report's Python.
+The Neovim source version now supports [`:NoteeRefresh`](nvim.en.md) for one direct report at a time. A regular save never runs Python.
 
 | Feature | Use case |
 |---|---|
-| Save and refresh | After editing a data note, save and recalculate selected dependent reports in one action. |
 | Section-level dependencies | Use `@depends data = [[Lab Notes#Experiment 3]]` to read only the section under one heading. |
 | Stale report center | See in the TUI which reports have changed inputs and which results need updating. |
 | Result diff | Compare two runs of the same report to find what changed. |
@@ -94,7 +93,7 @@ For the implementation challenges of LSP quick fixes and section-level dependenc
 
 | Order | Feature | Rough effort |
 |---|---|---|
-| 1 | Save and refresh (note linkage phase 3) | Medium to large |
+| 1 | Save and refresh (single-report Neovim version ready for user testing) | Medium to large |
 | 2 | Stale report center | Medium |
 | 3 | Wiki-link refactoring | Medium to large |
 | 4 | LSP quick fixes | Medium |
