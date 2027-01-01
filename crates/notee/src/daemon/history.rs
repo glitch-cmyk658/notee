@@ -89,7 +89,10 @@ pub fn run_history(root: Option<&Path>, limit: usize, json_mode: bool) -> Result
             };
             let mut line = format!(
                 "{time}  {:<7}  {:>6}ms  {}  [{}]",
-                entry.status, entry.duration_ms, note, trigger
+                super::status::run_status_label(&entry.status),
+                entry.duration_ms,
+                note,
+                trigger
             );
             if let Some(error) = &entry.error {
                 line.push_str("  ← ");

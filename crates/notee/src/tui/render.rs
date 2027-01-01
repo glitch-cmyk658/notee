@@ -368,7 +368,7 @@ impl App {
                 "{}{}  {}  {}  [{}]",
                 if active { "▶ " } else { "  " },
                 info.next_run.as_deref().unwrap_or("—"),
-                info.status,
+                crate::language::trigger_status_label(&info.status, self.prefs.language),
                 title,
                 info.trigger
             );

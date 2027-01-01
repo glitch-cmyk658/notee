@@ -287,7 +287,7 @@ fn cli_daemon_once_history_and_triggers() {
     assert!(stdout.contains("cron=\"* * * * *\""), "stdout: {stdout}");
     assert!(stdout.contains("Minutely"), "stdout: {stdout}");
     assert!(stdout.contains("minutely.md"), "stdout: {stdout}");
-    assert!(stdout.contains("armed"), "stdout: {stdout}");
+    assert!(stdout.contains("已启用"), "stdout: {stdout}");
 }
 
 #[cfg(unix)]
@@ -1583,7 +1583,7 @@ fn cli_triggers_reports_daemon_heartbeat_and_last_run() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("daemon: 运行中"), "stdout: {stdout}");
     assert!(stdout.contains("上次"), "stdout: {stdout}");
-    assert!(stdout.contains("ok"), "stdout: {stdout}");
+    assert!(stdout.contains("成功"), "stdout: {stdout}");
     assert!(stdout.contains("（手动）"), "stdout: {stdout}");
 
     // Only one of two registered vaults is watched -> warning in human output.
@@ -2155,20 +2155,20 @@ fn cli_triggers_last_run_is_per_trigger() {
         .lines()
         .find(|line| line.contains("[at 08:00]"))
         .unwrap_or_else(|| panic!("missing [at 08:00] line:\n{stdout}"));
-    assert!(at_08.contains("上次") && at_08.contains("ok"), "{at_08}");
-    assert!(!at_08.contains("error"), "{at_08}");
+    assert!(at_08.contains("上次") && at_08.contains("成功"), "{at_08}");
+    assert!(!at_08.contains("失败"), "{at_08}");
     let every_20 = stdout
         .lines()
         .find(|line| line.contains("[every day 20:00]"))
         .unwrap_or_else(|| panic!("missing [every day 20:00] line:\n{stdout}"));
-    assert!(every_20.contains("error"), "{every_20}");
-    assert!(!every_20.contains(" ok"), "{every_20}");
+    assert!(every_20.contains("失败"), "{every_20}");
+    assert!(!every_20.contains(" 成功"), "{every_20}");
     let manual = stdout
         .lines()
         .find(|line| line.contains("[at 09:00]"))
         .unwrap_or_else(|| panic!("missing [at 09:00] line:\n{stdout}"));
     assert!(
-        manual.contains("（手动）") && manual.contains("ok"),
+        manual.contains("（手动）") && manual.contains("成功"),
         "{manual}"
     );
     let mixed_07 = stdout
@@ -2176,7 +2176,7 @@ fn cli_triggers_last_run_is_per_trigger() {
         .find(|line| line.contains("[at 07:00]"))
         .unwrap_or_else(|| panic!("missing [at 07:00] line:\n{stdout}"));
     assert!(
-        mixed_07.contains("ok") && !mixed_07.contains("（补发）"),
+        mixed_07.contains("成功") && !mixed_07.contains("（补发）"),
         "{mixed_07}"
     );
     let mixed_21 = stdout
@@ -2184,7 +2184,7 @@ fn cli_triggers_last_run_is_per_trigger() {
         .find(|line| line.contains("[every day 21:00]"))
         .unwrap_or_else(|| panic!("missing [every day 21:00] line:\n{stdout}"));
     assert!(
-        mixed_21.contains("ok") && mixed_21.contains("（补发）"),
+        mixed_21.contains("成功") && mixed_21.contains("（补发）"),
         "{mixed_21}"
     );
 }

@@ -163,6 +163,14 @@ pub(super) fn collect_last_runs(roots: &[PathBuf]) -> LastRuns {
     runs
 }
 
+pub(super) fn run_status_label(status: &str) -> &str {
+    use notee_core::RunStatus;
+    [RunStatus::Ok, RunStatus::Error, RunStatus::Timeout]
+        .into_iter()
+        .find(|value| value.as_str() == status)
+        .map_or(status, |value| value.label(crate::language::current()))
+}
+
 pub(super) fn trigger_line(
     info: &TriggerInfo,
     last_run: Option<(&HistoryEntry, bool, bool)>,
@@ -170,7 +178,10 @@ pub(super) fn trigger_line(
     let when = format!("{:<16}", info.next_run.as_deref().unwrap_or("—"));
     let mut line = format!(
         "{when}  {:<8}  {} ({})  [{}]",
-        info.status, info.title, info.note, info.trigger
+        crate::language::trigger_status_label(&info.status, crate::language::current()),
+        info.title,
+        info.note,
+        info.trigger
     );
     if let Some(message) = &info.message {
         line.push_str(&format!("  — {message}"));
@@ -180,7 +191,7 @@ pub(super) fn trigger_line(
             "上次 {} {}",
             "last run {} {}",
             format_local_minute(entry.started_at_ms),
-            entry.status
+            run_status_label(&entry.status)
         );
         if late {
             last.push_str(tr!("（补发）", " (late)"));

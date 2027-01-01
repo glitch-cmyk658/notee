@@ -322,6 +322,11 @@ fn trigger_picker_lists_and_opens_notes() {
     assert_eq!(entries.len(), 2);
     assert_eq!(entries[0].note, "a.md");
     assert_eq!(entries[1].status, "disabled");
+    let zh = run_frame(&mut app, 100);
+    assert!(zh.contains("已启用") && zh.contains("已禁用"), "{zh}");
+    std::rc::Rc::get_mut(&mut app.prefs).unwrap().language = crate::language::Language::English;
+    let en = run_frame(&mut app, 100);
+    assert!(en.contains("armed") && en.contains("disabled"), "{en}");
     app.handle_key(key(KeyCode::Char('G')));
     app.handle_key(key(KeyCode::Enter));
     assert!(app.trigger_picker.is_none());

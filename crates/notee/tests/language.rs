@@ -260,3 +260,57 @@ fn runtime_errors_translate_the_summary_and_preserve_python_stderr() {
             .contains("RuntimeError: 原文"));
     }
 }
+
+#[test]
+fn history_and_triggers_localize_labels_without_rewriting_records() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::write(
+        root.join("task.md"),
+        "@trigger at 07:00\n@py\nraise SystemExit(7)\n@end\n",
+    )
+    .unwrap();
+    let failed = cli(root)
+        .args(["--root", ".", "--lang=en", "run", "task.md"])
+        .output()
+        .unwrap();
+    assert!(!failed.status.success());
+    let path = root.join(".state/history.jsonl");
+    let original = fs::read(&path).unwrap();
+    let mut record: serde_json::Value = serde_json::from_slice(&original).unwrap();
+    assert_eq!(record["status"], "error");
+    let error = record["error"].as_str().unwrap().to_owned();
+    for (lang, armed, last) in [
+        ("zh-CN", "已启用", "失败（手动）"),
+        ("en", "armed", "error (manual)"),
+    ] {
+        let list = output(root, &["--root", ".", "--lang", lang, "triggers"]);
+        assert!(list.contains(armed) && list.contains(last), "{list}");
+        let json = output(root, &["--root", ".", "--lang", lang, "triggers", "--json"]);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["triggers"][0]["status"], "armed");
+    }
+    assert_eq!(fs::read(&path).unwrap(), original);
+
+    for (status, label) in [
+        ("error", "失败"),
+        ("timeout", "超时"),
+        ("ok", "成功"),
+        ("future", "future"),
+    ] {
+        record["status"] = status.into();
+        let stored = format!("{record}\n");
+        fs::write(&path, &stored).unwrap();
+        for (lang, expected) in [("zh-CN", label), ("en", status)] {
+            let line = output(root, &["--root", ".", "--lang", lang, "history"]);
+            assert!(
+                line.contains(&format!("  {expected}  ")) && line.contains(&error),
+                "{line}"
+            );
+            let json = output(root, &["--root", ".", "--lang", lang, "history", "--json"]);
+            let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+            assert_eq!(value["entries"][0], record);
+        }
+        assert_eq!(fs::read_to_string(&path).unwrap(), stored);
+    }
+}

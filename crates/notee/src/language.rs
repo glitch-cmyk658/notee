@@ -44,6 +44,16 @@ pub fn current() -> Language {
     notee_core::language::diagnostics(Language::default())
 }
 
+pub fn trigger_status_label(status: &str, language: Language) -> &str {
+    match status {
+        "armed" => language.text("已启用", "armed"),
+        "disabled" => language.text("已禁用", "disabled"),
+        "fired" => language.text("已触发", "fired"),
+        "never" => language.text("无匹配", "never"),
+        _ => status,
+    }
+}
+
 pub fn initialize(preference: Option<Preference>) {
     notee_core::language::initialize_diagnostics(|| {
         preference
