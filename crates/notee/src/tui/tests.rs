@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use notee_core::vault::NoteRecord;
 
-use crate::ui::{width, TerminalAction};
+use crate::ui::{width, EditorFailure, TerminalAction};
 use crate::workspace::{Registry, WorkspaceEntry};
 
 fn temp_vault() -> (tempfile::TempDir, PathBuf) {
@@ -266,7 +266,12 @@ fn session_after_edit_reloads_or_reports_editor_failure() {
         _ => panic!("expected TerminalAction::Edit"),
     }
 
-    session.after_edit(Err("editor exited with status 1".to_string()));
+    session.after_edit(Err(EditorFailure::ExitCode(1)));
+    let app = session.vault.as_ref().unwrap();
+    assert!(app.status.contains("编辑器异常退出"), "{}", app.status);
+    assert!(app.status.contains("1"), "{}", app.status);
+
+    session.after_edit(Err(EditorFailure::Other("boom".to_string())));
     let app = session.vault.as_ref().unwrap();
     assert!(app.status.contains("编辑器失败"), "{}", app.status);
 
@@ -275,6 +280,23 @@ fn session_after_edit_reloads_or_reports_editor_failure() {
     let app = session.vault.as_ref().unwrap();
     assert_eq!(app.selected_note().unwrap().title, "新的 A");
     assert!(app.status.contains("已重新加载"), "{}", app.status);
+
+    let english = crate::settings::Tui {
+        language: crate::language::Language::English,
+        ..Default::default()
+    };
+    let (dir, root) = temp_vault();
+    let config = dir.path().join("config/notee/config.json");
+    let state = dir.path().join("state/notee/state.json");
+    let mut registry = Registry::load_at(config, state).unwrap();
+    registry.add_workspace(&root);
+    let mut session = Session::new(std::rc::Rc::new(english), registry, Some(root)).unwrap();
+    session.after_edit(Err(EditorFailure::ExitCode(2)));
+    let app = session.vault.as_ref().unwrap();
+    assert_eq!(app.status, "Editor exited with code 2");
+    session.after_edit(Err(EditorFailure::Other("boom".to_string())));
+    let app = session.vault.as_ref().unwrap();
+    assert_eq!(app.status, "Editor failed: boom");
 }
 
 #[test]

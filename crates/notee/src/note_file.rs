@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 
 use notee_core::NoteeError;
 
+use crate::language::Language;
+
 pub fn escape_property_value(value: &str) -> String {
     value
         .replace('\\', "\\\\")
@@ -12,7 +14,7 @@ pub fn escape_property_value(value: &str) -> String {
         .replace('\t', "\\t")
 }
 
-pub fn sanitize_stem(title: &str) -> String {
+pub fn sanitize_stem(title: &str, lang: Language) -> String {
     let mut out = String::new();
     let mut dash = false;
     for ch in title.chars() {
@@ -33,7 +35,7 @@ pub fn sanitize_stem(title: &str) -> String {
         stem = trim(&stem.chars().take(60).collect::<String>());
     }
     if stem.is_empty() {
-        "随手记".to_string()
+        lang.text("随手记", "Quick-note").to_string()
     } else {
         stem
     }
@@ -91,7 +93,7 @@ pub fn create_note(
         ));
     }
     content.push_str(&format!("# {title}\n"));
-    write_new_note(root, &sanitize_stem(title), &content)
+    write_new_note(root, &sanitize_stem(title, lang), &content)
 }
 
 #[cfg(test)]
@@ -145,5 +147,7 @@ mod tests {
         assert_eq!(again, root.join("会议-记录-2.md"));
         assert_eq!(fs::read_to_string(&again).unwrap(), "# 会议 记录\n");
         assert!(create_note(crate::language::Language::Chinese, root, "   ", None).is_err());
+        assert_eq!(sanitize_stem("???", Language::Chinese), "随手记");
+        assert_eq!(sanitize_stem("???", Language::English), "Quick-note");
     }
 }

@@ -391,7 +391,7 @@ impl App {
 }
 
 fn format_report(lang: crate::language::Language, report: RunReport) -> String {
-    let mut text = format!("{} · {} ms", report.status.as_str(), report.duration_ms);
+    let mut text = format!("{} · {} ms", report.status.label(lang), report.duration_ms);
     if let Some(error) = report.error {
         text.push_str(&format!("\n{error}"));
     }
@@ -433,4 +433,43 @@ pub(super) fn wrap(text: &str, width: usize) -> Vec<String> {
         rows.push(row);
     }
     rows
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::language::Language;
+    use notee_core::RunStatus;
+
+    fn report(status: RunStatus, error: Option<&str>) -> RunReport {
+        RunReport {
+            ok: status == RunStatus::Ok,
+            status,
+            blocks: 0,
+            exit_code: None,
+            stdout: String::new(),
+            stderr: String::new(),
+            error: error.map(str::to_string),
+            duration_ms: 42,
+            state_path: std::path::PathBuf::new(),
+            output_path: None,
+            output_written: false,
+            inputs: std::collections::BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn report_status_uses_interface_language() {
+        let zh = format_report(Language::Chinese, report(RunStatus::Timeout, Some("超时")));
+        assert!(zh.starts_with("超时 · 42 ms"), "{zh}");
+        let en = format_report(
+            Language::English,
+            report(RunStatus::Timeout, Some("timeout")),
+        );
+        assert!(en.starts_with("timeout · 42 ms"), "{en}");
+        let zh_ok = format_report(Language::Chinese, report(RunStatus::Ok, None));
+        assert!(zh_ok.starts_with("成功 · 42 ms"), "{zh_ok}");
+        let en_ok = format_report(Language::English, report(RunStatus::Ok, None));
+        assert!(en_ok.starts_with("ok · 42 ms"), "{en_ok}");
+    }
 }

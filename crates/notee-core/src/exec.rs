@@ -116,11 +116,21 @@ pub enum RunStatus {
 }
 
 impl RunStatus {
+    /// Stable machine-readable value for JSON and persisted state.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Ok => "ok",
             Self::Error => "error",
             Self::Timeout => "timeout",
+        }
+    }
+
+    /// User-facing label for human output.
+    pub fn label(self, language: Language) -> &'static str {
+        match self {
+            Self::Ok => language.text("成功", "ok"),
+            Self::Error => language.text("失败", "error"),
+            Self::Timeout => language.text("超时", "timeout"),
         }
     }
 }

@@ -7,7 +7,7 @@ use crossterm::event::KeyEvent;
 use notee_core::{NoteeError, Vault};
 use ratatui::Frame;
 
-use crate::ui::{shorten_home, TerminalAction};
+use crate::ui::{shorten_home, EditorFailure, TerminalAction};
 use crate::workspace::{self, Registry};
 
 use super::{Action, Active, App, MessageKind, PickerAction, PickerState, Session};
@@ -308,18 +308,30 @@ impl Session {
         }
     }
 
-    pub(super) fn after_edit(&mut self, result: Result<(), String>) {
+    pub(super) fn after_edit(&mut self, result: Result<(), EditorFailure>) {
         let Some(app) = self.vault.as_mut() else {
             return;
         };
         match result {
             Ok(()) => app.reload_after_edit(),
             Err(error) => app.set_status(
-                localized!(
-                    self.prefs.language,
-                    "编辑器失败：{error}",
-                    "Editor failed: {error}"
-                ),
+                match error {
+                    EditorFailure::ExitCode(code) => localized!(
+                        self.prefs.language,
+                        "编辑器异常退出（退出码 {code}）",
+                        "Editor exited with code {code}"
+                    ),
+                    EditorFailure::Signal(signal) => localized!(
+                        self.prefs.language,
+                        "编辑器被信号 {signal} 终止",
+                        "Editor was terminated by signal {signal}"
+                    ),
+                    EditorFailure::Other(error) => localized!(
+                        self.prefs.language,
+                        "编辑器失败：{error}",
+                        "Editor failed: {error}"
+                    ),
+                },
                 MessageKind::Error,
             ),
         }

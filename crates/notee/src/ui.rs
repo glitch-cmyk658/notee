@@ -152,6 +152,29 @@ pub enum TerminalAction {
     Edit(PathBuf),
 }
 
+/// Why the external editor did not complete normally. Formatting is left to
+/// the caller, which knows the active interface language.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EditorFailure {
+    ExitCode(i32),
+    Signal(i32),
+    Other(String),
+}
+
+fn editor_failure(status: std::process::ExitStatus) -> EditorFailure {
+    if let Some(code) = status.code() {
+        return EditorFailure::ExitCode(code);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(signal) = status.signal() {
+            return EditorFailure::Signal(signal);
+        }
+    }
+    EditorFailure::Other(status.to_string())
+}
+
 fn editor_command() -> String {
     env::var("VISUAL")
         .ok()
@@ -237,7 +260,7 @@ fn run_editor(
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
     path: &Path,
     editor: Option<&[String]>,
-) -> io::Result<Result<(), String>> {
+) -> io::Result<Result<(), EditorFailure>> {
     disable_raw_mode()?;
     if let Err(error) = execute!(
         terminal.backend_mut(),
@@ -268,8 +291,8 @@ fn run_editor(
     drain_pending_input();
     Ok(match status {
         Ok(status) if status.success() => Ok(()),
-        Ok(status) => Err(format!("editor exited with {status}")),
-        Err(error) => Err(error.to_string()),
+        Ok(status) => Err(editor_failure(status)),
+        Err(error) => Err(EditorFailure::Other(error.to_string())),
     })
 }
 
@@ -305,7 +328,7 @@ pub fn run_terminal<S>(
     needs_fast_refresh: impl Fn(&S) -> bool,
     mut key: impl FnMut(&mut S, KeyEvent) -> TerminalAction,
     mut paste_target: impl FnMut(&mut S) -> Option<&mut String>,
-    mut on_edited: impl FnMut(&mut S, Result<(), String>),
+    mut on_edited: impl FnMut(&mut S, Result<(), EditorFailure>),
 ) -> Result<(), NoteeError> {
     enable_raw_mode().map_err(|source| NoteeError::io("tty", source))?;
     let cleanup: TerminalCleanup = Arc::new(|| {

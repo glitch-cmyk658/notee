@@ -251,7 +251,7 @@ The CLI, settings, and TUI guides are available in English. The remaining detail
 
 ## Development
 
-Run formatting, linting, workspace tests including JSON contracts, the build, six headless Neovim suites, and installer tests together.
+Run formatting, linting, workspace tests including JSON contracts, the build, seven headless Neovim suites, and installer tests together.
 
 ```bash
 ./scripts/check.sh

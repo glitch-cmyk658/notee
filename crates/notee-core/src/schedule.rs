@@ -110,7 +110,7 @@ pub struct Cron {
 
 impl Cron {
     pub fn parse(expr: &str) -> Result<Self, String> {
-        Self::parse_in(expr, Language::English)
+        Self::parse_in(expr, diagnostics(Language::English))
     }
 
     pub(crate) fn parse_in(expr: &str, language: Language) -> Result<Self, String> {

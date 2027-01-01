@@ -79,10 +79,10 @@ fn notification_for(run: &TriggerRun) -> (String, String) {
         );
     };
     let body = if !report.ok {
-        let reason = report
-            .error
-            .clone()
-            .unwrap_or_else(|| message!("状态：{}", "status: {}", report.status.as_str()));
+        let reason = report.error.clone().unwrap_or_else(|| {
+            let status = report.status.label(crate::language::current());
+            message!("状态：{status}", "status: {status}")
+        });
         message!("运行失败：{reason}", "Run failed: {reason}")
     } else if let Some(line) = report
         .stdout

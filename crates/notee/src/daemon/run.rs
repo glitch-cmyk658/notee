@@ -480,7 +480,7 @@ fn print_fired_human(run: &TriggerRun, root: &Path, show_root: bool) {
             println!(
                 "{time}  run {note} [{}] → {} ({}ms)",
                 trigger,
-                report.status.as_str(),
+                report.status.label(crate::language::current()),
                 report.duration_ms
             );
             if let Some(error) = &report.error {

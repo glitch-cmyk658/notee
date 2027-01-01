@@ -242,7 +242,7 @@ notee lsp                     # stdio 语言服务器（nvim 插件自动启动�
 ## 开发
 
 ```bash
-# 一键检查：fmt + clippy + cargo test（含 JSON 契约测试）+ 构建 + 六套 nvim headless + 安装脚本测试
+# 一键检查：fmt + clippy + cargo test（含 JSON 契约测试）+ 构建 + 七套 nvim headless + 安装脚本测试
 ./scripts/check.sh
 ```
 

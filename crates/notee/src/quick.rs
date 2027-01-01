@@ -11,6 +11,7 @@ use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use ratatui::Frame;
 
+use crate::language::Language;
 use crate::note_file::{escape_property_value, sanitize_stem, write_new_note};
 use crate::ui::{accent_bold, dim, draw_popup, edit_style, edit_text, fit, shorten_home};
 use crate::workspace::{self, Registry, WorkspaceEntry};
@@ -27,13 +28,13 @@ fn read_draft(path: &Path) -> Result<String, NoteeError> {
 
 /// Use the real (lenient) parser so directives/fences are skipped when naming
 /// the note, e.g. a draft starting with `@property` uses its prose title.
-fn draft_title(draft: &str) -> String {
+fn draft_title(draft: &str, lang: Language) -> String {
     let title = notee_core::parse_note_lenient(draft)
         .title
         .unwrap_or_default();
     let title = title.trim();
     if title.is_empty() {
-        "随手记".to_string()
+        lang.text("随手记", "Quick note").to_string()
     } else {
         title.to_string()
     }
@@ -53,7 +54,8 @@ fn finalize_draft(
             tr!("草稿是空的", "Draft is empty").to_string(),
         ));
     }
-    let stem = sanitize_stem(&draft_title(&draft));
+    let lang = crate::language::current();
+    let stem = sanitize_stem(&draft_title(&draft, lang), lang);
     let declared = notee_core::parse_note_lenient(&draft).property.collection;
     let mut content = String::new();
     if let (Some(collection), None) = (
@@ -269,7 +271,7 @@ impl Picker {
             mode,
             input: String::new(),
             message: String::new(),
-            draft_title: draft_title(draft),
+            draft_title: draft_title(draft, crate::language::current()),
             draft_lines: draft.lines().count(),
             draft_file,
             filed_root: None,
@@ -600,14 +602,28 @@ mod tests {
 
     #[test]
     fn title_and_stem_are_sanitized() {
-        assert_eq!(draft_title("# 买牛奶 & 面包\nrest"), "买牛奶 & 面包");
         assert_eq!(
-            draft_title("@property collection=\"计划\"\n去看一下电路实验吧\n@trigger at 20:00\n"),
+            draft_title("# 买牛奶 & 面包\nrest", Language::Chinese),
+            "买牛奶 & 面包"
+        );
+        assert_eq!(
+            draft_title(
+                "@property collection=\"计划\"\n去看一下电路实验吧\n@trigger at 20:00\n",
+                Language::Chinese
+            ),
             "去看一下电路实验吧"
         );
-        assert_eq!(sanitize_stem("买牛奶 & 面包"), "买牛奶-面包");
-        assert_eq!(sanitize_stem("a/b:c*d?"), "a-b-c-d");
-        assert_eq!(sanitize_stem("???"), "随手记");
+        assert_eq!(
+            draft_title("@property collection=\"计划\"\n", Language::English),
+            "Quick note"
+        );
+        assert_eq!(
+            sanitize_stem("买牛奶 & 面包", Language::Chinese),
+            "买牛奶-面包"
+        );
+        assert_eq!(sanitize_stem("a/b:c*d?", Language::Chinese), "a-b-c-d");
+        assert_eq!(sanitize_stem("???", Language::Chinese), "随手记");
+        assert_eq!(sanitize_stem("???", Language::English), "Quick-note");
     }
 
     #[test]
