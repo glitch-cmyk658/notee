@@ -6,6 +6,8 @@
 
 - **[Wiki-link dependencies](cli.en.md#single-note-inputs)** are implemented in source builds. `@depends before = [[Baseline]]` reads the upstream note's text and properties. `notee deps baseline.md --reverse` lists reports that use it directly. Running a report still requires an explicit action.
 
+- **[Stale report center](tui.en.md#stale-report-center)** is available in source builds. Press `P` in the TUI collection list to check saved reports without running Python.
+
 - **[Result previews](tui.en.md#result-previews)** are implemented in source builds. The CLI, TUI, and Neovim can show the last successful output, verify inputs and query results, and distinguish stale results from failures. See the [measurements](analysis/performance.md) and the [wiki-link dependency design](analysis/reactive-links.md) (both Chinese).
 
 - **Post-v0.1.0 review** ([analysis/review-v0.1.0.md](analysis/review-v0.1.0.md), Chinese): v0.1.1 fixed draft protection, same-name note creation, output paths, and consistency with scheduled execution, and completed a [single-vault performance recheck](analysis/performance.md). Next is validating the Arch package and submitting to the AUR.
@@ -60,7 +62,6 @@ The Neovim source version now supports [`:NoteeRefresh`](nvim.en.md) for one dir
 | Feature | Use case |
 |---|---|
 | Section-level dependencies | Use `@depends data = [[Lab Notes#Experiment 3]]` to read only the section under one heading. |
-| Stale report center | See in the TUI which reports have changed inputs and which results need updating. |
 | Result diff | Compare two runs of the same report to find what changed. |
 | Automatic recalculation | Consider save-triggered recalculation only if real use shows refreshes are often missed, and only for reports explicitly authorized by the user on this machine. |
 
@@ -94,7 +95,7 @@ For the implementation challenges of LSP quick fixes and section-level dependenc
 | Order | Feature | Rough effort |
 |---|---|---|
 | 1 | Save and refresh (single-report Neovim version ready for user testing) | Medium to large |
-| 2 | Stale report center | Medium |
+| 2 | Stale report center (TUI version ready for user testing) | Medium |
 | 3 | Wiki-link refactoring | Medium to large |
 | 4 | LSP quick fixes | Medium |
 | 5 | Note templates and daily notes | Small to medium |

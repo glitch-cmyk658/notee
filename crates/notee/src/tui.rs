@@ -14,6 +14,7 @@ mod execution;
 mod picker;
 mod preview;
 pub(crate) mod render;
+mod reports;
 mod search;
 mod session;
 #[cfg(test)]
@@ -177,6 +178,7 @@ struct App {
     tabs: Vec<Tab>,
     tab: usize,
     agenda: Option<agenda::Agenda>,
+    reports: Option<reports::Center>,
     visible: Vec<usize>,
     selected: usize,
     list_scroll: usize,

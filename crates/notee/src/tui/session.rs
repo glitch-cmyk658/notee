@@ -374,11 +374,12 @@ pub fn run(
         |session, frame| session.render(frame),
         |session| {
             matches!(session.active, Active::Vault)
-                && session
-                    .vault
-                    .as_ref()
-                    .and_then(|app| app.reader.as_ref())
-                    .is_some_and(|reader| reader.preview.pending())
+                && session.vault.as_ref().is_some_and(|app| {
+                    app.reader
+                        .as_ref()
+                        .is_some_and(|reader| reader.preview.pending())
+                        || app.reports.as_ref().is_some_and(|center| center.pending())
+                })
         },
         |session, key| {
             let action = session.handle_key(key);

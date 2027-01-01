@@ -90,6 +90,7 @@ Open tasks: 1
 - **Pick up where you left off.** Ask your AI assistant to write Markdown handoff notes with `@property collection="Handoffs"`. Use `@query notes = collection="Handoffs" sort=-mtime` and print the titles in Python. The next run includes new handoffs, most recently modified first.
 - **Run a note in the reader.** [Press `R` to enter inputs](docs/tui.en.md#run-the-current-note), verify the path, and press `y` to run. The result opens in a popup. Only run trusted notes.
 - **See what’s due.** Add `@property status="todo" due="2026-12-30"` with your own due date. Press `A` in the collection list for overdue tasks and tasks due today, then `→` for [all open tasks](docs/tui.en.md#today-and-tasks).
+- **Find reports that need updating.** Press `P` in the collection list to open the [stale report center](docs/tui.en.md#stale-report-center), see what changed and press `Enter` to read a report.
 - **Capture an idea.** Use [`notee quick`](docs/tui.en.md) to write in Neovim and choose a collection on exit. Open `notee` and press `/` to search full text or [filter by property](docs/tui.en.md#search-by-property) with `status:todo`. In [Neovim](docs/nvim.en.md), search with `:NoteeSearch` and follow `[[wiki links]]`.
 
 ## Installing and uninstalling on Linux

@@ -142,6 +142,8 @@ impl App {
         if self.reader.is_some() {
             self.render_reader(frame, chunks[0], chunks[1], chunks[2], chunks[3]);
             self.render_run(frame);
+        } else if self.reports.is_some() {
+            self.render_reports(frame, chunks[0], chunks[1], chunks[2], chunks[3]);
         } else if self.search.is_some() {
             self.render_search_results(frame, chunks[0], chunks[1], chunks[2], chunks[3]);
         } else {
@@ -623,22 +625,35 @@ impl App {
                 compact
             }
         } else {
+            let reports = keys
+                .optional_key('P')
+                .map(|key| localized!(self.prefs.language, "{key} 报告 ", "{key} Reports "))
+                .unwrap_or_default();
             let agenda = keys
                 .optional_key('A')
                 .map(|key| localized!(self.prefs.language, "{key} 今日/待办 ", "{key} Agenda "))
                 .unwrap_or_default();
             let full = localized!(self.prefs.language,
-                "{} 搜索 {agenda}←/→ 合集 {}/{} 选择 Enter 阅读 {} 编辑 {} 新建 {} 新合集 {} 触发器 {} 工作区 {} 退出",
-                "{} Search {agenda}←/→ Tabs {}/{} Select Enter Read {} Edit {} New {} Collection {} Triggers {} Workspaces {} Quit",
+                "{} 搜索 {agenda}{reports}←/→ 合集 {}/{} 选择 Enter 阅读 {} 编辑 {} 新建 {} 新合集 {} 触发器 {} 工作区 {} 退出",
+                "{} Search {agenda}{reports}←/→ Tabs {}/{} Select Enter Read {} Edit {} New {} Collection {} Triggers {} Workspaces {} Quit",
                 keys.get('/'), keys.get('j'), keys.get('k'), keys.get('e'), keys.get('n'), keys.get('c'), keys.get('t'), keys.get('w'), keys.get('q'));
             let short = localized!(
                 self.prefs.language,
-                "{} 搜索 {agenda}←/→ 合集 Enter 阅读 {} 编辑 {} 新建 {} 工作区 {} 退出",
-                "{} Search {agenda}←/→ Tabs Enter Read {} Edit {} New {} Workspaces {} Quit",
+                "{} 搜索 {agenda}{reports}←/→ 合集 Enter 阅读 {} 编辑 {} 新建 {} 工作区 {} 退出",
+                "{} Search {agenda}{reports}←/→ Tabs Enter Read {} Edit {} New {} Workspaces {} Quit",
                 keys.get('/'),
                 keys.get('e'),
                 keys.get('n'),
                 keys.get('w'),
+                keys.get('q')
+            );
+            let medium = localized!(
+                self.prefs.language,
+                "{} 搜索 {agenda}{reports}Enter 阅读 {} 编辑 {} 新建 {} 退出",
+                "{} Search {agenda}{reports}Enter Read {} Edit {} New {} Quit",
+                keys.get('/'),
+                keys.get('e'),
+                keys.get('n'),
                 keys.get('q')
             );
             let core = localized!(
@@ -654,6 +669,8 @@ impl App {
                 full
             } else if fits(&short) {
                 short
+            } else if fits(&medium) {
+                medium
             } else {
                 core
             }
@@ -986,10 +1003,15 @@ impl App {
             .run_key()
             .map(|key| localized!(self.prefs.language, "{key} 运行 ", "{key} Run "))
             .unwrap_or_default();
+        let back = if self.reports.is_some() {
+            self.prefs.language.text("报告中心", "Reports")
+        } else {
+            self.prefs.language.text("列表", "List")
+        };
         let full_help = localized!(
             self.prefs.language,
-            "{}/{} 滚动 PgUp/PgDn 翻页 {} 编辑 {run}{} 触发器 {} 工作区 {} 列表",
-            "{}/{} Scroll PgUp/PgDn Page {} Edit {run}{} Triggers {} Workspaces {} List",
+            "{}/{} 滚动 PgUp/PgDn 翻页 {} 编辑 {run}{} 触发器 {} 工作区 {} {back}",
+            "{}/{} Scroll PgUp/PgDn Page {} Edit {run}{} Triggers {} Workspaces {} {back}",
             self.prefs.keys.get('j'),
             self.prefs.keys.get('k'),
             self.prefs.keys.get('e'),
@@ -999,8 +1021,8 @@ impl App {
         );
         let compact_help = localized!(
             self.prefs.language,
-            "{}/{} 滚动 {} 编辑 {run}{} 列表",
-            "{}/{} Scroll {} Edit {run}{} List",
+            "{}/{} 滚动 {} 编辑 {run}{} {back}",
+            "{}/{} Scroll {} Edit {run}{} {back}",
             self.prefs.keys.get('j'),
             self.prefs.keys.get('k'),
             self.prefs.keys.get('e'),

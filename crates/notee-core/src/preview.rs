@@ -13,7 +13,7 @@ use crate::depends::Bindings;
 use crate::exec::{merged_inputs, prepare_payload, read_note_in, Prepare, RunOptions, RunPayload};
 use crate::history::HistoryEntry;
 use crate::language::{localized, Language};
-use crate::NoteeError;
+use crate::{NoteeError, Vault};
 
 const VERSION: u32 = 1;
 const ENGINE: u32 = 1;
@@ -272,6 +272,26 @@ pub struct Preview {
     verification: Option<Verification>,
 }
 
+/// Verify previews against one complete, read-only vault scan. Return false
+/// from the visitor to stop when the requesting view has closed.
+pub fn scan_reports(
+    root: &Path,
+    python: &str,
+    lang: Language,
+    mut visit: impl FnMut(&crate::vault::NoteRecord, Preview) -> bool,
+) -> Result<(), NoteeError> {
+    let vault = crate::depends::scan(root, lang)?;
+    let inputs = BTreeMap::new();
+    for note in vault.notes() {
+        let mut preview = Preview::read(vault.root(), &note.abs_path, lang);
+        preview.verify_with(python, &inputs, Some(&note.text), lang, Some(&vault));
+        if !visit(note, preview) {
+            break;
+        }
+    }
+    Ok(())
+}
+
 impl Preview {
     /// Read one bounded file using canonical paths from resolve_root or Vault.
     /// This step never scans the vault, creates directories or launches Python.
@@ -324,10 +344,22 @@ impl Preview {
         reviewed: Option<&str>,
         lang: Language,
     ) {
+        self.verify_with(python, inputs, reviewed, lang, None);
+    }
+
+    fn verify_with(
+        &mut self,
+        python: &str,
+        inputs: &BTreeMap<String, String>,
+        reviewed: Option<&str>,
+        lang: Language,
+        vault: Option<&Vault>,
+    ) {
         let Some(check) = &self.verification else {
             return;
         };
-        (self.status, self.message) = match check.difference(python, inputs, reviewed, lang) {
+        (self.status, self.message) = match check.difference(python, inputs, reviewed, lang, vault)
+        {
             Ok(None) => (
                 Status::Matched,
                 lang.text("已记录的输入未变", "Recorded inputs unchanged")
@@ -409,6 +441,7 @@ impl Verification {
         values: &BTreeMap<String, String>,
         reviewed: Option<&str>,
         lang: Language,
+        vault: Option<&Vault>,
     ) -> Result<Option<String>, NoteeError> {
         let (path, source, doc) = read_note_in(&self.note, lang)?;
         if path != self.note || reviewed.is_some_and(|text| text != source) {
@@ -433,7 +466,7 @@ impl Verification {
                 &path,
                 &doc,
                 inputs,
-                Prepare::Verify(&old.bindings),
+                Prepare::Verify(&old.bindings, vault),
                 lang,
             )
         };

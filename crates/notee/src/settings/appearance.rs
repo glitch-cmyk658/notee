@@ -26,6 +26,7 @@ const ACTIONS: &[(&str, char)] = &[
     ("quit", 'q'),
     ("run", 'R'),
     ("agenda", 'A'),
+    ("reports", 'P'),
 ];
 
 #[derive(Default, Deserialize)]
@@ -39,7 +40,7 @@ impl TryFrom<BTreeMap<String, char>> for Keys {
         let mut bindings = BTreeMap::new();
         for &(action, default) in ACTIONS {
             // Preserve existing bindings when adding new default keys.
-            if matches!(action, "run" | "agenda")
+            if matches!(action, "run" | "agenda" | "reports")
                 && !values.contains_key(action)
                 && used.contains_key(&default)
             {

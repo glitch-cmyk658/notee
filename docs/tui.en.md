@@ -59,6 +59,16 @@ In the collection list, press `A` to open Today. Use `←/→`, `h/l`, `Tab`, or
 - Use `j/k` to select, `Enter` to read, and `e` to edit the source. After changing the status to `done` and exiting the editor, the task disappears from both views. Notes without a status or with another status are not shown. Press `r` to reload after external changes.
 - `Esc` or `q` returns from the reader to the task list; pressing it again returns to the original collection. The view only reads properties: it does not check body checkboxes, and it does not send notifications or run code because of `due`. Reminders and scheduled execution are still controlled by `remind` and `@trigger`.
 
+## Stale report center
+
+Press `P` in the collection list to check saved notes in the current workspace in the background. For example, a balance report reads `@depends budget = [[Budget]]`. After you change the budget from 100 to 120 and save, the center lists the report by its relative path and identifies the changed source for `budget`.
+
+- **Stale** reports come first. The [preview check](#result-previews) found a change in the note, inputs, dependencies, query results or execution settings.
+- **Review** covers other reports needing attention, including missing required inputs, unavailable dependencies, damaged previews and failed, timed out or unfinished runs. A stale report with a failed run counts only as stale and also shows the failure.
+- Notes without a preview record and successful reports with unchanged inputs are hidden. If a note cannot be read or parsed, fix the scan error and press `r` to retry.
+
+Select with `j/k` or the arrow keys, jump with `g/G` and press `Enter` to read. Checking never runs Python. To update a report, press `R` in the reader and [confirm the run](#run-the-current-note). Use `Esc` or `q` to return to the center, `r` to check again and `Esc` or `q` to return to collections. The list shows the last check and does not watch files.
+
 ## Result previews
 
 The reader shows the last successful output and its time below the note. Press `Enter` to jump to it or `r` to verify again. Verification runs in the background without executing Python. Changes to query results or their order show as “Stale”. A failed run shows its error separately from the previous success. To verify required inputs, use [`notee preview --input`](cli.en.md).

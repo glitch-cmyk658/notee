@@ -500,7 +500,7 @@ pub(crate) fn merged_inputs(
 
 pub(crate) enum Prepare<'a> {
     Run(&'a BTreeMap<String, String>),
-    Verify(&'a depends::Bindings),
+    Verify(&'a depends::Bindings, Option<&'a Vault>),
 }
 
 // The snapshot and Python consume this exact payload, including query order.
@@ -516,8 +516,9 @@ pub(crate) fn prepare_payload<'a>(
     let mut depends = BTreeMap::new();
     if !doc.blocks.is_empty() && (!doc.queries.is_empty() || !doc.depends.is_empty()) {
         let vault = match mode {
-            Prepare::Run(_) if doc.depends.is_empty() => Vault::load(root)?,
-            _ => depends::scan(root, language)?,
+            Prepare::Verify(_, Some(vault)) => vault,
+            Prepare::Run(_) if doc.depends.is_empty() => &Vault::load(root)?,
+            _ => &depends::scan(root, language)?,
         };
         if !doc.depends.is_empty() {
             let prior;
@@ -526,9 +527,9 @@ pub(crate) fn prepare_payload<'a>(
                     prior = crate::preview::bindings(root, note_abs, language);
                     (&prior, Some(assertions))
                 }
-                Prepare::Verify(old) => (old, None),
+                Prepare::Verify(old, _) => (old, None),
             };
-            depends = depends::prepare(&vault, note_abs, doc, old, assertions, language)?;
+            depends = depends::prepare(vault, note_abs, doc, old, assertions, language)?;
         }
         for query in &doc.queries {
             queries.insert(

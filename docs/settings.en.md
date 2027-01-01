@@ -62,6 +62,7 @@ Each action binds one visible, non-whitespace character, case-sensitive. Rebindi
 | Page up, page down | `page_up = "u"`, `page_down = "d"` |
 | Edit, new note, new collection | `edit = "e"`, `new_note = "n"`, `new_collection = "c"` |
 | [Today and tasks](tui.en.md#today-and-tasks) | `agenda = "A"` (if an existing config already binds `A`, the previous binding is kept; assign another key for this action) |
+| [Stale report center](tui.en.md#stale-report-center) | `reports = "P"` (existing bindings for `P` take priority, so assign another key if needed) |
 | [Run in the reader](tui.en.md#run-the-current-note) | `run = "R"` (if another action already uses `R`, the previous binding is kept; assign a free key for running) |
 | Search, triggers, refresh triggers | `search = "/"`, `triggers = "t"`, `refresh = "r"` |
 | Switch workspace, add workspace | `workspaces = "w"`, `add_workspace = "a"` |

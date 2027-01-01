@@ -25,6 +25,7 @@ impl App {
             tabs: Vec::new(),
             tab: 0,
             agenda: None,
+            reports: None,
             visible: Vec::new(),
             selected: 0,
             list_scroll: 0,
@@ -177,7 +178,7 @@ impl App {
         self.status_kind = kind;
     }
 
-    fn clear_status(&mut self) {
+    pub(super) fn clear_status(&mut self) {
         self.status.clear();
         self.status_kind = MessageKind::Info;
     }
@@ -295,6 +296,10 @@ impl App {
         let Some(key) = self.prefs.keys.translate(key) else {
             return Action::None;
         };
+        if self.reports.is_some() && self.reader.is_none() {
+            self.handle_reports(key.code);
+            return Action::None;
+        }
         if self.trigger_picker.is_some() {
             return self.handle_trigger_picker_key(key);
         }
@@ -341,6 +346,10 @@ impl App {
 
     fn handle_list_key(&mut self, key: KeyEvent) -> Action {
         match key.code {
+            KeyCode::Char('P') if self.agenda.is_none() => {
+                self.open_reports();
+                Action::None
+            }
             KeyCode::Char('A') => {
                 self.change_agenda(false);
                 Action::None
@@ -960,6 +969,10 @@ impl App {
         let Some(reader) = self.reader.take() else {
             return;
         };
+        if self.reports.is_some() {
+            self.clear_status();
+            return;
+        }
         if let Some(note_index) = self
             .vault
             .notes()

@@ -1727,3 +1727,144 @@ fn long_dependency_review_requires_every_page_before_confirming() {
     app.handle_key(key(KeyCode::Char('y')));
     assert!(wait_result(&mut app).contains("done"));
 }
+
+fn reports_frame(app: &mut App, cols: u16) -> String {
+    for _ in 0..300 {
+        let frame = run_frame(app, cols);
+        if !app.reports.as_ref().unwrap().pending() {
+            return frame;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("report check timed out");
+}
+
+#[test]
+fn reports_check_saved_dependencies_and_queries_without_running() {
+    let (_dir, mut app) = make_app();
+    let root = app.root.clone();
+    let opts = notee_core::RunOptions {
+        root: root.clone(),
+        python: "python3".into(),
+        timeout: std::time::Duration::from_secs(3),
+        inputs: Default::default(),
+        trigger: None,
+    };
+    let original = fs::read_to_string(root.join("a.md")).unwrap();
+    let report = root.join("余额.md");
+    fs::write(
+        &report,
+        "@depends budget = [[a]]\n@py\nopen('ran','w').close()\n@end\n",
+    )
+    .unwrap();
+    notee_core::exec::run_bound_note_in(
+        &report,
+        &opts,
+        &[("budget".into(), "a.md".into())].into(),
+        None,
+        app.prefs.language,
+    )
+    .unwrap();
+    fs::remove_file(root.join("ran")).unwrap();
+    let query = root.join("query.md");
+    fs::write(
+        &query,
+        "@query items = collection=\"概念\"\n@py\nprint(len(items))\n@end\n",
+    )
+    .unwrap();
+    notee_core::run_note(&query, &opts).unwrap();
+    let history = root.join(".state/history.jsonl");
+    let before = fs::read(&history).unwrap();
+    let selected = app.selected_note().unwrap().abs_path.clone();
+    type_chars(&mut app, "P");
+    assert!(reports_frame(&mut app, 80).contains("没有需要处理的报告"));
+    fs::write(root.join("a.md"), format!("{original}\n120")).unwrap();
+    type_chars(&mut app, "r");
+    let frame = reports_frame(&mut app, 100);
+    for label in [
+        "已过期 2",
+        "余额.md",
+        "@depends budget",
+        "@query items",
+        "a.md",
+    ] {
+        assert!(frame.contains(label), "{frame}");
+    }
+    type_chars(&mut app, "G");
+    app.handle_key(key(KeyCode::Enter));
+    assert_eq!(app.reader.as_ref().unwrap().path, report);
+    app.handle_key(key(KeyCode::Esc));
+    assert!(run_frame(&mut app, 40).contains("› 余额.md"));
+    fs::remove_file(root.join("a.md")).unwrap();
+    type_chars(&mut app, "r");
+    let frame = reports_frame(&mut app, 90);
+    assert!(
+        frame.contains("依赖不可用") && frame.contains("已过期 1"),
+        "{frame}"
+    );
+    fs::write(root.join("a.md"), original).unwrap();
+    type_chars(&mut app, "r");
+    assert!(reports_frame(&mut app, 80).contains("没有需要处理的报告"));
+    app.handle_key(key(KeyCode::Esc));
+    assert!(app.reports.is_none());
+    assert_eq!(app.selected_note().unwrap().abs_path, selected);
+    assert!(!root.join("ran").exists());
+    assert_eq!(fs::read(history).unwrap(), before);
+}
+
+#[test]
+fn reports_separate_failures_and_missing_inputs_and_reject_incomplete_scans() {
+    let (_dir, mut app) = make_app();
+    std::rc::Rc::get_mut(&mut app.prefs).unwrap().language = crate::language::Language::English;
+    let mut opts = notee_core::RunOptions {
+        root: app.root.clone(),
+        python: "python3".into(),
+        timeout: std::time::Duration::from_secs(3),
+        inputs: Default::default(),
+        trigger: None,
+    };
+    let failed = app.root.join("failed.md");
+    fs::write(&failed, "@py\nraise ValueError()\n@end\n").unwrap();
+    notee_core::run_note(&failed, &opts).unwrap();
+    let input = app.root.join("input.md");
+    fs::write(&input, "@input amount\n@py\nprint(amount)\n@end\n").unwrap();
+    opts.inputs.insert("amount".into(), "12".into());
+    notee_core::run_note(&input, &opts).unwrap();
+    type_chars(&mut app, "PqP");
+    let frame = reports_frame(&mut app, 40);
+    for label in [
+        "Stale 0",
+        "Review 2",
+        "Last run failed",
+        "Not verified",
+        "Esc Back",
+    ] {
+        assert!(frame.contains(label), "{frame}");
+    }
+    fs::remove_file(failed).unwrap();
+    app.handle_key(key(KeyCode::Enter));
+    assert!(run_frame(&mut app, 80).contains("Cannot open report"));
+    fs::write(app.root.join("broken.md"), "@py\n").unwrap();
+    type_chars(&mut app, "r");
+    let frame = reports_frame(&mut app, 90);
+    assert!(
+        frame.contains("Incomplete vault scan") && !frame.contains("Stale 0"),
+        "{frame}"
+    );
+}
+
+#[test]
+fn reports_key_respects_existing_bindings() {
+    let (_dir, mut app) = make_app();
+    app.prefs = std::rc::Rc::new(toml::from_str("[keys]\nedit='P'").unwrap());
+    assert!(!run_frame(&mut app, 100).contains("P 报告"));
+    assert!(matches!(
+        app.handle_key(key(KeyCode::Char('P'))),
+        Action::Edit(_)
+    ));
+    app.prefs =
+        std::rc::Rc::new(toml::from_str("[keys]\nedit='P'\nreports='x'\nrefresh='z'").unwrap());
+    assert!(run_frame(&mut app, 80).contains("x 报告"));
+    type_chars(&mut app, "x");
+    assert!(reports_frame(&mut app, 40).contains("z 刷新"));
+}
