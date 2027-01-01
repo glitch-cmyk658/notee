@@ -1,5 +1,7 @@
 # 在 Helix 和 Emacs 中使用 NoteE
 
+**简体中文** · [English](editors.en.md)
+
 把 `notee` 放进编辑器的 `PATH`，在带有 `.notee` 标记的笔记库里打开 Markdown 文件。编辑器会启动 `notee lsp`，通过标准输入输出与它通信。无需启动 daemon。
 
 语言服务器提供 NoteE 语法诊断、指令和属性补全、指令与双链悬停说明、双链跳转。NoteE 专用语法高亮、断链高亮、`[[` 补全和 `:ce`、`:ck` 等命令由 [Neovim 插件](nvim.md)提供。

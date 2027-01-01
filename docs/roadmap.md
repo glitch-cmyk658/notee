@@ -1,5 +1,7 @@
 # 路线图
 
+**简体中文** · [English](roadmap.en.md)
+
 > 当前重点、已完成迭代、候选方向与明确不做的事项。候选方向的详细分析见 [analysis/candidates.md](analysis/candidates.md)、[analysis/reactive-links.md](analysis/reactive-links.md)，成本与内存估算见 [analysis/performance.md](analysis/performance.md)。
 
 ## 当前重点

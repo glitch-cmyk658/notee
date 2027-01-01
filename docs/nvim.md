@@ -1,5 +1,7 @@
 # nvim 插件与 LSP
 
+**简体中文** · [English](nvim.en.md)
+
 > 插件源码在 [`nvim/`](../nvim/)。逐次实现记录见 [history.md](history.md) §7.1、§7.13、§7.14。
 
 ## 安装与功能

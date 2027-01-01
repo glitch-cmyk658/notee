@@ -86,11 +86,11 @@ Open tasks: 1
 
 ### Adapt the board to your workflow
 
-- **Get a morning task list.** Add `@trigger every day 08:00` on its own line in the board. Follow the [scheduling guide](docs/daemon.md) to configure the workspace and daemon. The desktop notification shows the first nonempty line of output, such as “Open tasks: 2”.
+- **Get a morning task list.** Add `@trigger every day 08:00` on its own line in the board. Follow the [scheduling guide](docs/daemon.en.md) to configure the workspace and daemon. The desktop notification shows the first nonempty line of output, such as “Open tasks: 2”.
 - **Pick up where you left off.** Ask your AI assistant to write Markdown handoff notes with `@property collection="Handoffs"`. Use `@query notes = collection="Handoffs" sort=-mtime` and print the titles in Python. The next run includes new handoffs, most recently modified first.
 - **Run a note in the reader.** [Press `R` to enter inputs](docs/tui.en.md#run-the-current-note), verify the path, and press `y` to run. The result opens in a popup. Only run trusted notes.
 - **See what’s due.** Add `@property status="todo" due="2026-12-30"` with your own due date. Press `A` in the collection list for overdue tasks and tasks due today, then `→` for [all open tasks](docs/tui.en.md#today-and-tasks).
-- **Capture an idea.** Use [`notee quick`](docs/tui.en.md) to write in Neovim and choose a collection on exit. Open `notee` and press `/` to search full text or [filter by property](docs/tui.en.md#search-by-property) with `status:todo`. In [Neovim](docs/nvim.md), search with `:NoteeSearch` and follow `[[wiki links]]`.
+- **Capture an idea.** Use [`notee quick`](docs/tui.en.md) to write in Neovim and choose a collection on exit. Open `notee` and press `/` to search full text or [filter by property](docs/tui.en.md#search-by-property) with `status:todo`. In [Neovim](docs/nvim.en.md), search with `:NoteeSearch` and follow `[[wiki links]]`.
 
 ## Installing and uninstalling on Linux
 
@@ -147,7 +147,7 @@ Run the installer as a regular user from a trusted checkout or extracted package
 - To reuse a build, pass `--binary ./target/release/notee`. For packaging, set `DESTDIR` to an absolute staging path to avoid sudo. The installer uses standard Linux paths. If you customize XDG data directories, include the corresponding `share` directory in your search path.
 - Upgrades keep previously installed options. The installer checks files against `share/notee/install.json` under the installation prefix. It stops on unmanaged files, symlinks, or local edits. Inspect and move conflicts aside before retrying. Uninstalling preserves notes, settings, runtime data, and empty directories.
 - `--nvim` installs to `share/nvim/site/pack/notee/start/notee`. Add `require("notee").setup()` to your own Neovim configuration. The installer leaves it untouched. Skip this option if a plugin manager already loads NoteE.
-- `--daemon` only installs the user unit. Once you trust every registered vault, run `systemctl --user daemon-reload` and `systemctl --user enable --now notee-daemon.service` to start scheduling. Restart an active service after upgrading. Before uninstalling, run `systemctl --user disable --now notee-daemon.service`, then reload systemd after removal. See the [daemon guide](docs/daemon.md).
+- `--daemon` only installs the user unit. Once you trust every registered vault, run `systemctl --user daemon-reload` and `systemctl --user enable --now notee-daemon.service` to start scheduling. Restart an active service after upgrading. Before uninstalling, run `systemctl --user disable --now notee-daemon.service`, then reload systemd after removal. See the [daemon guide](docs/daemon.en.md).
 
 <details>
 <summary>Platform support, optional dependencies, and index cache</summary>
@@ -158,7 +158,7 @@ Use `--python` to select a Python interpreter.
 - **Terminal.** Use any Linux terminal for `tui`, `quick`, and `daemon`. NoteE requires no particular desktop or window manager. Configure desktop shortcuts and floating windows with your preferred terminal. `quick` uses `nvim` unless you set `NOTEE_NVIM`.
 - **Output capture.** NoteE captures output in temporary files. If `subprocess.Popen(...)` starts a background process that inherits stdout or stderr, `notee run` can still return when the main Python process exits. Outside timeout handling, NoteE leaves these background processes running.
 - **Notifications.** Install `notify-send` (libnotify) and run a notification service such as Noctalia. If delivery is unavailable, scheduled notes silently skip the notification, `notee run --notify` reports failure, and `notee remind` warns and retries the next minute. Reminders may contain private data. Desktop notifications may appear on the lock screen.
-- **Neovim.** The plugin requires Neovim 0.10+ for `vim.system` and `notee` on PATH. Wiki link completion uses blink.cmp. Without it the plugin leaves insert-mode mappings alone. Enable completion mappings and automatic menus explicitly in [setup](docs/nvim.md) if desired. Both `complete_keymaps` and `complete_auto_show` default to `false`.
+- **Neovim.** The plugin requires Neovim 0.10+ for `vim.system` and `notee` on PATH. Wiki link completion uses blink.cmp. Without it the plugin leaves insert-mode mappings alone. Enable completion mappings and automatic menus explicitly in [setup](docs/nvim.en.md) if desired. Both `complete_keymaps` and `complete_auto_show` default to `false`.
 - **Editor integrations.** Marksman and render-markdown.nvim are optional. Adapters in `notee/adapters/` handle missing plugins or changes to private APIs. Disable the Marksman false-positive filter with `setup({ marksman_filter = false })`. The plugin starts the bundled `notee lsp` for live syntax checks in vault notes. Disable it with `setup({ lsp = false })`.
 - **Python in Neovim.** For completion, hover, navigation, and diagnostics in `@py` blocks, `notee lsp` looks for `basedpyright-langserver` first, then `pyright-langserver`. Install with `uv tool install basedpyright`. If neither is available, NoteE warns once and keeps its own features active. Set `NOTEE_PY_LSP` to override the command or to an empty string to disable it.
 - **Highlighting.** Without the Python Tree-sitter parser and queries, only directives are highlighted. For render-markdown.nvim, set `win_options = { conceallevel = { rendered = 2 } }` because level 3 can hide brackets and underscores. Add `custom_handlers = require("notee.integration").markdown_handlers()` so Python comments starting in column zero stay comments.
@@ -231,23 +231,23 @@ See the [CLI reference](docs/cli.en.md) for all options, exit codes, JSON contra
 
 ## Documentation
 
-The CLI, settings, and TUI guides are available in English. The remaining detailed guides below are in Simplified Chinese.
+The CLI, settings, TUI, Neovim, editor, daemon, and roadmap guides are available in English. `DESIGN.md`, `docs/history.md`, `docs/testing.md`, and the notes under `docs/analysis/` remain in Simplified Chinese.
 
 | Guide | Topics |
 |---|---|
-| [DESIGN.md](DESIGN.md) | Architecture, core concepts, syntax, execution, state, and security |
+| [DESIGN.md](DESIGN.md) (Chinese) | Architecture, core concepts, syntax, execution, state, and security |
 | [docs/cli.en.md](docs/cli.en.md) | CLI reference, exit codes, JSON contracts, and internal interfaces |
 | [docs/settings.en.md](docs/settings.en.md) | Language, editor, shortcuts, timeouts, and configuration precedence |
 | [docs/tui.en.md](docs/tui.en.md) | Terminal interface, reader, full-text search, and `notee quick` |
-| [docs/nvim.md](docs/nvim.md) | Neovim plugin, configuration API, and `notee lsp` |
-| [docs/editors.md](docs/editors.md) | LSP setup and verification for Helix and Emacs |
-| [docs/daemon.md](docs/daemon.md) | Scheduled notes, daemon, run history, and `notee remind` |
-| [docs/roadmap.md](docs/roadmap.md) | Releases, next steps, candidates, and exclusions |
-| [docs/history.md](docs/history.md) | Implementation history, formerly DESIGN §§7.1–7.20 |
-| [docs/testing.md](docs/testing.md) | Test matrix and automated checks |
-| [docs/analysis/reactive-links.md](docs/analysis/reactive-links.md) | Result previews and wiki link dependencies |
-| [docs/analysis/candidates.md](docs/analysis/candidates.md) | Other proposals and their implementation and runtime costs (unscheduled) |
-| [docs/analysis/performance.md](docs/analysis/performance.md) | Binary size, memory, and `.state` storage measurements and estimates |
+| [docs/nvim.en.md](docs/nvim.en.md) | Neovim plugin, configuration API, and `notee lsp` |
+| [docs/editors.en.md](docs/editors.en.md) | LSP setup and verification for Helix and Emacs |
+| [docs/daemon.en.md](docs/daemon.en.md) | Scheduled notes, daemon, run history, and `notee remind` |
+| [docs/roadmap.en.md](docs/roadmap.en.md) | Releases, next steps, candidates, and exclusions |
+| [docs/history.md](docs/history.md) (Chinese) | Implementation history, formerly DESIGN §§7.1–7.20 |
+| [docs/testing.md](docs/testing.md) (Chinese) | Test matrix and automated checks |
+| [docs/analysis/reactive-links.md](docs/analysis/reactive-links.md) (Chinese) | Result previews and wiki link dependencies |
+| [docs/analysis/candidates.md](docs/analysis/candidates.md) (Chinese) | Other proposals and their implementation and runtime costs (unscheduled) |
+| [docs/analysis/performance.md](docs/analysis/performance.md) (Chinese) | Binary size, memory, and `.state` storage measurements and estimates |
 
 ## Development
 

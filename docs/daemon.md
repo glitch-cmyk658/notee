@@ -1,5 +1,7 @@
 # 定时触发、daemon 与提醒
 
+**简体中文** · [English](daemon.en.md)
+
 > 命令参数总览见 [cli.md](cli.md)；逐次实现记录见 [history.md](history.md) §7.3、§7.9、§7.10。
 
 ## @trigger、daemon 与执行历史

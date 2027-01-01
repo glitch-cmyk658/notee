@@ -2,7 +2,7 @@
 
 [简体中文](tui.md) · **English**
 
-> Covers `notee tui` and `notee quick`. For the implementation history, see [history.md](history.md) §7.2, §7.11, and §7.12.
+> Covers `notee tui` and `notee quick`. For the implementation history, see [history.md](history.md) (Chinese) §7.2, §7.11, and §7.12.
 
 ## Interface and key bindings
 
