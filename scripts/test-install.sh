@@ -15,6 +15,21 @@ expect_error() {
   if "$@" >"$tmp/error" 2>&1; then echo "unexpected success: $*"; exit 1; fi
   grep -q 'install:' "$tmp/error" || { cat "$tmp/error"; exit 1; }
 }
+# Language selection: explicit flag, settings.toml, then system locale.
+mkdir -p "$XDG_CONFIG_HOME/notee"
+LC_ALL=zh_CN.UTF-8 ./install.sh --help | grep -q '安装 NoteE'
+LC_ALL=C.UTF-8 ./install.sh --help | grep -q 'Install NoteE'
+printf 'language = "en"\n' >"$XDG_CONFIG_HOME/notee/settings.toml"
+LC_ALL=zh_CN.UTF-8 ./install.sh --help | grep -q 'Install NoteE'
+LC_ALL=zh_CN.UTF-8 ./install.sh --lang zh-CN --help | grep -q '安装 NoteE'
+printf 'language = "zh-CN"\n' >"$XDG_CONFIG_HOME/notee/settings.toml"
+LC_ALL=C.UTF-8 ./install.sh --help | grep -q '安装 NoteE'
+LC_ALL=C.UTF-8 ./install.sh --lang en --help | grep -q 'Install NoteE'
+rm -f "$XDG_CONFIG_HOME/notee/settings.toml"
+if ./install.sh --lang en --uninstall --all >"$tmp/error" 2>&1; then
+  echo 'unexpected success: --uninstall --all'; exit 1
+fi
+grep -Fq 'install: --uninstall cannot be combined with install components or --binary' "$tmp/error"
 ./install.sh --all --dry-run >/dev/null
 test ! -e "$HOME"
 mkdir -p "$prefix/bin" "$XDG_CONFIG_HOME/nvim"
