@@ -115,6 +115,20 @@ After updating an expense, follow a backlink to the travel journal that mentions
 
 The desktop client could reuse local Markdown files and the NoteE core. Editing, running notes, and viewing results would work offline, with AI interactions as an optional extension.
 
+#### Seven ideas to explore
+
+The first three ideas are good starting points for a GUI prototype. Can people build everyday tools with their own Markdown and Python? Notes and scripts would stay local and remain readable and editable outside the GUI.
+
+| Idea | Use case |
+|---|---|
+| Infinite canvas with runnable notes | Drag monthly ledgers and an annual report onto a canvas. Draw a connection, preview the proposed `@depends` edit, and confirm it before writing to Markdown. Run the report separately to see a chart beside its node. |
+| Notes as small apps | Generate a form from `@input` fields. A mortgage calculator could use an amount field, a term dropdown, and an interest rate slider. Pin favorite tools to the sidebar. |
+| Custom dashboards | Arrange today’s tasks, spending trends, and server status on one page. Show when each result was last updated. Notes with a configured `@trigger` could refresh on schedule. |
+| Timeline and replay | Compare inputs and outputs across runs and scrub through changes to notes and the graph. Full replay would require versioned snapshots of notes and dependency data. |
+| Per-workspace customization | Use warm paper tones and a calendar for a journal, or equations, tables, and a dependency canvas for a lab. Apply theme packs and CSS snippets per workspace and import or export layouts. |
+| Desktop widgets | Pin a countdown, task list, or system monitor to the desktop. Display results updated by the daemon without opening the main window. |
+| Shareable note apps | Bundle notes, dependencies, layouts, and assets to share a budget tracker or lab analysis workflow. Disable Python and scheduled triggers on import until the user reviews the bundle and explicitly authorizes execution on that device. |
+
 ### Other directions
 
 AI CLI session protocols, SQLite caching (revisit when data grows), functional `@query` expressions, web/mobile clients, sync adapters, plugin security metadata, and similar items.
