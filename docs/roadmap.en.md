@@ -103,9 +103,28 @@ For the implementation challenges of LSP quick fixes and section-level dependenc
 | 7 | HTML export | Medium to large |
 | 8 | MCP service | Medium |
 
+### TUI command line and graph tools (candidates, unscheduled)
+
+While reading a monthly report, press `:` to open a prompt at the bottom and type `:graph deps` to see which ledgers it reads. An optional desktop window could draw the graph. Over SSH or on a headless machine, users could still list relationships, query paths, and export data. All command names below are proposals.
+
+- Keep keyboard shortcuts and offer completion and `:help`. Use `:reports` to open the report center, `:run` to follow the existing confirmation flow, and `:plot` to view existing charts.
+- Use `:graph` for the vault and `:graph local` for the current note’s neighborhood. Wiki-link arrows point from the referring note to its target. An `@depends` arrow points from a data source to the report that reads it. If a monthly report reads a ledger and an annual report reads the monthly report, the annual report gets the monthly report’s source text. Arrows imply neither result propagation nor automatic execution order.
+- Color nodes by collection, tag, or report status, or use graph coloring to distinguish neighbors. Explore shortest paths and strongly connected components to find connections and cycles. Export to NetworkX to experiment with centrality and community detection. Browsing relationships never runs note code.
+
+### Reusing NoteE in other clients (candidates, unscheduled)
+
+Prioritize the TUI and shared interfaces. A VS Code or Zed extension should be able to show the same tasks due today as the TUI in its sidebar. Desktop widgets, launchers, and other terminal clients could reuse those queries too.
+
+- Share date validation, task filtering, reasons for flagging reports, and sorting between the TUI and CLI. Keep key bindings, layout, and localization in the UI. Return structured statuses and reasons in JSON.
+- `notee workspace --json` already lists registered vaults. Possible additions include `notee agenda --json`, `notee reports --json`, `notee config --json` (effective settings), and `notee graph --json` (nodes and typed directed edges). Consider allowing searches with property filters alone.
+- Document how Neovim uses `inspect`, `links`, `deps`, and run confirmation alongside the LSP. Today, `--review-id` checks the path and source of the note being run. `--bind` checks dependency paths. Neither freezes dependency contents.
+- Consider three interface tiers (Internal, Experimental, Stable). Publish examples and a JSON format version for experimental interfaces. Make compatibility commitments and document migrations once real clients have tested them.
+
 ## Even later
 
 ### Desktop GUI exploration (unscheduled)
+
+Revisit a full desktop client when community demand is clearer. Keep using existing editors for now. Graph and chart windows can be explored independently.
 
 After updating an expense, follow a backlink to the travel journal that mentions the ledger. Switch to the dependency graph to see which monthly reports read it. Select a stale report, fill in its inputs, and confirm the run to see the updated spending chart beside the source text.
 
@@ -135,4 +154,4 @@ AI CLI session protocols, SQLite caching (revisit when data grows), functional `
 
 ## Explicit non-goals (for now)
 
-Inline evaluation, live compilation, single-line execution, `:ce` executing a single block, an embedded REPL, a custom editor, cloud sync services, accounts, Notion-style block editing, a TUI graph view, a plugin marketplace at the start, automatically batch-rewriting user Markdown in the background to maintain wiki links, and automatically executing reactive downstream notes on startup catch-up or during batch external writes.
+Inline evaluation, live compilation, single-line execution, `:ce` executing a single block, an embedded REPL, a custom editor, cloud sync services, accounts, Notion-style block editing, drawing an interactive graph directly in the terminal, a plugin marketplace at the start, automatically batch-rewriting user Markdown in the background to maintain wiki links, and automatically executing reactive downstream notes on startup catch-up or during batch external writes.
